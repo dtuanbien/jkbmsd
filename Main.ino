@@ -1,8 +1,8 @@
 // ==========================================
 // 1. CẤU HÌNH BLYNK & WIFI
 // ==========================================
-#define BLYNK_TEMPLATE_ID   "TMPLxxxxxx"
-#define BLYNK_TEMPLATE_NAME "SolarBMSMonitor"
+#define BLYNK_TEMPLATE_ID   "TMPL6Nlu3kl8n"
+#define BLYNK_TEMPLATE_NAME "New Template 1"
 #define BLYNK_AUTH_TOKEN    "YApwHwb_atq5PAiQzC-0qHsb74EPLW6e"
 
 #define BLYNK_PRINT Serial
@@ -15,8 +15,8 @@
 #include <Update.h>
 #include <HardwareSerial.h>
 
-const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
-const char* DEFAULT_WIFI_PASS = "76767676";
+const char* DEFAULT_WIFI_SSID = "VUNGO";
+const char* DEFAULT_WIFI_PASS = "1234567890";
 
 const char* AP_SSID = "ESP32_SolarBMS";
 const char* AP_PASS = "12345678";
