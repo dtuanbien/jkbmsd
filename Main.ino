@@ -15,8 +15,8 @@
 #include <Update.h>
 #include <HardwareSerial.h>
 
-const char* DEFAULT_WIFI_SSID = "VUNGO";
-const char* DEFAULT_WIFI_PASS = "1234567890";
+const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
+const char* DEFAULT_WIFI_PASS = "76767676";
 
 const char* AP_SSID = "ESP32_SolarBMS";
 const char* AP_PASS = "12345678";
@@ -257,7 +257,10 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
 void loadChargeSettingsFromFlash() {
   prefs.begin("senergy_cfg", true);
   st.chargeVoltV = prefs.getFloat("chg_v", 28.0f);
-  st.chargeAh    = std::max(10, std::min(100, prefs.getInt("chg_ah", 70)));
+  int rawAh = (int)prefs.getInt("chg_ah", 70);
+  if (rawAh < 10) rawAh = 10;
+  if (rawAh > 100) rawAh = 100;
+  st.chargeAh = rawAh;
   prefs.end();
 }
 
@@ -270,14 +273,17 @@ void saveChargeSettingsToFlash() {
 
 void applySenergyChargeSettings() {
   st.chargeVoltV = std::max(24.0f, std::min(30.0f, st.chargeVoltV));
-  st.chargeAh    = std::max(10, std::min(100, st.chargeAh));
+  int rawAh = st.chargeAh;
+  if (rawAh < 10) rawAh = 10;
+  if (rawAh > 100) rawAh = 100;
+  st.chargeAh = rawAh;
 
   uint16_t rawVolt = (uint16_t)std::lround(st.chargeVoltV * 10.0f);
-  uint16_t rawAh   = (uint16_t)st.chargeAh;
+  uint16_t ahVal   = (uint16_t)st.chargeAh;
 
   writeSingleReg(SENERGY_ID, REG_CHARGE_VOLT_X10, rawVolt);
   delay(80);
-  writeSingleReg(SENERGY_ID, REG_CHARGE_AH, rawAh);
+  writeSingleReg(SENERGY_ID, REG_CHARGE_AH, ahVal);
 }
 
 void applySenergyDischargeSchedules() {
