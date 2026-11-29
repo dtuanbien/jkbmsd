@@ -1,341 +1,422 @@
-substitutions:
-  name: jkbms-senergy
-  jk_bms_mac: "C8:47:8C:10:79:7A"
-  blynk_token: "DAN_MA_BLYNK_AUTH_TOKEN_CUA_BAN_VAO_DAY"
+// ==========================================
+// 1. CẤU HÌNH BLYNK & WIFI MẶC ĐỊNH
+// ==========================================
+#define BLYNK_TEMPLATE_ID   "TMPLxxxxxx"
+#define BLYNK_TEMPLATE_NAME "SolarBMSMonitor"
+#define BLYNK_AUTH_TOKEN    "YApwHwb_atq5PAiQzC-0qHsb74EPLW6e"
 
-esphome:
-  name: ${name}
+#define BLYNK_PRINT Serial
+#include <WiFi.h>
+#include <Preferences.h>
+#include <BlynkSimpleEsp32.h>
+#include <WebServer.h>
+#include <Update.h>
+#include <HardwareSerial.h>
 
-esp32:
-  board: esp32dev
-  framework:
-    type: esp-idf
+const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
+const char* DEFAULT_WIFI_PASS = "76767676";
 
-logger:
-  level: WARN
+const char* AP_SSID = "ESP32_SolarBMS";
+const char* AP_PASS = "12345678";
 
-wifi:
-  ssid: "TUAN BIEN"
-  password: "76767676"
-  manual_ip:
-    static_ip: 192.168.1.200
-    gateway: 192.168.1.1
-    subnet: 255.255.255.0
+const unsigned long POLL_MS  = 3000;
+const unsigned long BLYNK_MS = 3000;
 
-web_server:
-  port: 80
-  version: 3
+// ==========================================
+// 2. CHÂN GIAO TIẾP PHẦN CỨNG
+// ==========================================
+#define RS485_RX_PIN 27
+#define RS485_TX_PIN 26
+#define RS485_BAUD   9600
+#define SENERGY_ID   1
 
-http_request:
-  useragent: esphome/device
-  timeout: 3s
+#define BMS_RX_PIN   16
+#define BMS_TX_PIN   17
+#define BMS_BAUD     115200
+// NHẮC LẠI: Chân VBAT (~25V) trên giắc 4 chân JK-BMS B1A8S10P TUYỆT ĐỐI KHÔNG NỐI
 
-ota:
-  platform: esphome
+HardwareSerial Serial485(1);
+HardwareSerial SerialBMS(2);
+WebServer server(80);
+Preferences prefs;
 
-# ==========================================
-# 1. BLUETOOTH JK BMS
-# ==========================================
-esp32_ble_tracker:
-  scan_parameters:
-    active: false
+// ==========================================
+// 3. DỮ LIỆU HỆ THỐNG & WIFI
+// ==========================================
+struct SystemState {
+  float pvW = 0.0f;
+  float gridW = 0.0f;
+  float loadW = 0.0f;
+  float backupLoadW = 0.0f;
+  float batW = 0.0f;
+  float batV = 0.0f;
+  float batA = 0.0f;
+  int   soc = 0;
+  float cellV[8] = {0};
+  float cellMinV = 0.0f;
+  float cellMaxV = 0.0f;
+  float cellDeltaMv = 0.0f;
+  int   gridExportLimitW = 0;
 
-ble_client:
-  - mac_address: ${jk_bms_mac}
-    id: client0
+  String wifiSsid = "";
+  String wifiPass = "";
+  bool   staConnected = false;
+  String activeIp = "";
+};
 
-external_components:
-  - source: github://syssi/esphome-jk-bms@main
+SystemState st;
+unsigned long lastPoll  = 0;
+unsigned long lastBlynk = 0;
 
-jk_bms_ble:
-  - ble_client_id: client0
-    protocol_version: JK02_32S
-    throttle: 3s
-    id: bms0
+// ==========================================
+// 4. MODBUS RTU CHO SENERGY 4KW
+// ==========================================
+uint16_t modbusCRC(const uint8_t* p, size_t len) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= p[i];
+    for (int b = 0; b < 8; b++) {
+      crc = (crc & 1) ? ((crc >> 1) ^ 0xA001) : (crc >> 1);
+    }
+  }
+  return crc;
+}
 
-# ==========================================
-# 2. CỔNG CAN PYLONTECH GỬI SENERGY 4KW
-# ==========================================
-canbus:
-  - platform: esp32_can
-    id: can_bus
-    can_id: 4
-    tx_pin: GPIO4
-    rx_pin: GPIO5
-    bit_rate: 500kbps
+bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
+  while (Serial485.available()) Serial485.read();
+  uint8_t frame[8] = {
+    id, 0x03,
+    (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
+    (uint8_t)(count >> 8), (uint8_t)(count & 0xFF),
+    0, 0
+  };
+  uint16_t crc = modbusCRC(frame, 6);
+  frame[6] = crc & 0xFF;
+  frame[7] = crc >> 8;
 
-interval:
-  # Gửi dữ liệu CAN sang biến tần mỗi 1 giây
-  - interval: 1s
-    then:
-      - canbus.send:
-          canbus_id: can_bus
-          can_id: 0x351
-          data: !lambda |-
-            uint16_t cv = (uint16_t)(id(can_charge_v).state * 10);
-            uint16_t ci = (uint16_t)(id(can_charge_i).state * 10);
-            uint16_t di = (uint16_t)(id(can_discharge_i).state * 10);
-            uint16_t dv = (uint16_t)(id(can_discharge_v).state * 10);
-            return {
-              (uint8_t)(cv & 0xFF), (uint8_t)(cv >> 8),
-              (uint8_t)(ci & 0xFF), (uint8_t)(ci >> 8),
-              (uint8_t)(di & 0xFF), (uint8_t)(di >> 8),
-              (uint8_t)(dv & 0xFF), (uint8_t)(dv >> 8)
-            };
-      - canbus.send:
-          canbus_id: can_bus
-          can_id: 0x355
-          data: !lambda |-
-            uint16_t soc = isnan(id(state_of_charge).state) ? 50 : (uint16_t)id(state_of_charge).state;
-            return {(uint8_t)(soc & 0xFF), (uint8_t)(soc >> 8), 100, 0, 0, 0, 0, 0};
-      - canbus.send:
-          canbus_id: can_bus
-          can_id: 0x356
-          data: !lambda |-
-            int16_t v = isnan(id(total_voltage).state) ? 2640 : (int16_t)(id(total_voltage).state * 100);
-            int16_t i = isnan(id(current).state) ? 0 : (int16_t)(id(current).state * 10);
-            int16_t t = isnan(id(temp_1).state) ? 250 : (int16_t)(id(temp_1).state * 10);
-            return {
-              (uint8_t)(v & 0xFF), (uint8_t)(v >> 8),
-              (uint8_t)(i & 0xFF), (uint8_t)(i >> 8),
-              (uint8_t)(t & 0xFF), (uint8_t)(t >> 8), 0, 0
-            };
-      - canbus.send:
-          canbus_id: can_bus
-          can_id: 0x35C
-          data: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-      - canbus.send:
-          canbus_id: can_bus
-          can_id: 0x35E
-          data: [0x50, 0x59, 0x4C, 0x4F, 0x4E, 0x20, 0x20, 0x20]
+  Serial485.write(frame, 8);
+  Serial485.flush();
 
-  # Đẩy thông số lên App Blynk mỗi 5 giây để xem qua 4G
-  - interval: 5s
-    then:
-      - http_request.get:
-          url: !lambda |-
-            char buf[280];
-            float soc = isnan(id(state_of_charge).state) ? 0 : id(state_of_charge).state;
-            float v = isnan(id(total_voltage).state) ? 0 : id(total_voltage).state;
-            float i = isnan(id(current).state) ? 0 : id(current).state;
-            float pv1 = isnan(id(pv1_power).state) ? 0 : id(pv1_power).state;
-            float load = isnan(id(load_power).state) ? 0 : id(load_power).state;
-            snprintf(buf, sizeof(buf),
-              "http://blynk.cloud{blynk_token}&V0=%.0f&V1=%.2f&V2=%.1f&V3=%.0f&V4=%.0f",
-              soc, v, i, pv1, load);
-            return std::string(buf);
+  size_t need = 5 + count * 2;
+  uint8_t resp[160];
+  size_t idx = 0;
+  unsigned long t0 = millis();
+  while (idx < need && (millis() - t0) < 600) {
+    if (Serial485.available()) resp[idx++] = Serial485.read();
+  }
+  if (idx < need || resp[0] != id || resp[1] != 0x03) return false;
+  uint16_t rCrc = ((uint16_t)resp[need - 1] << 8) | resp[need - 2];
+  if (modbusCRC(resp, need - 2) != rCrc) return false;
 
-  # Đọc lệnh điều khiển Công suất đẩy lưới (V6) từ App Blynk mỗi 6 giây
-  - interval: 6s
-    then:
-      - http_request.get:
-          url: "http://blynk.cloud{blynk_token}&V6"
-          capture_response: true
-          on_response:
-            then:
-              - lambda: |-
-                  if (response->status_code == 200) {
-                    float val = atof(body.c_str());
-                    if (val >= 0 && val <= 4000 && val != id(senergy_export_limit).state) {
-                      auto call = id(senergy_export_limit).make_call();
-                      call.set_value(val);
-                      call.perform();
-                    }
-                  }
+  for (uint16_t i = 0; i < count; i++) {
+    out[i] = ((uint16_t)resp[3 + i * 2] << 8) | resp[4 + i * 2];
+  }
+  return true;
+}
 
-  # Đọc lệnh Bật/Tắt đẩy lưới (V5) từ App Blynk mỗi 7 giây
-  - interval: 7s
-    then:
-      - http_request.get:
-          url: "http://blynk.cloud{blynk_token}&V5"
-          capture_response: true
-          on_response:
-            then:
-              - lambda: |-
-                  if (response->status_code == 200) {
-                    int sw = atoi(body.c_str());
-                    if (sw == 1 && !id(senergy_export_sw).state) {
-                      id(senergy_export_sw).turn_on();
-                    } else if (sw == 0 && id(senergy_export_sw).state) {
-                      id(senergy_export_sw).turn_off();
-                    }
-                  }
+bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
+  while (Serial485.available()) Serial485.read();
+  uint8_t frame[8] = {
+    id, 0x06,
+    (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
+    (uint8_t)(val >> 8), (uint8_t)(val & 0xFF),
+    0, 0
+  };
+  uint16_t crc = modbusCRC(frame, 6);
+  frame[6] = crc & 0xFF;
+  frame[7] = crc >> 8;
 
-# ==========================================
-# 3. GIAO TIẾP RS485 VỚI BIẾN TẦN SENERGY
-# ==========================================
-uart:
-  - id: uart_rs485
-    tx_pin: GPIO17
-    rx_pin: GPIO16
-    baud_rate: 9600
+  Serial485.write(frame, 8);
+  Serial485.flush();
 
-modbus:
-  - id: modbus_senergy
-    uart_id: uart_rs485
+  uint8_t resp[8];
+  size_t idx = 0;
+  unsigned long t0 = millis();
+  while (idx < 8 && (millis() - t0) < 600) {
+    if (Serial485.available()) resp[idx++] = Serial485.read();
+  }
+  return (idx == 8 && resp[0] == id && resp[1] == 0x06);
+}
 
-modbus_controller:
-  - id: senergy_inv
-    address: 0x01
-    modbus_id: modbus_senergy
-    update_interval: 5s
+void applyExportLimitW(int watts) {
+  st.gridExportLimitW = max(0, min(4000, watts));
+  const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
+  writeSingleReg(SENERGY_ID, REG_EXPORT_LIMIT_W, (uint16_t)st.gridExportLimitW);
+}
 
-# ==========================================
-# 4. CẢM BIẾN HIỂN THỊ (JK BMS + SENERGY)
-# ==========================================
-sensor:
-  - platform: jk_bms_ble
-    jk_bms_ble_id: bms0
-    total_voltage:
-      name: "Pin - Total Voltage"
-      id: total_voltage
-    current:
-      name: "Pin - Current"
-      id: current
-    power:
-      name: "Pin - Power"
-    state_of_charge:
-      name: "Pin - State of Charge"
-      id: state_of_charge
-    mosfet_temperature:
-      name: "Pin - Nhiet Do MOS"
-    temperature_sensor_1:
-      name: "Pin - Temperature 1"
-      id: temp_1
-    min_cell_voltage:
-      name: "Pin - Min Cell Voltage"
-    max_cell_voltage:
-      name: "Pin - Max Cell Voltage"
-    delta_cell_voltage:
-      name: "Pin - Delta Cell Voltage"
-    cell_voltage_1:
-      name: "Pin - Cell 1 Voltage"
-    cell_voltage_2:
-      name: "Pin - Cell 2 Voltage"
-    cell_voltage_3:
-      name: "Pin - Cell 3 Voltage"
-    cell_voltage_4:
-      name: "Pin - Cell 4 Voltage"
-    cell_voltage_5:
-      name: "Pin - Cell 5 Voltage"
-    cell_voltage_6:
-      name: "Pin - Cell 6 Voltage"
-    cell_voltage_7:
-      name: "Pin - Cell 7 Voltage"
-    cell_voltage_8:
-      name: "Pin - Cell 8 Voltage"
+void pollSenergy() {
+  uint16_t r[12] = {0};
+  if (!readRegs(SENERGY_ID, 0x0000, 10, r)) return;
+  st.pvW         = (float)r[0];
+  st.gridW       = (float)((int16_t)r[1]);
+  st.loadW       = (float)r[2];
+  st.backupLoadW = (float)r[3];
+  st.batW        = (float)((int16_t)r[4]);
+}
 
-  - platform: modbus_controller
-    modbus_controller_id: senergy_inv
-    name: "Senergy - Dien Ap Luoi (V)"
-    address: 0x1000
-    register_type: read
-    value_type: U_WORD
-    accuracy_decimals: 1
-    filters:
-      - multiply: 0.1
-    unit_of_measurement: "V"
+// ==========================================
+// 5. ĐỌC JK-BMS B1A8S10P (UART)
+// ==========================================
+void pollJKBMS() {
+  uint8_t req[21] = {
+    0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
+    0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x68, 0x00, 0x00, 0x01, 0x29
+  };
+  while (SerialBMS.available()) SerialBMS.read();
+  SerialBMS.write(req, sizeof(req));
+  SerialBMS.flush();
 
-  - platform: modbus_controller
-    modbus_controller_id: senergy_inv
-    name: "Senergy - Cong Suat PV1 (W)"
-    id: pv1_power
-    address: 0x100A
-    register_type: read
-    value_type: U_WORD
-    unit_of_measurement: "W"
+  uint8_t buf[320];
+  size_t len = 0;
+  unsigned long t0 = millis();
+  while (len < sizeof(buf) && (millis() - t0) < 500) {
+    if (SerialBMS.available()) {
+      buf[len++] = SerialBMS.read();
+      t0 = millis();
+    }
+  }
+  if (len < 60 || buf[0] != 0x4E || buf[1] != 0x57) return;
 
-  - platform: modbus_controller
-    modbus_controller_id: senergy_inv
-    name: "Senergy - Cong Suat Tai (W)"
-    id: load_power
-    address: 0x1018
-    register_type: read
-    value_type: S_WORD
-    unit_of_measurement: "W"
+  float mn = 99.0f, mx = 0.0f;
+  for (size_t i = 10; i + 4 < len; i++) {
+    if (buf[i] == 0x79) {
+      int nCells = min(8, (int)(buf[i + 1] / 3));
+      for (int c = 0; c < nCells; c++) {
+        size_t pos = i + 2 + c * 3;
+        if (pos + 2 < len) {
+          float v = (((uint16_t)buf[pos + 1] << 8) | buf[pos + 2]) / 1000.0f;
+          st.cellV[c] = v;
+          if (v > 0.5f) {
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+          }
+        }
+      }
+    } else if (buf[i] == 0x83 && i + 2 < len) {
+      st.batV = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
+    } else if (buf[i] == 0x84 && i + 2 < len) {
+      st.batA = ((int16_t)(((uint16_t)buf[i + 1] << 8) | buf[i + 2])) * 0.01f;
+    } else if (buf[i] == 0x85 && i + 1 < len) {
+      st.soc = buf[i + 1];
+    }
+  }
 
-# ==========================================
-# 5. CÔNG TẮC BẬT/TẮT
-# ==========================================
-switch:
-  - platform: jk_bms_ble
-    jk_bms_ble_id: bms0
-    charging:
-      name: "Pin - Cong Tac Sac BMS"
-    discharging:
-      name: "Pin - Cong Tac Xa BMS"
-    balancer:
-      name: "Pin - Can Bang Cell"
+  if (mn < 90.0f && mx > 0.0f) {
+    st.cellMinV = mn;
+    st.cellMaxV = mx;
+    st.cellDeltaMv = (mx - mn) * 1000.0f;
+  }
+  if (st.batV > 1.0f) st.batW = st.batV * st.batA;
+}
 
-  - platform: modbus_controller
-    modbus_controller_id: senergy_inv
-    name: "Senergy - Cho Phep Day Luoi"
-    id: senergy_export_sw
-    address: 0x2014
-    register_type: holding
-    bitmask: 1
+// ==========================================
+// 6. ĐẨY & NHẬN LỆNH QUA BLYNK
+// ==========================================
+BLYNK_WRITE(V11) {
+  applyExportLimitW(param.asInt());
+}
 
-# ==========================================
-# 6. THANH TRƯỢT ĐIỀU CHỈNH
-# ==========================================
-number:
-  - platform: jk_bms_ble
-    jk_bms_ble_id: bms0
-    total_battery_capacity:
-      name: "Pin - Dung Luong (Ah)"
-    max_charge_current:
-      name: "Pin - Dong Sac Toi Da BMS (A)"
-    max_discharge_current:
-      name: "Pin - Dong Xa Toi Da BMS (A)"
+void pushToBlynk() {
+  if (!st.staConnected || !Blynk.connected()) return;
+  Blynk.virtualWrite(V0, st.pvW);
+  Blynk.virtualWrite(V1, st.gridW);
+  Blynk.virtualWrite(V2, st.loadW);
+  Blynk.virtualWrite(V3, st.backupLoadW);
+  Blynk.virtualWrite(V4, st.batW);
+  Blynk.virtualWrite(V5, st.batV);
+  Blynk.virtualWrite(V6, st.batA);
+  Blynk.virtualWrite(V7, st.soc);
+  Blynk.virtualWrite(V8, st.cellDeltaMv);
+  Blynk.virtualWrite(V9, st.cellMinV);
+  Blynk.virtualWrite(V10, st.cellMaxV);
+}
 
-  - platform: template
-    name: "CAN - Dien Ap Sac (V)"
-    id: can_charge_v
-    optimistic: true
-    min_value: 25.0
-    max_value: 29.2
-    step: 0.1
-    initial_value: 28.4
-    restore_value: true
+// ==========================================
+// 7. QUẢN LÝ WIFI LƯU TRONG BỘ NHỚ & AP DỰ PHÒNG
+// ==========================================
+void loadSavedWifi() {
+  prefs.begin("solar_wifi", true);
+  st.wifiSsid = prefs.getString("ssid", DEFAULT_WIFI_SSID);
+  st.wifiPass = prefs.getString("pass", DEFAULT_WIFI_PASS);
+  prefs.end();
+}
 
-  - platform: template
-    name: "CAN - Dien Ap Xa (V)"
-    id: can_discharge_v
-    optimistic: true
-    min_value: 22.0
-    max_value: 26.5
-    step: 0.1
-    initial_value: 25.2
-    restore_value: true
+void saveWifiToFlash(const String& ssid, const String& pass) {
+  prefs.begin("solar_wifi", false);
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", pass);
+  prefs.end();
+}
 
-  - platform: template
-    name: "CAN - Dong Sac Toi Da (A)"
-    id: can_charge_i
-    optimistic: true
-    min_value: 0
-    max_value: 100
-    step: 1
-    initial_value: 60
-    restore_value: true
+void initWifiWithFallback() {
+  loadSavedWifi();
 
-  - platform: template
-    name: "CAN - Dong Xa Toi Da (A)"
-    id: can_discharge_i
-    optimistic: true
-    min_value: 0
-    max_value: 150
-    step: 1
-    initial_value: 75
-    restore_value: true
+  // Bật chế độ AP+STA để luôn có sẵn Wi-Fi dự phòng ESP32_SolarBMS khi cần đổi Wi-Fi
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  st.activeIp = WiFi.softAPIP().toString();
 
-  - platform: modbus_controller
-    modbus_controller_id: senergy_inv
-    name: "Senergy - Cong Suat Day Luoi (W)"
-    id: senergy_export_limit
-    address: 0x2015
-    register_type: holding
-    value_type: U_WORD
-    min_value: 0
-    max_value: 4000
-    step: 50
-    unit_of_measurement: "W"
+  WiFi.begin(st.wifiSsid.c_str(), st.wifiPass.c_str());
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 15000) {
+    delay(300);
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    st.staConnected = true;
+    st.activeIp = WiFi.localIP().toString();
+    Blynk.config(BLYNK_AUTH_TOKEN);
+    Blynk.connect(5000);
+  } else {
+    st.staConnected = false;
+  }
+}
+
+// ==========================================
+// 8. WEB GIÁM SÁT, ĐỔI WIFI & OTA TRÊN ĐIỆN THOẠI
+// ==========================================
+String renderMainPage() {
+  String cells = "";
+  for (int i = 0; i < 8; i++) {
+    cells += "<div class='c'>C" + String(i + 1) + "<b>" + String(st.cellV[i], 3) + "V</b></div>";
+  }
+  String statusTxt = st.staConnected ? ("Đã nối Wi-Fi: " + st.wifiSsid + " (" + st.activeIp + ")")
+                                     : ("Đang chờ cài Wi-Fi qua AP: " + String(AP_SSID) + " (192.168.4.1)");
+
+  String h = R"rawliteral(
+<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solar & JK-BMS</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0b1220;color:#e5e7eb;margin:0;padding:12px}
+.g{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}
+.box{background:#162033;border:1px solid #293855;border-radius:10px;padding:10px;margin-bottom:10px}
+.lbl{font-size:12px;color:#94a3b8}.big{font-size:17px;font-weight:700;margin-top:3px}
+.cells{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}
+.c{background:#162033;border:1px solid #293855;border-radius:8px;padding:6px;text-align:center;font-size:12px}
+.c b{display:block;color:#38bdf8;font-size:14px}
+a.btn,button{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:600;width:100%;box-sizing:border-box;margin-top:8px}
+a.sec{background:#334155}
+</style></head><body>
+<h3>Senergy 4kW & JK-BMS 8S 280Ah</h3>
+<div class="box"><div class="lbl">Trạng thái mạng</div><div>)rawliteral";
+  h += statusTxt + R"rawliteral(</div>
+  <a class="btn sec" href="/wifi">Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a>
+</div>
+<div class="g">
+  <div class="box"><div class="lbl">PV / Hòa lưới</div><div class="big">)rawliteral";
+  h += String(st.pvW, 0) + "W / " + String(st.gridW, 0) + "W</div></div>
+  <div class="box"><div class="lbl">Tải / Dự phòng</div><div class="big">" + String(st.loadW, 0) + "W / " + String(st.backupLoadW, 0) + "W</div></div>
+  <div class="box"><div class="lbl">Pin (W / V / A)</div><div class="big">" + String(st.batW, 0) + "W (" + String(st.batV, 2) + "V, " + String(st.batA, 1) + "A)</div></div>
+  <div class="box"><div class="lbl">SOC / Lệch Cell</div><div class="big">" + String(st.soc) + "% / " + String(st.cellDeltaMv, 0) + "mV</div></div>
+</div>
+<div class="cells">" + cells + R"rawliteral(</div>
+<form class="box" method="POST" action="/update" enctype="multipart/form-data">
+  <b>Cập nhật OTA (.bin) qua trình duyệt</b>
+  <input type="file" name="update" accept=".bin" required style="width:100%;margin-top:6px">
+  <button type="submit">Nạp OTA</button>
+</form>
+</body></html>)rawliteral";
+  return h;
+}
+
+String renderWifiPage() {
+  String h = R"rawliteral(
+<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cài đặt Wi-Fi</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0b1220;color:#e5e7eb;margin:0;padding:12px}
+.box{background:#162033;border:1px solid #293855;border-radius:10px;padding:12px}
+label{display:block;font-size:13px;color:#94a3b8;margin-top:10px}
+input{width:100%;box-sizing:border-box;padding:8px;margin-top:4px;border-radius:8px;border:1px solid #3b4d70;background:#0b1220;color:#fff}
+button,a{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:600;width:100%;box-sizing:border-box;margin-top:12px}
+a{background:#334155}
+</style></head><body>
+<h3>Cài lại Wi-Fi nhà cho ESP32</h3>
+<form class="box" method="POST" action="/wifi-save">
+  <div style="font-size:13px;color:#38bdf8">Wi-Fi dự phòng hiện tại: ESP32_SolarBMS (192.168.4.1)</div>
+  <label>Tên Wi-Fi mới (SSID)</label>
+  <input type="text" name="ssid" value=")rawliteral";
+  h += st.wifiSsid + R"rawliteral(" required>
+  <label>Mật khẩu Wi-Fi mới</label>
+  <input type="text" name="pass" value=")rawliteral";
+  h += st.wifiPass + R"rawliteral(">
+  <button type="submit">Lưu Wi-Fi & Khởi động lại</button>
+  <a href="/">Quay lại trang giám sát</a>
+</form>
+</body></html>)rawliteral";
+  return h;
+}
+
+void setupWeb() {
+  server.on("/", HTTP_GET, []() {
+    server.send(200, "text/html; charset=utf-8", renderMainPage());
+  });
+
+  server.on("/wifi", HTTP_GET, []() {
+    server.send(200, "text/html; charset=utf-8", renderWifiPage());
+  });
+
+  server.on("/wifi-save", HTTP_POST, []() {
+    String newSsid = server.arg("ssid");
+    String newPass = server.arg("pass");
+    newSsid.trim();
+    if (newSsid.length() > 0) {
+      saveWifiToFlash(newSsid, newPass);
+      server.send(200, "text/html; charset=utf-8",
+        "<h3>Đã lưu Wi-Fi mới! ESP32 đang khởi động lại...</h3><p>Hãy đợi 10-15 giây rồi kiểm tra kết nối.</p>");
+      delay(1000);
+      ESP.restart();
+    } else {
+      server.send(400, "text/plain; charset=utf-8", "Tên Wi-Fi không được để trống.");
+    }
+  });
+
+  server.on("/update", HTTP_POST, []() {
+    server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Lỗi" : "OTA Thành công, đang khởi động lại...");
+    delay(1000);
+    ESP.restart();
+  }, []() {
+    HTTPUpload& up = server.upload();
+    if (up.status == UPLOAD_FILE_START) Update.begin(UPDATE_SIZE_UNKNOWN);
+    else if (up.status == UPLOAD_FILE_WRITE) Update.write(up.buf, up.currentSize);
+    else if (up.status == UPLOAD_FILE_END) Update.end(true);
+  });
+
+  server.begin();
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+
+  initWifiWithFallback();
+  setupWeb();
+}
+
+void loop() {
+  server.handleClient();
+  if (st.staConnected && WiFi.status() == WL_CONNECTED) {
+    Blynk.run();
+  }
+
+  unsigned long now = millis();
+  if (now - lastPoll >= POLL_MS) {
+    lastPoll = now;
+    pollJKBMS();
+    pollSenergy();
+    st.staConnected = (WiFi.status() == WL_CONNECTED);
+    if (st.staConnected) {
+      st.activeIp = WiFi.localIP().toString();
+    } else {
+      st.activeIp = WiFi.softAPIP().toString();
+    }
+  }
+  if (now - lastBlynk >= BLYNK_MS) {
+    lastBlynk = now;
+    pushToBlynk();
+  }
+}
