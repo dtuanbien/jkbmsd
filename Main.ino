@@ -41,7 +41,7 @@ WebServer server(80);
 Preferences prefs;
 
 // ==========================================
-// 3. DỮ LIỆU ĐO ĐẠC & CÀI ĐẶT
+// 3. DỮ LIỆU ĐO ĐẠC & CÀI ĐẶT (8S 280AH)
 // ==========================================
 struct SystemState {
   float pvW = 0.0f;
@@ -57,8 +57,14 @@ struct SystemState {
   float cellMaxV = 0.0f;
   float cellDeltaMv = 0.0f;
 
+  float batNominalAh = 280.0f;
+  float totalCapWh   = 7168.0f; // 280Ah * 25.6V danh định
+  float remainCapWh  = 0.0f;
+  float remainCapAh  = 0.0f;
+
   int   invChargeMaxW = 2000;
   int   invDischargeMaxW = 2000;
+  int   disWindowPowerW = 1500; // Công suất xả trong khung giờ xả (W)
   float invChargeVolt = 27.6f;
   float invDischargeCutV = 23.2f;
   int   chgStartHour = 9;
@@ -79,6 +85,14 @@ struct SystemState {
 SystemState st;
 unsigned long lastPoll  = 0;
 unsigned long lastBlynk = 0;
+
+void updateBatteryCapacityCalc() {
+  float refV = (st.batV > 10.0f) ? st.batV : 25.6f;
+  st.totalCapWh  = st.batNominalAh * refV;
+  float ratio    = (float)std::max(0, std::min(100, st.soc)) / 100.0f;
+  st.remainCapAh = st.batNominalAh * ratio;
+  st.remainCapWh = st.totalCapWh * ratio;
+}
 
 // ==========================================
 // 4. MODBUS RTU CHO SENERGY 4KW
@@ -151,15 +165,27 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
 }
 
 void applySenergySettings() {
-  writeSingleReg(SENERGY_ID, 0x0100, (uint16_t)std::max(0, std::min(4000, st.invChargeMaxW)));
-  writeSingleReg(SENERGY_ID, 0x0101, (uint16_t)std::max(0, std::min(4000, st.invDischargeMaxW)));
-  writeSingleReg(SENERGY_ID, 0x0102, (uint16_t)(st.invChargeVolt * 10.0f));
-  writeSingleReg(SENERGY_ID, 0x0103, (uint16_t)(st.invDischargeCutV * 10.0f));
-  writeSingleReg(SENERGY_ID, 0x0104, (uint16_t)std::max(0, std::min(23, st.chgStartHour)));
-  writeSingleReg(SENERGY_ID, 0x0105, (uint16_t)std::max(0, std::min(23, st.chgEndHour)));
-  writeSingleReg(SENERGY_ID, 0x0106, (uint16_t)std::max(0, std::min(23, st.disStartHour)));
-  writeSingleReg(SENERGY_ID, 0x0107, (uint16_t)std::max(0, std::min(23, st.disEndHour)));
-  writeSingleReg(SENERGY_ID, 0x0108, (uint16_t)std::max(0, std::min(4000, st.gridExportLimitW)));
+  const uint16_t REG_CHG_MAX_W      = 0x0100;
+  const uint16_t REG_DISCHG_MAX_W   = 0x0101;
+  const uint16_t REG_CHG_VOLT_X10   = 0x0102;
+  const uint16_t REG_DISCHG_CUT_X10 = 0x0103;
+  const uint16_t REG_CHG_START_H    = 0x0104;
+  const uint16_t REG_CHG_END_H      = 0x0105;
+  const uint16_t REG_DIS_START_H    = 0x0106;
+  const uint16_t REG_DIS_END_H      = 0x0107;
+  const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
+  const uint16_t REG_DIS_WIN_PWR_W  = 0x0109;
+
+  writeSingleReg(SENERGY_ID, REG_CHG_MAX_W,      (uint16_t)std::max(0, std::min(4000, st.invChargeMaxW)));
+  writeSingleReg(SENERGY_ID, REG_DISCHG_MAX_W,   (uint16_t)std::max(0, std::min(4000, st.invDischargeMaxW)));
+  writeSingleReg(SENERGY_ID, REG_CHG_VOLT_X10,   (uint16_t)(std::max(20.0f, std::min(32.0f, st.invChargeVolt)) * 10.0f));
+  writeSingleReg(SENERGY_ID, REG_DISCHG_CUT_X10, (uint16_t)(std::max(18.0f, std::min(28.0f, st.invDischargeCutV)) * 10.0f));
+  writeSingleReg(SENERGY_ID, REG_CHG_START_H,    (uint16_t)std::max(0, std::min(23, st.chgStartHour)));
+  writeSingleReg(SENERGY_ID, REG_CHG_END_H,      (uint16_t)std::max(0, std::min(23, st.chgEndHour)));
+  writeSingleReg(SENERGY_ID, REG_DIS_START_H,    (uint16_t)std::max(0, std::min(23, st.disStartHour)));
+  writeSingleReg(SENERGY_ID, REG_DIS_END_H,      (uint16_t)std::max(0, std::min(23, st.disEndHour)));
+  writeSingleReg(SENERGY_ID, REG_EXPORT_LIMIT_W, (uint16_t)std::max(0, std::min(4000, st.gridExportLimitW)));
+  writeSingleReg(SENERGY_ID, REG_DIS_WIN_PWR_W,  (uint16_t)std::max(0, std::min(4000, st.disWindowPowerW)));
 }
 
 void pollSenergy() {
@@ -258,6 +284,7 @@ void pollJKBMS() {
     st.cellDeltaMv = (mx - mn) * 1000.0f;
   }
   if (st.batV > 1.0f) st.batW = st.batV * st.batA;
+  updateBatteryCapacityCalc();
 }
 
 // ==========================================
@@ -288,6 +315,11 @@ BLYNK_WRITE(V15) {
   applyJKBmsCurrentLimits();
 }
 
+BLYNK_WRITE(V16) {
+  st.disWindowPowerW = std::max(0, std::min(4000, param.asInt()));
+  applySenergySettings();
+}
+
 void pushToBlynk() {
   if (!st.staConnected || !Blynk.connected()) return;
   Blynk.virtualWrite(V0, st.pvW);
@@ -301,6 +333,8 @@ void pushToBlynk() {
   Blynk.virtualWrite(V8, st.cellDeltaMv);
   Blynk.virtualWrite(V9, st.cellMinV);
   Blynk.virtualWrite(V10, st.cellMaxV);
+  Blynk.virtualWrite(V17, st.remainCapWh / 1000.0f);
+  Blynk.virtualWrite(V18, st.totalCapWh / 1000.0f);
 }
 
 // ==========================================
@@ -322,6 +356,7 @@ void saveWifiToFlash(const String& ssid, const String& pass) {
 
 void initWifiWithFallback() {
   loadSavedWifi();
+  updateBatteryCapacityCalc();
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
   st.activeIp = WiFi.softAPIP().toString();
@@ -346,6 +381,7 @@ void initWifiWithFallback() {
 // 8. WEB GIÁM SÁT, CÀI ĐẶT, ĐỔI WIFI & OTA
 // ==========================================
 String renderMainPage() {
+  updateBatteryCapacityCalc();
   String cells = "";
   for (int i = 0; i < 8; i++) {
     cells += "<div class='c'>C" + String(i + 1) + "<b>" + String(st.cellV[i], 3) + "V</b></div>";
@@ -360,7 +396,7 @@ String renderMainPage() {
   h += "<style>body{font-family:sans-serif;background:#0b1220;color:#e5e7eb;margin:0;padding:12px}";
   h += ".g{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}";
   h += ".box{background:#162033;border:1px solid #293855;border-radius:10px;padding:10px;margin-bottom:10px}";
-  h += ".lbl{font-size:12px;color:#94a3b8}.big{font-size:16px;font-weight:700;margin-top:3px}";
+  h += ".lbl{font-size:12px;color:#94a3b8}.big{font-size:16px;font-weight:700;margin-top:3px}.sub{font-size:12px;color:#cbd5e1;margin-top:2px}";
   h += ".cells{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:10px}";
   h += ".c{background:#162033;border:1px solid #293855;border-radius:8px;padding:6px;text-align:center;font-size:12px}";
   h += ".c b{display:block;color:#38bdf8;font-size:14px}";
@@ -371,10 +407,16 @@ String renderMainPage() {
   h += "<h3>Senergy 4kW & JK-BMS 8S 280Ah</h3>";
   h += "<div class='box'><div class='lbl'>Trạng thái mạng</div><div>" + netInfo + "</div>";
   h += "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>";
-  h += "<div class='g'><div class='box'><div class='lbl'>PV / Hòa lưới</div><div class='big'>" + String(st.pvW, 0) + "W / " + String(st.gridW, 0) + "W</div></div>";
+
+  h += "<div class='g'>";
+  h += "<div class='box'><div class='lbl'>PV / Hòa lưới</div><div class='big'>" + String(st.pvW, 0) + "W / " + String(st.gridW, 0) + "W</div></div>";
   h += "<div class='box'><div class='lbl'>Tải / Dự phòng</div><div class='big'>" + String(st.loadW, 0) + "W / " + String(st.backupLoadW, 0) + "W</div></div>";
-  h += "<div class='box'><div class='lbl'>Pin (W / V / A)</div><div class='big'>" + String(st.batW, 0) + "W (" + String(st.batV, 2) + "V, " + String(st.batA, 1) + "A)</div></div>";
-  h += "<div class='box'><div class='lbl'>SOC / Lệch Cell</div><div class='big'>" + String(st.soc) + "% / " + String(st.cellDeltaMv, 0) + "mV</div></div></div>";
+  h += "<div class='box'><div class='lbl'>Pin (W / Áp / Dòng)</div><div class='big'>" + String(st.batW, 0) + "W (" + String(st.batV, 2) + "V, " + String(st.batA, 1) + "A)</div></div>";
+  h += "<div class='box'><div class='lbl'>SOC / Lệch Cell</div><div class='big'>" + String(st.soc) + "% / " + String(st.cellDeltaMv, 0) + "mV</div></div>";
+  h += "<div class='box'><div class='lbl'>Tổng dung lượng lưu trữ</div><div class='big'>" + String(st.totalCapWh / 1000.0f, 2) + " kWh</div><div class='sub'>" + String(st.totalCapWh, 0) + " Wh (" + String(st.batNominalAh, 0) + "Ah)</div></div>";
+  h += "<div class='box'><div class='lbl'>Dung lượng còn lại</div><div class='big'>" + String(st.remainCapWh / 1000.0f, 2) + " kWh</div><div class='sub'>" + String(st.remainCapWh, 0) + " Wh (" + String(st.remainCapAh, 1) + "Ah)</div></div>";
+  h += "</div>";
+
   h += "<div class='cells'>" + cells + "</div>";
 
   h += "<form class='box' action='/save' method='POST'><b>Cài đặt Inverter Senergy 4kW & JK-BMS</b>";
@@ -382,8 +424,9 @@ String renderMainPage() {
   h += "<div class='row'><span>CS xả tối đa (W)</span><input type='number' name='dis_w' value='" + String(st.invDischargeMaxW) + "'></div>";
   h += "<div class='row'><span>Áp sạc (V)</span><input type='number' step='0.1' name='chg_v' value='" + String(st.invChargeVolt, 1) + "'></div>";
   h += "<div class='row'><span>Áp xả cắt (V)</span><input type='number' step='0.1' name='dis_v' value='" + String(st.invDischargeCutV, 1) + "'></div>";
-  h += "<div class='row'><span>Giờ sạc (từ - đến)</span><div><input type='number' min='0' max='23' name='cs_h' value='" + String(st.chgStartHour) + "' style='width:45px'> <input type='number' min='0' max='23' name='ce_h' value='" + String(st.chgEndHour) + "' style='width:45px'></div></div>";
-  h += "<div class='row'><span>Giờ xả (từ - đến)</span><div><input type='number' min='0' max='23' name='ds_h' value='" + String(st.disStartHour) + "' style='width:45px'> <input type='number' min='0' max='23' name='de_h' value='" + String(st.disEndHour) + "' style='width:45px'></div></div>";
+  h += "<div class='row'><span>Khung giờ sạc (h - h)</span><div><input type='number' min='0' max='23' name='cs_h' value='" + String(st.chgStartHour) + "' style='width:45px'> <input type='number' min='0' max='23' name='ce_h' value='" + String(st.chgEndHour) + "' style='width:45px'></div></div>";
+  h += "<div class='row'><span>Khung giờ xả (h - h)</span><div><input type='number' min='0' max='23' name='ds_h' value='" + String(st.disStartHour) + "' style='width:45px'> <input type='number' min='0' max='23' name='de_h' value='" + String(st.disEndHour) + "' style='width:45px'></div></div>";
+  h += "<div class='row'><span>CS theo khung giờ xả (W)</span><input type='number' min='0' max='4000' name='dis_wp' value='" + String(st.disWindowPowerW) + "'></div>";
   h += "<div class='row'><span>CS đẩy lưới (W)</span><input type='number' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div>";
   h += "<div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div>";
   h += "<div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div>";
@@ -427,6 +470,7 @@ void setupWeb() {
     if (server.hasArg("ce_h"))   st.chgEndHour = server.arg("ce_h").toInt();
     if (server.hasArg("ds_h"))   st.disStartHour = server.arg("ds_h").toInt();
     if (server.hasArg("de_h"))   st.disEndHour = server.arg("de_h").toInt();
+    if (server.hasArg("dis_wp")) st.disWindowPowerW = server.arg("dis_wp").toInt();
     if (server.hasArg("exp_w"))  st.gridExportLimitW = server.arg("exp_w").toInt();
     if (server.hasArg("bms_ca")) st.bmsMaxChargeA = server.arg("bms_ca").toFloat();
     if (server.hasArg("bms_da")) st.bmsMaxDischargeA = server.arg("bms_da").toFloat();
