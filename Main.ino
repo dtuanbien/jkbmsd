@@ -7,6 +7,7 @@
 
 #define BLYNK_PRINT Serial
 #include <algorithm>
+#include <cmath>
 #include <WiFi.h>
 #include <Preferences.h>
 #include <BlynkSimpleEsp32.h>
@@ -37,13 +38,17 @@ const unsigned long BLYNK_MS = 3000;
 #define BMS_TX_PIN   17
 #define BMS_BAUD     115200
 
+// Thanh ghi Modbus Senergy 4kW cho Áp sạc & Ah sạc (kiểm tra lại theo bảng thanh ghi inverter)
+#define REG_CHARGE_VOLT_X10 0x0105 // Ví dụ: 28.0V -> ghi 280 (đơn vị 0.1V)
+#define REG_CHARGE_AH       0x0106 // Ví dụ: 70Ah -> ghi 70 (đơn vị 1Ah)
+
 HardwareSerial Serial485(1);
 HardwareSerial SerialBMS(2);
 WebServer server(80);
 Preferences prefs;
 
 // ==========================================
-// 3. DỮ LIỆU ĐO ĐẠC & 2 LỊCH XẢ (8S 280AH)
+// 3. DỮ LIỆU ĐO ĐẠC, SẠC & 2 LỊCH XẢ (8S 280AH)
 // ==========================================
 struct SystemState {
   float pvW = 0.0f;
@@ -63,6 +68,10 @@ struct SystemState {
   float totalCapWh   = 7168.0f;
   float remainCapWh  = 0.0f;
   float remainCapAh  = 0.0f;
+
+  // Cấu hình sạc Senergy 4kW (Áp sạc V & Ah sạc 10-100, mặc định 70)
+  float chargeVoltV = 28.0f;
+  int   chargeAh    = 70;
 
   // 2 lịch xả độc lập (mỗi lịch có giờ bắt đầu, giờ kết thúc, công suất xả W)
   bool  dis1Enabled = true;
@@ -243,6 +252,32 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
     if (Serial485.available()) resp[idx++] = Serial485.read();
   }
   return (idx == 8 && resp[0] == id && resp[1] == 0x06);
+}
+
+void loadChargeSettingsFromFlash() {
+  prefs.begin("senergy_cfg", true);
+  st.chargeVoltV = prefs.getFloat("chg_v", 28.0f);
+  st.chargeAh    = std::max(10, std::min(100, prefs.getInt("chg_ah", 70)));
+  prefs.end();
+}
+
+void saveChargeSettingsToFlash() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putFloat("chg_v", st.chargeVoltV);
+  prefs.putInt("chg_ah", st.chargeAh);
+  prefs.end();
+}
+
+void applySenergyChargeSettings() {
+  st.chargeVoltV = std::max(24.0f, std::min(30.0f, st.chargeVoltV));
+  st.chargeAh    = std::max(10, std::min(100, st.chargeAh));
+
+  uint16_t rawVolt = (uint16_t)std::lround(st.chargeVoltV * 10.0f);
+  uint16_t rawAh   = (uint16_t)st.chargeAh;
+
+  writeSingleReg(SENERGY_ID, REG_CHARGE_VOLT_X10, rawVolt);
+  delay(80);
+  writeSingleReg(SENERGY_ID, REG_CHARGE_AH, rawAh);
 }
 
 void applySenergyDischargeSchedules() {
@@ -444,7 +479,7 @@ void initWifiWithFallback() {
 }
 
 // ==========================================
-// 9. WEB GIÁM SÁT, 2 LỊCH XẢ, WIFI & OTA
+// 9. WEB GIÁM SÁT, SẠC, 2 LỊCH XẢ, WIFI & OTA
 // ==========================================
 String renderMainPage() {
   updateBatteryCapacityCalc();
@@ -473,7 +508,8 @@ String renderMainPage() {
   h += ".c b{display:block;color:#38bdf8;font-size:14px}";
   h += ".row{display:flex;justify-content:space-between;align-items:center;margin:6px 0;gap:8px}";
   h += ".sec-title{display:block;color:#38bdf8;margin:8px 0 4px 0;font-weight:700}";
-  h += "input{width:95px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#0b1220;color:#fff}";
+  h += "input[type='number']{width:95px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#0b1220;color:#fff}";
+  h += "input[type='range']{flex:1;accent-color:#38bdf8}";
   h += "input[type='checkbox']{width:18px;height:18px}";
   h += "a.btn,button{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:600;width:100%;box-sizing:border-box;margin-top:8px}";
   h += "a.sec{background:#334155}</style></head><body>";
@@ -492,8 +528,15 @@ String renderMainPage() {
 
   h += "<div class='cells'>" + cells + "</div>";
 
-  h += "<form class='box' action='/save' method='POST'><b>Thiết lập 2 lịch xả & thông số xả</b>";
+  h += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b>";
   h += "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b></div>";
+
+  h += "<span class='sec-title'>Chỉnh Áp sạc & Ah sạc (Senergy 4kW)</span>";
+  h += "<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div>";
+  h += "<div class='row'><input id='chgV_rng' type='range' min='25.0' max='29.6' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput=\"document.getElementById('chgV_txt').innerText=parseFloat(this.value).toFixed(1)+' V'\"></div>";
+
+  h += "<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div>";
+  h += "<div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput=\"document.getElementById('chgAh_txt').innerText=this.value+' Ah'\"></div>";
 
   h += "<span class='sec-title'>Lịch xả 1 (Chế độ Xả)</span>";
   h += "<div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " + String(st.dis1Enabled ? "checked" : "") + "></div>";
@@ -543,6 +586,9 @@ void setupWeb() {
   });
 
   server.on("/save", HTTP_POST, []() {
+    if (server.hasArg("chg_v"))  st.chargeVoltV = server.arg("chg_v").toFloat();
+    if (server.hasArg("chg_ah")) st.chargeAh    = server.arg("chg_ah").toInt();
+
     st.dis1Enabled = server.hasArg("d1_en");
     if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
     if (server.hasArg("d1_e")) st.dis1EndHour   = server.arg("d1_e").toInt();
@@ -559,6 +605,8 @@ void setupWeb() {
     if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = server.arg("bms_ca").toFloat();
     if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = server.arg("bms_da").toFloat();
 
+    saveChargeSettingsToFlash();
+    applySenergyChargeSettings();
     applySenergyDischargeSchedules();
     applyJKBmsCurrentLimits();
 
@@ -604,8 +652,10 @@ void setup() {
   Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
   SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
 
+  loadChargeSettingsFromFlash();
   initWifiWithFallback();
   setupWeb();
+  applySenergyChargeSettings();
   applySenergyDischargeSchedules();
 }
 
