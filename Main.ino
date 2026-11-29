@@ -15,8 +15,8 @@
 #include <Update.h>
 #include <HardwareSerial.h>
 
-const char* DEFAULT_WIFI_SSID = "VUNGO";
-const char* DEFAULT_WIFI_PASS = "1234567890";
+const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
+const char* DEFAULT_WIFI_PASS = "76767676";
 
 const char* AP_SSID = "ESP32_SolarBMS";
 const char* AP_PASS = "12345678";
