@@ -25,7 +25,6 @@ const char* DEFAULT_WIFI_PASS = "76767676";
 const char* AP_SSID = "ESP32_SolarBMS";
 const char* AP_PASS = "12345678";
 
-// Địa chỉ MAC Bluetooth mục tiêu
 const char* TARGET_BMS_MAC = "c8:47:8c:10:79:7a";
 
 const unsigned long POLL_MS  = 3000;
@@ -108,7 +107,8 @@ static BLEClient* bleClient = nullptr;
 static BLERemoteCharacteristic* bleWriteChar = nullptr;
 static bool doBleConnect = false;
 
-String normalizeMac(String m) {
+String normalizeMac(const char* raw) {
+  String m(raw ? raw : "");
   m.trim();
   m.replace(" ", "");
   m.toLowerCase();
@@ -172,13 +172,14 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. KẾT NỐI BLUETOOTH BLE THEO ĐỊA CHỈ MAC
+// 5. KẾT NỐI BLUETOOTH BLE (TƯƠNG THÍCH ESP32 4.0.0)
 // ==========================================
-class JKAdvCallbacks : public BLEAdvertisedDeviceCallbacks {
-  void onResult(BLEAdvertisedDevice advertisedDevice) {
-    String addr = normalizeMac(advertisedDevice.getAddress().toString().c_str());
+class JKScanCallbacks : public BLEScanCallbacks {
+  void onResult(BLEAdvertisedDevice* advertisedDevice) override {
+    if (!advertisedDevice) return;
+    String addr = normalizeMac(advertisedDevice->getAddress().toString().c_str());
     String want = normalizeMac(TARGET_BMS_MAC);
-    String devName = advertisedDevice.getName().c_str();
+    String devName(advertisedDevice->getName().c_str());
     String upperName = devName;
     upperName.toUpperCase();
 
@@ -188,19 +189,20 @@ class JKAdvCallbacks : public BLEAdvertisedDeviceCallbacks {
                      (upperName.indexOf("JIKONG") >= 0);
 
     if (matchMac || matchName) {
-      targetBmsDevice = new BLEAdvertisedDevice(advertisedDevice);
+      targetBmsDevice = advertisedDevice;
       st.bleDeviceName = devName.length() > 0 ? (devName + " [" + addr + "]") : addr;
       doBleConnect = true;
       BLEDevice::getScan()->stop();
     }
   }
+  void onScanEnd(BLEScanResults results) override {}
 };
 
 class JKClientCallbacks : public BLEClientCallbacks {
-  void onConnect(BLEClient* pClient) {
+  void onConnect(BLEClient* pClient) override {
     st.bleConnected = true;
   }
-  void onDisconnect(BLEClient* pClient) {
+  void onDisconnect(BLEClient* pClient) override {
     st.bleConnected = false;
     bleWriteChar = nullptr;
   }
@@ -215,6 +217,12 @@ static void jkNotifyCallback(
   parseJKPacket(pData, length);
 }
 
+void writeBleBytes(BLERemoteCharacteristic* chr, const uint8_t* data, size_t len) {
+  if (!chr) return;
+  bool useResp = !chr->canWriteNoResponse() && chr->canWrite();
+  chr->writeValue(const_cast<uint8_t*>(data), len, useResp);
+}
+
 void requestJKStatusBLE() {
   if (!st.bleConnected || !bleWriteChar) return;
   uint8_t req[21] = {
@@ -222,11 +230,7 @@ void requestJKStatusBLE() {
     0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x68, 0x00, 0x00, 0x01, 0x29
   };
-  if (bleWriteChar->canWriteNoResponse()) {
-    bleWriteChar->writeValue(req, sizeof(req), false);
-  } else if (bleWriteChar->canWrite()) {
-    bleWriteChar->writeValue(req, sizeof(req), true);
-  }
+  writeBleBytes(bleWriteChar, req, sizeof(req));
 }
 
 bool connectToJKDevice() {
@@ -276,7 +280,7 @@ bool connectToJKDevice() {
 void initBLE() {
   BLEDevice::init("ESP32_SolarBMS");
   BLEScan* pScan = BLEDevice::getScan();
-  pScan->setAdvertisedDeviceCallbacks(new JKAdvCallbacks());
+  pScan->setBLEScanCallbacks(new JKScanCallbacks());
   pScan->setActiveScan(true);
   pScan->setInterval(100);
   pScan->setWindow(80);
@@ -418,11 +422,7 @@ void sendJKFrameWithCrc(uint8_t* frame, size_t lenWithoutCrc) {
   frame[lenWithoutCrc + 1] = sum & 0xFF;
 
   if (st.bleConnected && bleWriteChar) {
-    if (bleWriteChar->canWriteNoResponse()) {
-      bleWriteChar->writeValue(frame, lenWithoutCrc + 2, false);
-    } else if (bleWriteChar->canWrite()) {
-      bleWriteChar->writeValue(frame, lenWithoutCrc + 2, true);
-    }
+    writeBleBytes(bleWriteChar, frame, lenWithoutCrc + 2);
     return;
   }
 
