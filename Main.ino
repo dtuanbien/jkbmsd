@@ -43,7 +43,7 @@ WebServer server(80);
 Preferences prefs;
 
 // ==========================================
-// 3. DỮ LIỆU ĐO ĐẠC & CÀI ĐẶT (8S 280AH)
+// 3. DỮ LIỆU ĐO ĐẠC & 2 LỊCH XẢ (8S 280AH)
 // ==========================================
 struct SystemState {
   float pvW = 0.0f;
@@ -64,15 +64,19 @@ struct SystemState {
   float remainCapWh  = 0.0f;
   float remainCapAh  = 0.0f;
 
-  int   invChargeMaxW = 2000;
+  // 2 lịch xả độc lập (mỗi lịch có giờ bắt đầu, giờ kết thúc, công suất xả W)
+  bool  dis1Enabled = true;
+  int   dis1StartHour = 7;
+  int   dis1EndHour = 16;
+  int   dis1PowerW = 0;
+
+  bool  dis2Enabled = false;
+  int   dis2StartHour = 18;
+  int   dis2EndHour = 23;
+  int   dis2PowerW = 1500;
+
   int   invDischargeMaxW = 2000;
-  int   disWindowPowerW = 1500;
-  float invChargeVolt = 27.6f;
-  float invDischargeCutV = 23.2f;
-  int   chgStartHour = 9;
-  int   chgEndHour = 15;
-  int   disStartHour = 18;
-  int   disEndHour = 23;
+  float invDischargeCutV = 25.2f;
   int   gridExportLimitW = 0;
 
   float bmsMaxChargeA = 100.0f;
@@ -95,6 +99,32 @@ void updateBatteryCapacityCalc() {
   float ratio    = (float)std::max(0, std::min(100, st.soc)) / 100.0f;
   st.remainCapAh = st.batNominalAh * ratio;
   st.remainCapWh = st.totalCapWh * ratio;
+}
+
+int getActiveDischargePowerW() {
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo, 20)) {
+    if (st.dis1Enabled) return st.dis1PowerW;
+    if (st.dis2Enabled) return st.dis2PowerW;
+    return 0;
+  }
+
+  int h = timeinfo.tm_hour;
+  auto inWindow = [h](int startH, int endH) -> bool {
+    startH = std::max(0, std::min(23, startH));
+    endH   = std::max(0, std::min(23, endH));
+    if (startH == endH) return true;
+    if (startH < endH) return (h >= startH && h < endH);
+    return (h >= startH || h < endH);
+  };
+
+  if (st.dis1Enabled && inWindow(st.dis1StartHour, st.dis1EndHour)) {
+    return st.dis1PowerW;
+  }
+  if (st.dis2Enabled && inWindow(st.dis2StartHour, st.dis2EndHour)) {
+    return st.dis2PowerW;
+  }
+  return 0;
 }
 
 // ==========================================
@@ -215,28 +245,43 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
   return (idx == 8 && resp[0] == id && resp[1] == 0x06);
 }
 
-void applySenergySettings() {
-  const uint16_t REG_CHG_MAX_W      = 0x0100;
+void applySenergyDischargeSchedules() {
   const uint16_t REG_DISCHG_MAX_W   = 0x0101;
-  const uint16_t REG_CHG_VOLT_X10   = 0x0102;
   const uint16_t REG_DISCHG_CUT_X10 = 0x0103;
-  const uint16_t REG_CHG_START_H    = 0x0104;
-  const uint16_t REG_CHG_END_H      = 0x0105;
-  const uint16_t REG_DIS_START_H    = 0x0106;
-  const uint16_t REG_DIS_END_H      = 0x0107;
   const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
-  const uint16_t REG_DIS_WIN_PWR_W  = 0x0109;
 
-  writeSingleReg(SENERGY_ID, REG_CHG_MAX_W,      (uint16_t)std::max(0, std::min(4000, st.invChargeMaxW)));
+  // Lịch xả 1
+  const uint16_t REG_DIS1_EN        = 0x0110;
+  const uint16_t REG_DIS1_START_H   = 0x0111;
+  const uint16_t REG_DIS1_END_H     = 0x0112;
+  const uint16_t REG_DIS1_PWR_W     = 0x0113;
+
+  // Lịch xả 2
+  const uint16_t REG_DIS2_EN        = 0x0114;
+  const uint16_t REG_DIS2_START_H   = 0x0115;
+  const uint16_t REG_DIS2_END_H     = 0x0116;
+  const uint16_t REG_DIS2_PWR_W     = 0x0117;
+
+  // Công suất xả hiệu lực hiện tại
+  const uint16_t REG_CUR_DIS_PWR_W  = 0x0118;
+
+  int activeW = getActiveDischargePowerW();
+
   writeSingleReg(SENERGY_ID, REG_DISCHG_MAX_W,   (uint16_t)std::max(0, std::min(4000, st.invDischargeMaxW)));
-  writeSingleReg(SENERGY_ID, REG_CHG_VOLT_X10,   (uint16_t)(std::max(20.0f, std::min(32.0f, st.invChargeVolt)) * 10.0f));
-  writeSingleReg(SENERGY_ID, REG_DISCHG_CUT_X10, (uint16_t)(std::max(18.0f, std::min(28.0f, st.invDischargeCutV)) * 10.0f));
-  writeSingleReg(SENERGY_ID, REG_CHG_START_H,    (uint16_t)std::max(0, std::min(23, st.chgStartHour)));
-  writeSingleReg(SENERGY_ID, REG_CHG_END_H,      (uint16_t)std::max(0, std::min(23, st.chgEndHour)));
-  writeSingleReg(SENERGY_ID, REG_DIS_START_H,    (uint16_t)std::max(0, std::min(23, st.disStartHour)));
-  writeSingleReg(SENERGY_ID, REG_DIS_END_H,      (uint16_t)std::max(0, std::min(23, st.disEndHour)));
+  writeSingleReg(SENERGY_ID, REG_DISCHG_CUT_X10, (uint16_t)(std::max(18.0f, std::min(28.5f, st.invDischargeCutV)) * 10.0f));
   writeSingleReg(SENERGY_ID, REG_EXPORT_LIMIT_W, (uint16_t)std::max(0, std::min(4000, st.gridExportLimitW)));
-  writeSingleReg(SENERGY_ID, REG_DIS_WIN_PWR_W,  (uint16_t)std::max(0, std::min(4000, st.disWindowPowerW)));
+
+  writeSingleReg(SENERGY_ID, REG_DIS1_EN,      st.dis1Enabled ? 1 : 0);
+  writeSingleReg(SENERGY_ID, REG_DIS1_START_H, (uint16_t)std::max(0, std::min(23, st.dis1StartHour)));
+  writeSingleReg(SENERGY_ID, REG_DIS1_END_H,   (uint16_t)std::max(0, std::min(23, st.dis1EndHour)));
+  writeSingleReg(SENERGY_ID, REG_DIS1_PWR_W,   (uint16_t)std::max(0, std::min(4000, st.dis1PowerW)));
+
+  writeSingleReg(SENERGY_ID, REG_DIS2_EN,      st.dis2Enabled ? 1 : 0);
+  writeSingleReg(SENERGY_ID, REG_DIS2_START_H, (uint16_t)std::max(0, std::min(23, st.dis2StartHour)));
+  writeSingleReg(SENERGY_ID, REG_DIS2_END_H,   (uint16_t)std::max(0, std::min(23, st.dis2EndHour)));
+  writeSingleReg(SENERGY_ID, REG_DIS2_PWR_W,   (uint16_t)std::max(0, std::min(4000, st.dis2PowerW)));
+
+  writeSingleReg(SENERGY_ID, REG_CUR_DIS_PWR_W,  (uint16_t)std::max(0, std::min(4000, activeW)));
 }
 
 void pollSenergy() {
@@ -317,17 +362,12 @@ void pollJKBMS() {
 // ==========================================
 BLYNK_WRITE(V11) {
   st.gridExportLimitW = std::max(0, std::min(4000, param.asInt()));
-  applySenergySettings();
-}
-
-BLYNK_WRITE(V12) {
-  st.invChargeMaxW = std::max(0, std::min(4000, param.asInt()));
-  applySenergySettings();
+  applySenergyDischargeSchedules();
 }
 
 BLYNK_WRITE(V13) {
   st.invDischargeMaxW = std::max(0, std::min(4000, param.asInt()));
-  applySenergySettings();
+  applySenergyDischargeSchedules();
 }
 
 BLYNK_WRITE(V14) {
@@ -341,8 +381,8 @@ BLYNK_WRITE(V15) {
 }
 
 BLYNK_WRITE(V16) {
-  st.disWindowPowerW = std::max(0, std::min(4000, param.asInt()));
-  applySenergySettings();
+  st.dis1PowerW = std::max(0, std::min(4000, param.asInt()));
+  applySenergyDischargeSchedules();
 }
 
 void pushToBlynk() {
@@ -395,6 +435,7 @@ void initWifiWithFallback() {
   if (WiFi.status() == WL_CONNECTED) {
     st.staConnected = true;
     st.activeIp = WiFi.localIP().toString();
+    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
     Blynk.config(BLYNK_AUTH_TOKEN);
     Blynk.connect(5000);
   } else {
@@ -403,10 +444,12 @@ void initWifiWithFallback() {
 }
 
 // ==========================================
-// 9. WEB GIÁM SÁT, CÀI ĐẶT, ĐỔI WIFI & OTA
+// 9. WEB GIÁM SÁT, 2 LỊCH XẢ, WIFI & OTA
 // ==========================================
 String renderMainPage() {
   updateBatteryCapacityCalc();
+  int activeDisW = getActiveDischargePowerW();
+
   String cells = "";
   for (int i = 0; i < 8; i++) {
     cells += "<div class='c'>C" + String(i + 1) + "<b>" + String(st.cellV[i], 3) + "V</b></div>";
@@ -429,7 +472,9 @@ String renderMainPage() {
   h += ".c{background:#162033;border:1px solid #293855;border-radius:8px;padding:6px;text-align:center;font-size:12px}";
   h += ".c b{display:block;color:#38bdf8;font-size:14px}";
   h += ".row{display:flex;justify-content:space-between;align-items:center;margin:6px 0;gap:8px}";
+  h += ".sec-title{display:block;color:#38bdf8;margin:8px 0 4px 0;font-weight:700}";
   h += "input{width:95px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#0b1220;color:#fff}";
+  h += "input[type='checkbox']{width:18px;height:18px}";
   h += "a.btn,button{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:600;width:100%;box-sizing:border-box;margin-top:8px}";
   h += "a.sec{background:#334155}</style></head><body>";
   h += "<h3>Senergy 4kW & JK-BMS 8S 280Ah</h3>";
@@ -447,15 +492,23 @@ String renderMainPage() {
 
   h += "<div class='cells'>" + cells + "</div>";
 
-  h += "<form class='box' action='/save' method='POST'><b>Cài đặt Inverter Senergy 4kW & JK-BMS</b>";
-  h += "<div class='row'><span>CS sạc tối đa (W)</span><input type='number' name='chg_w' value='" + String(st.invChargeMaxW) + "'></div>";
-  h += "<div class='row'><span>CS xả tối đa (W)</span><input type='number' name='dis_w' value='" + String(st.invDischargeMaxW) + "'></div>";
-  h += "<div class='row'><span>Áp sạc (V)</span><input type='number' step='0.1' name='chg_v' value='" + String(st.invChargeVolt, 1) + "'></div>";
-  h += "<div class='row'><span>Áp xả cắt (V)</span><input type='number' step='0.1' name='dis_v' value='" + String(st.invDischargeCutV, 1) + "'></div>";
-  h += "<div class='row'><span>Khung giờ sạc (h - h)</span><div><input type='number' min='0' max='23' name='cs_h' value='" + String(st.chgStartHour) + "' style='width:45px'> <input type='number' min='0' max='23' name='ce_h' value='" + String(st.chgEndHour) + "' style='width:45px'></div></div>";
-  h += "<div class='row'><span>Khung giờ xả (h - h)</span><div><input type='number' min='0' max='23' name='ds_h' value='" + String(st.disStartHour) + "' style='width:45px'> <input type='number' min='0' max='23' name='de_h' value='" + String(st.disEndHour) + "' style='width:45px'></div></div>";
-  h += "<div class='row'><span>CS theo khung giờ xả (W)</span><input type='number' min='0' max='4000' name='dis_wp' value='" + String(st.disWindowPowerW) + "'></div>";
-  h += "<div class='row'><span>CS đẩy lưới (W)</span><input type='number' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div>";
+  h += "<form class='box' action='/save' method='POST'><b>Thiết lập 2 lịch xả & thông số xả</b>";
+  h += "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b></div>";
+
+  h += "<span class='sec-title'>Lịch xả 1 (Chế độ Xả)</span>";
+  h += "<div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " + String(st.dis1Enabled ? "checked" : "") + "></div>";
+  h += "<div class='row'><span>Giờ xả 1 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d1_s' value='" + String(st.dis1StartHour) + "' style='width:48px'> <input type='number' min='0' max='23' name='d1_e' value='" + String(st.dis1EndHour) + "' style='width:48px'></div></div>";
+  h += "<div class='row'><span>Công suất xả 1 (W)</span><input type='number' min='0' max='4000' name='d1_w' value='" + String(st.dis1PowerW) + "'></div>";
+
+  h += "<span class='sec-title'>Lịch xả 2 (Chế độ Xả)</span>";
+  h += "<div class='row'><span>Bật lịch xả 2</span><input type='checkbox' name='d2_en' value='1' " + String(st.dis2Enabled ? "checked" : "") + "></div>";
+  h += "<div class='row'><span>Giờ xả 2 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:48px'> <input type='number' min='0' max='23' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:48px'></div></div>";
+  h += "<div class='row'><span>Công suất xả 2 (W)</span><input type='number' min='0' max='4000' name='d2_w' value='" + String(st.dis2PowerW) + "'></div>";
+
+  h += "<span class='sec-title'>Ngưỡng & giới hạn chung</span>";
+  h += "<div class='row'><span>CS xả tối đa (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div>";
+  h += "<div class='row'><span>Điện áp dừng xả (V)</span><input type='number' step='0.1' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div>";
+  h += "<div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div>";
   h += "<div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div>";
   h += "<div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div>";
   h += "<button type='submit'>Lưu & Gửi xuống thiết bị</button></form>";
@@ -490,20 +543,23 @@ void setupWeb() {
   });
 
   server.on("/save", HTTP_POST, []() {
-    if (server.hasArg("chg_w"))  st.invChargeMaxW = server.arg("chg_w").toInt();
-    if (server.hasArg("dis_w"))  st.invDischargeMaxW = server.arg("dis_w").toInt();
-    if (server.hasArg("chg_v"))  st.invChargeVolt = server.arg("chg_v").toFloat();
-    if (server.hasArg("dis_v"))  st.invDischargeCutV = server.arg("dis_v").toFloat();
-    if (server.hasArg("cs_h"))   st.chgStartHour = server.arg("cs_h").toInt();
-    if (server.hasArg("ce_h"))   st.chgEndHour = server.arg("ce_h").toInt();
-    if (server.hasArg("ds_h"))   st.disStartHour = server.arg("ds_h").toInt();
-    if (server.hasArg("de_h"))   st.disEndHour = server.arg("de_h").toInt();
-    if (server.hasArg("dis_wp")) st.disWindowPowerW = server.arg("dis_wp").toInt();
-    if (server.hasArg("exp_w"))  st.gridExportLimitW = server.arg("exp_w").toInt();
-    if (server.hasArg("bms_ca")) st.bmsMaxChargeA = server.arg("bms_ca").toFloat();
-    if (server.hasArg("bms_da")) st.bmsMaxDischargeA = server.arg("bms_da").toFloat();
+    st.dis1Enabled = server.hasArg("d1_en");
+    if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
+    if (server.hasArg("d1_e")) st.dis1EndHour   = server.arg("d1_e").toInt();
+    if (server.hasArg("d1_w")) st.dis1PowerW    = server.arg("d1_w").toInt();
 
-    applySenergySettings();
+    st.dis2Enabled = server.hasArg("d2_en");
+    if (server.hasArg("d2_s")) st.dis2StartHour = server.arg("d2_s").toInt();
+    if (server.hasArg("d2_e")) st.dis2EndHour   = server.arg("d2_e").toInt();
+    if (server.hasArg("d2_w")) st.dis2PowerW    = server.arg("d2_w").toInt();
+
+    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = server.arg("dis_max_w").toInt();
+    if (server.hasArg("dis_cut_v")) st.invDischargeCutV = server.arg("dis_cut_v").toFloat();
+    if (server.hasArg("exp_w"))     st.gridExportLimitW = server.arg("exp_w").toInt();
+    if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = server.arg("bms_ca").toFloat();
+    if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = server.arg("bms_da").toFloat();
+
+    applySenergyDischargeSchedules();
     applyJKBmsCurrentLimits();
 
     server.sendHeader("Location", "/");
@@ -550,6 +606,7 @@ void setup() {
 
   initWifiWithFallback();
   setupWeb();
+  applySenergyDischargeSchedules();
 }
 
 void loop() {
@@ -563,6 +620,7 @@ void loop() {
     lastPoll = now;
     pollJKBMS();
     pollSenergy();
+    applySenergyDischargeSchedules();
     st.staConnected = (WiFi.status() == WL_CONNECTED);
     st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
   }
