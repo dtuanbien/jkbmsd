@@ -7,18 +7,12 @@
 
 #define BLYNK_PRINT Serial
 #include <algorithm>
-#include <string>
 #include <WiFi.h>
 #include <Preferences.h>
 #include <BlynkSimpleEsp32.h>
 #include <WebServer.h>
 #include <Update.h>
 #include <HardwareSerial.h>
-#include <BLEDevice.h>
-#include <BLEUtils.h>
-#include <BLEScan.h>
-#include <BLEAdvertisedDevice.h>
-#include <BLEClient.h>
 
 const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
 const char* DEFAULT_WIFI_PASS = "76767676";
@@ -30,10 +24,9 @@ const char* TARGET_BMS_MAC = "c8:47:8c:10:79:7a";
 
 const unsigned long POLL_MS  = 3000;
 const unsigned long BLYNK_MS = 3000;
-const unsigned long BLE_SCAN_RETRY_MS = 8000;
 
 // ==========================================
-// 2. CHÂN GIAO TIẾP PHẦN CỨNG & BLE JK-BMS
+// 2. CHÂN GIAO TIẾP PHẦN CỨNG
 // ==========================================
 #define RS485_RX_PIN 27
 #define RS485_TX_PIN 26
@@ -43,11 +36,6 @@ const unsigned long BLE_SCAN_RETRY_MS = 8000;
 #define BMS_RX_PIN   16
 #define BMS_TX_PIN   17
 #define BMS_BAUD     115200
-
-static BLEUUID JK_SERVICE_UUID("0000ffe0-0000-1000-8000-00805f9b34fb");
-static BLEUUID JK_CHAR_UUID("0000ffe1-0000-1000-8000-00805f9b34fb");
-static BLEUUID JK_ALT_SERVICE_UUID("0000ff00-0000-1000-8000-00805f9b34fb");
-static BLEUUID JK_ALT_CHAR_UUID("0000ff01-0000-1000-8000-00805f9b34fb");
 
 HardwareSerial Serial485(1);
 HardwareSerial SerialBMS(2);
@@ -94,28 +82,12 @@ struct SystemState {
   String wifiPass = "";
   bool   staConnected = false;
   String activeIp = "";
-  bool   bleConnected = false;
-  String bleDeviceName = "";
+  bool   bmsConnected = false;
 };
 
 SystemState st;
 unsigned long lastPoll  = 0;
 unsigned long lastBlynk = 0;
-unsigned long lastBleTry = 0;
-
-static bool hasFoundDevice = false;
-static std::string foundMacStd = "";
-static BLEClient* bleClient = nullptr;
-static BLERemoteCharacteristic* bleWriteChar = nullptr;
-static bool doBleConnect = false;
-
-String normalizeMac(const char* raw) {
-  String m(raw ? raw : "");
-  m.trim();
-  m.replace(" ", "");
-  m.toLowerCase();
-  return m;
-}
 
 void updateBatteryCapacityCalc() {
   float refV = (st.batV > 10.0f) ? st.batV : 25.6f;
@@ -174,147 +146,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. KẾT NỐI BLUETOOTH BLE (ESP32 4.0.0)
-// ==========================================
-class JKScanCallbacks : public BLEScanCallbacks {
-  void onResult(BLEAdvertisedDevice* advertisedDevice) override {
-    if (!advertisedDevice) return;
-    std::string rawAddr = advertisedDevice->getAddress().toString();
-    String addr = normalizeMac(rawAddr.c_str());
-    String want = normalizeMac(TARGET_BMS_MAC);
-    String devName(advertisedDevice->getName().c_str());
-    String upperName = devName;
-    upperName.toUpperCase();
-
-    bool matchMac  = (addr == want);
-    bool matchName = (upperName.indexOf("JK") >= 0) ||
-                     (upperName.indexOf("BMS") >= 0) ||
-                     (upperName.indexOf("JIKONG") >= 0);
-
-    if (matchMac || matchName) {
-      foundMacStd = rawAddr;
-      hasFoundDevice = true;
-      st.bleDeviceName = devName.length() > 0 ? (devName + " [" + addr + "]") : addr;
-      doBleConnect = true;
-      BLEDevice::getScan()->stop();
-    }
-  }
-  void onScanEnd(BLEScanResults results) override {}
-};
-
-class JKClientCallbacks : public BLEClientCallbacks {
-  void onConnect(BLEClient* pClient) override {
-    st.bleConnected = true;
-  }
-  void onDisconnect(BLEClient* pClient) override {
-    st.bleConnected = false;
-    bleWriteChar = nullptr;
-  }
-};
-
-static void jkNotifyCallback(
-  BLERemoteCharacteristic* pBLERemoteCharacteristic,
-  uint8_t* pData,
-  size_t length,
-  bool isNotify
-) {
-  parseJKPacket(pData, length);
-}
-
-void writeBleBytes(BLERemoteCharacteristic* chr, const uint8_t* data, size_t len) {
-  if (!chr) return;
-  bool useResp = !chr->canWriteNoResponse() && chr->canWrite();
-  chr->writeValue(const_cast<uint8_t*>(data), len, useResp);
-}
-
-void requestJKStatusBLE() {
-  if (!st.bleConnected || !bleWriteChar) return;
-  uint8_t req[21] = {
-    0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
-    0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x68, 0x00, 0x00, 0x01, 0x29
-  };
-  writeBleBytes(bleWriteChar, req, sizeof(req));
-}
-
-bool connectToJKDevice() {
-  if (!hasFoundDevice || foundMacStd.empty()) return false;
-  if (bleClient == nullptr) {
-    bleClient = BLEDevice::createClient();
-    bleClient->setClientCallbacks(new JKClientCallbacks());
-  }
-  BLEAddress addrObj(foundMacStd);
-  if (!bleClient->connect(addrObj)) {
-    st.bleConnected = false;
-    return false;
-  }
-
-  BLERemoteService* pSvc = bleClient->getService(JK_SERVICE_UUID);
-  BLEUUID targetCharUuid = JK_CHAR_UUID;
-  if (!pSvc) {
-    pSvc = bleClient->getService(JK_ALT_SERVICE_UUID);
-    targetCharUuid = JK_ALT_CHAR_UUID;
-  }
-  if (!pSvc) {
-    bleClient->disconnect();
-    st.bleConnected = false;
-    return false;
-  }
-
-  BLERemoteCharacteristic* pChr = pSvc->getCharacteristic(targetCharUuid);
-  if (!pChr) {
-    bleClient->disconnect();
-    st.bleConnected = false;
-    return false;
-  }
-
-  bleWriteChar = pChr;
-  if (pChr->canNotify()) {
-    pChr->registerForNotify(jkNotifyCallback, true, false);
-    BLERemoteDescriptor* pDesc = pChr->getDescriptor(BLEUUID((uint16_t)0x2902));
-    if (pDesc) {
-      uint8_t onVal[2] = {0x01, 0x00};
-      pDesc->writeValue(onVal, 2, true);
-    }
-  }
-  st.bleConnected = true;
-  requestJKStatusBLE();
-  return true;
-}
-
-void initBLE() {
-  BLEDevice::init("ESP32_SolarBMS");
-  BLEScan* pScan = BLEDevice::getScan();
-  pScan->setBLEScanCallbacks(new JKScanCallbacks());
-  pScan->setActiveScan(true);
-  pScan->setInterval(100);
-  pScan->setWindow(80);
-}
-
-void serviceBLE() {
-  if (doBleConnect && hasFoundDevice) {
-    doBleConnect = false;
-    connectToJKDevice();
-    return;
-  }
-
-  if (bleClient != nullptr && !bleClient->isConnected()) {
-    st.bleConnected = false;
-  }
-
-  unsigned long now = millis();
-  if (!st.bleConnected && (now - lastBleTry >= BLE_SCAN_RETRY_MS)) {
-    lastBleTry = now;
-    if (hasFoundDevice) {
-      connectToJKDevice();
-    } else {
-      BLEDevice::getScan()->start(3, false);
-    }
-  }
-}
-
-// ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW
+// 5. MODBUS RTU CHO SENERGY 4KW
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -418,18 +250,13 @@ void pollSenergy() {
 }
 
 // ==========================================
-// 7. ĐỌC DỰ PHÒNG UART JK-BMS & GỬI DÒNG
+// 6. GIAO TIẾP UART JK-BMS & GỬI DÒNG
 // ==========================================
 void sendJKFrameWithCrc(uint8_t* frame, size_t lenWithoutCrc) {
   uint32_t sum = 0;
   for (size_t i = 0; i < lenWithoutCrc; i++) sum += frame[i];
   frame[lenWithoutCrc]     = (sum >> 8) & 0xFF;
   frame[lenWithoutCrc + 1] = sum & 0xFF;
-
-  if (st.bleConnected && bleWriteChar) {
-    writeBleBytes(bleWriteChar, frame, lenWithoutCrc + 2);
-    return;
-  }
 
   while (SerialBMS.available()) SerialBMS.read();
   SerialBMS.write(frame, lenWithoutCrc + 2);
@@ -459,11 +286,6 @@ void applyJKBmsCurrentLimits() {
 }
 
 void pollJKBMS() {
-  if (st.bleConnected) {
-    requestJKStatusBLE();
-    return;
-  }
-
   uint8_t req[21] = {
     0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
     0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -483,12 +305,15 @@ void pollJKBMS() {
     }
   }
   if (len >= 60 && buf[0] == 0x4E && buf[1] == 0x57) {
+    st.bmsConnected = true;
     parseJKPacket(buf, len);
+  } else {
+    st.bmsConnected = false;
   }
 }
 
 // ==========================================
-// 8. ĐẨY & NHẬN LỆNH QUA BLYNK
+// 7. ĐẨY & NHẬN LỆNH QUA BLYNK
 // ==========================================
 BLYNK_WRITE(V11) {
   st.gridExportLimitW = std::max(0, std::min(4000, param.asInt()));
@@ -538,7 +363,7 @@ void pushToBlynk() {
 }
 
 // ==========================================
-// 9. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
+// 8. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
 // ==========================================
 void loadSavedWifi() {
   prefs.begin("solar_wifi", true);
@@ -578,7 +403,7 @@ void initWifiWithFallback() {
 }
 
 // ==========================================
-// 10. WEB GIÁM SÁT, CÀI ĐẶT, ĐỔI WIFI & OTA
+// 9. WEB GIÁM SÁT, CÀI ĐẶT, ĐỔI WIFI & OTA
 // ==========================================
 String renderMainPage() {
   updateBatteryCapacityCalc();
@@ -589,9 +414,9 @@ String renderMainPage() {
   String netInfo = st.staConnected
     ? ("Đã nối Wi-Fi: " + st.wifiSsid + " (IP: " + st.activeIp + ")")
     : ("Chưa nối Wi-Fi nhà — Đang phát Wi-Fi nội bộ: " + String(AP_SSID) + " (192.168.4.1)");
-  String bleInfo = st.bleConnected
-    ? ("BLE BMS: Đã kết nối (" + st.bleDeviceName + ")")
-    : ("BLE BMS: Đang dò MAC " + String(TARGET_BMS_MAC) + " (hãy tắt app JK-BMS trên điện thoại)");
+  String bmsInfo = st.bmsConnected
+    ? ("JK-BMS: Đã kết nối UART (MAC cấu hình: " + String(TARGET_BMS_MAC) + ")")
+    : ("JK-BMS: Chờ phản hồi UART (GPIO 16/17 — MAC: " + String(TARGET_BMS_MAC) + ")");
 
   String h = "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
   h += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
@@ -608,7 +433,7 @@ String renderMainPage() {
   h += "a.btn,button{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:600;width:100%;box-sizing:border-box;margin-top:8px}";
   h += "a.sec{background:#334155}</style></head><body>";
   h += "<h3>Senergy 4kW & JK-BMS 8S 280Ah</h3>";
-  h += "<div class='box'><div class='lbl'>Trạng thái mạng & Bluetooth BMS</div><div>" + netInfo + "</div><div class='sub'>" + bleInfo + "</div>";
+  h += "<div class='box'><div class='lbl'>Trạng thái mạng & BMS</div><div>" + netInfo + "</div><div class='sub'>" + bmsInfo + "</div>";
   h += "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>";
 
   h += "<div class='g'>";
@@ -724,7 +549,6 @@ void setup() {
   SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
 
   initWifiWithFallback();
-  initBLE();
   setupWeb();
 }
 
@@ -733,7 +557,6 @@ void loop() {
   if (st.staConnected && WiFi.status() == WL_CONNECTED) {
     Blynk.run();
   }
-  serviceBLE();
 
   unsigned long now = millis();
   if (now - lastPoll >= POLL_MS) {
