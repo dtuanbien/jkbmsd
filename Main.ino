@@ -7,6 +7,7 @@
 
 #define BLYNK_PRINT Serial
 #include <algorithm>
+#include <string>
 #include <WiFi.h>
 #include <Preferences.h>
 #include <BlynkSimpleEsp32.h>
@@ -102,8 +103,8 @@ unsigned long lastPoll  = 0;
 unsigned long lastBlynk = 0;
 unsigned long lastBleTry = 0;
 
-static bool hasTargetMac = false;
-static BLEAddress targetAddr(TARGET_BMS_MAC);
+static bool hasFoundDevice = false;
+static std::string foundMacStd = "";
 static BLEClient* bleClient = nullptr;
 static BLERemoteCharacteristic* bleWriteChar = nullptr;
 static bool doBleConnect = false;
@@ -178,7 +179,8 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 class JKScanCallbacks : public BLEScanCallbacks {
   void onResult(BLEAdvertisedDevice* advertisedDevice) override {
     if (!advertisedDevice) return;
-    String addr = normalizeMac(advertisedDevice->getAddress().toString().c_str());
+    std::string rawAddr = advertisedDevice->getAddress().toString();
+    String addr = normalizeMac(rawAddr.c_str());
     String want = normalizeMac(TARGET_BMS_MAC);
     String devName(advertisedDevice->getName().c_str());
     String upperName = devName;
@@ -190,8 +192,8 @@ class JKScanCallbacks : public BLEScanCallbacks {
                      (upperName.indexOf("JIKONG") >= 0);
 
     if (matchMac || matchName) {
-      targetAddr = advertisedDevice->getAddress();
-      hasTargetMac = true;
+      foundMacStd = rawAddr;
+      hasFoundDevice = true;
       st.bleDeviceName = devName.length() > 0 ? (devName + " [" + addr + "]") : addr;
       doBleConnect = true;
       BLEDevice::getScan()->stop();
@@ -236,12 +238,13 @@ void requestJKStatusBLE() {
 }
 
 bool connectToJKDevice() {
-  if (!hasTargetMac) return false;
+  if (!hasFoundDevice || foundMacStd.empty()) return false;
   if (bleClient == nullptr) {
     bleClient = BLEDevice::createClient();
     bleClient->setClientCallbacks(new JKClientCallbacks());
   }
-  if (!bleClient->connect(targetAddr)) {
+  BLEAddress addrObj(foundMacStd);
+  if (!bleClient->connect(addrObj)) {
     st.bleConnected = false;
     return false;
   }
@@ -289,7 +292,7 @@ void initBLE() {
 }
 
 void serviceBLE() {
-  if (doBleConnect && hasTargetMac) {
+  if (doBleConnect && hasFoundDevice) {
     doBleConnect = false;
     connectToJKDevice();
     return;
@@ -302,7 +305,7 @@ void serviceBLE() {
   unsigned long now = millis();
   if (!st.bleConnected && (now - lastBleTry >= BLE_SCAN_RETRY_MS)) {
     lastBleTry = now;
-    if (hasTargetMac) {
+    if (hasFoundDevice) {
       connectToJKDevice();
     } else {
       BLEDevice::getScan()->start(3, false);
