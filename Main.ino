@@ -1,8 +1,8 @@
 // ==========================================
-// 1. CẤU HÌNH BLYNK & WIFI
+// 1. CẤU HÌNH BLYNK, WIFI & CAN
 // ==========================================
-#define BLYNK_TEMPLATE_ID   "TMPL6Nlu3kl8n"
-#define BLYNK_TEMPLATE_NAME "New Template 1"
+#define BLYNK_TEMPLATE_ID   "TMPLxxxxxx"
+#define BLYNK_TEMPLATE_NAME "SolarBMSMonitor"
 #define BLYNK_AUTH_TOKEN    "YApwHwb_atq5PAiQzC-0qHsb74EPLW6e"
 
 #define BLYNK_PRINT Serial
@@ -14,6 +14,7 @@
 #include <WebServer.h>
 #include <Update.h>
 #include <HardwareSerial.h>
+#include "driver/twai.h"
 
 const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
 const char* DEFAULT_WIFI_PASS = "76767676";
@@ -25,6 +26,7 @@ const char* TARGET_BMS_MAC = "c8:47:8c:10:79:7a";
 
 const unsigned long POLL_MS  = 3000;
 const unsigned long BLYNK_MS = 3000;
+const unsigned long CAN_MS   = 1000;
 
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG
@@ -37,6 +39,11 @@ const unsigned long BLYNK_MS = 3000;
 #define BMS_RX_PIN   16
 #define BMS_TX_PIN   17
 #define BMS_BAUD     115200
+
+// Module CAN 3.3V (SN65HVD230): 3.3V->3V3, GND->GND, TX->GPIO5, RX->GPIO4
+#define CAN_TX_PIN   GPIO_NUM_5
+#define CAN_RX_PIN   GPIO_NUM_4
+#define CAN_BAUD_KBPS 500   // Đổi thành 250 nếu Senergy của bạn dùng 250kbps
 
 // Thanh ghi Modbus Senergy 4kW cho Áp sạc & Ah sạc (kiểm tra lại theo bảng thanh ghi inverter)
 #define REG_CHARGE_VOLT_X10 0x0105 // Ví dụ: 28.0V -> ghi 280 (đơn vị 0.1V)
@@ -63,6 +70,7 @@ struct SystemState {
   float cellMinV = 0.0f;
   float cellMaxV = 0.0f;
   float cellDeltaMv = 0.0f;
+  float packTempC = 35.0f;
 
   float batNominalAh = 280.0f;
   float totalCapWh   = 7168.0f;
@@ -96,11 +104,14 @@ struct SystemState {
   bool   staConnected = false;
   String activeIp = "";
   bool   bmsConnected = false;
+  bool   canReady = false;
+  bool   canTxOk = false;
 };
 
 SystemState st;
 unsigned long lastPoll  = 0;
 unsigned long lastBlynk = 0;
+unsigned long lastCan   = 0;
 
 void updateBatteryCapacityCalc() {
   float refV = (st.batV > 10.0f) ? st.batV : 25.6f;
@@ -161,6 +172,9 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
           }
         }
       }
+    } else if (buf[i] == 0x80 && (i + 2) < len) {
+      int16_t rawT = (int16_t)(((uint16_t)buf[i + 1] << 8) | buf[i + 2]);
+      if (rawT > -40 && rawT < 150) st.packTempC = (float)rawT;
     } else if (buf[i] == 0x83 && (i + 2) < len) {
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
       if (v > 10.0f && v < 120.0f) st.batV = v;
@@ -185,7 +199,93 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. MODBUS RTU CHO SENERGY 4KW
+// 5. GIAO TIẾP CAN (TWAI) CHO SENERGY
+// ==========================================
+bool initCanBus() {
+  twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_NORMAL);
+  g_cfg.tx_queue_len = 12;
+  g_cfg.rx_queue_len = 12;
+
+  twai_timing_config_t t_cfg;
+  if (CAN_BAUD_KBPS == 250) {
+    twai_timing_config_t tmp = TWAI_TIMING_CONFIG_250KBITS();
+    t_cfg = tmp;
+  } else {
+    twai_timing_config_t tmp = TWAI_TIMING_CONFIG_500KBITS();
+    t_cfg = tmp;
+  }
+
+  twai_filter_config_t f_cfg = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+  if (twai_driver_install(&g_cfg, &t_cfg, &f_cfg) != ESP_OK) return false;
+  if (twai_start() != ESP_OK) return false;
+  return true;
+}
+
+void sendCanFrames() {
+  if (!st.canReady) return;
+
+  // Khung 0x351: Áp sạc (0.1V), Dòng sạc tối đa (0.1A), Dòng xả tối đa (0.1A)
+  uint16_t chgV10 = (uint16_t)std::lround(std::max(20.0f, std::min(32.0f, st.chargeVoltV)) * 10.0f);
+  int16_t  chgA10 = (int16_t)std::lround(std::max(0, std::min(200, st.chargeAh)) * 10.0f);
+  int16_t  disA10 = (int16_t)std::lround(std::max(0.0f, std::min(200.0f, st.bmsMaxDischargeA)) * 10.0f);
+
+  twai_message_t m351 = {};
+  m351.identifier = 0x351;
+  m351.data_length_code = 6;
+  m351.data[0] = chgV10 & 0xFF;
+  m351.data[1] = (chgV10 >> 8) & 0xFF;
+  m351.data[2] = chgA10 & 0xFF;
+  m351.data[3] = (chgA10 >> 8) & 0xFF;
+  m351.data[4] = disA10 & 0xFF;
+  m351.data[5] = (disA10 >> 8) & 0xFF;
+
+  // Khung 0x355: SOC (%), SOH (%)
+  uint16_t socVal = (uint16_t)std::max(0, std::min(100, st.soc));
+  uint16_t sohVal = 100;
+  twai_message_t m355 = {};
+  m355.identifier = 0x355;
+  m355.data_length_code = 4;
+  m355.data[0] = socVal & 0xFF;
+  m355.data[1] = (socVal >> 8) & 0xFF;
+  m355.data[2] = sohVal & 0xFF;
+  m355.data[3] = (sohVal >> 8) & 0xFF;
+
+  // Khung 0x356: Điện áp pin (0.01V), Dòng pin (0.1A), Nhiệt độ (0.1°C)
+  float useV = (st.batV > 1.0f) ? st.batV : 25.6f;
+  int16_t v100 = (int16_t)std::lround(useV * 100.0f);
+  int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
+  int16_t t10  = (int16_t)std::lround(st.packTempC * 10.0f);
+
+  twai_message_t m356 = {};
+  m356.identifier = 0x356;
+  m356.data_length_code = 6;
+  m356.data[0] = v100 & 0xFF;
+  m356.data[1] = (v100 >> 8) & 0xFF;
+  m356.data[2] = a10 & 0xFF;
+  m356.data[3] = (a10 >> 8) & 0xFF;
+  m356.data[4] = t10 & 0xFF;
+  m356.data[5] = (t10 >> 8) & 0xFF;
+
+  esp_err_t e1 = twai_transmit(&m351, pdMS_TO_TICKS(30));
+  esp_err_t e2 = twai_transmit(&m355, pdMS_TO_TICKS(30));
+  esp_err_t e3 = twai_transmit(&m356, pdMS_TO_TICKS(30));
+
+  st.canTxOk = (e1 == ESP_OK && e2 == ESP_OK && e3 == ESP_OK);
+  if (!st.canTxOk) {
+    twai_status_info_t info;
+    if (twai_get_status_info(&info) == ESP_OK && info.state == TWAI_STATE_BUS_OFF) {
+      twai_initiate_recovery();
+    }
+  }
+
+  twai_message_t rx;
+  while (twai_receive(&rx, 0) == ESP_OK) {
+    st.canTxOk = true;
+  }
+}
+
+// ==========================================
+// 6. MODBUS RTU CHO SENERGY 4KW
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -291,19 +391,16 @@ void applySenergyDischargeSchedules() {
   const uint16_t REG_DISCHG_CUT_X10 = 0x0103;
   const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
 
-  // Lịch xả 1
   const uint16_t REG_DIS1_EN        = 0x0110;
   const uint16_t REG_DIS1_START_H   = 0x0111;
   const uint16_t REG_DIS1_END_H     = 0x0112;
   const uint16_t REG_DIS1_PWR_W     = 0x0113;
 
-  // Lịch xả 2
   const uint16_t REG_DIS2_EN        = 0x0114;
   const uint16_t REG_DIS2_START_H   = 0x0115;
   const uint16_t REG_DIS2_END_H     = 0x0116;
   const uint16_t REG_DIS2_PWR_W     = 0x0117;
 
-  // Công suất xả hiệu lực hiện tại
   const uint16_t REG_CUR_DIS_PWR_W  = 0x0118;
 
   int activeW = getActiveDischargePowerW();
@@ -336,7 +433,7 @@ void pollSenergy() {
 }
 
 // ==========================================
-// 6. GIAO TIẾP UART JK-BMS & GỬI DÒNG
+// 7. GIAO TIẾP UART JK-BMS & GỬI DÒNG
 // ==========================================
 void sendJKFrameWithCrc(uint8_t* frame, size_t lenWithoutCrc) {
   uint32_t sum = 0;
@@ -399,7 +496,7 @@ void pollJKBMS() {
 }
 
 // ==========================================
-// 7. ĐẨY & NHẬN LỆNH QUA BLYNK
+// 8. ĐẨY & NHẬN LỆNH QUA BLYNK
 // ==========================================
 BLYNK_WRITE(V11) {
   st.gridExportLimitW = std::max(0, std::min(4000, param.asInt()));
@@ -441,10 +538,11 @@ void pushToBlynk() {
   Blynk.virtualWrite(V10, st.cellMaxV);
   Blynk.virtualWrite(V17, st.remainCapWh / 1000.0f);
   Blynk.virtualWrite(V18, st.totalCapWh / 1000.0f);
+  Blynk.virtualWrite(V19, st.canTxOk ? 1 : 0);
 }
 
 // ==========================================
-// 8. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
+// 9. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
 // ==========================================
 void loadSavedWifi() {
   prefs.begin("solar_wifi", true);
@@ -485,7 +583,7 @@ void initWifiWithFallback() {
 }
 
 // ==========================================
-// 9. WEB GIÁM SÁT, SẠC, 2 LỊCH XẢ, WIFI & OTA
+// 10. WEB GIÁM SÁT, SẠC, 2 LỊCH XẢ, WIFI & OTA
 // ==========================================
 String renderMainPage() {
   updateBatteryCapacityCalc();
@@ -501,6 +599,10 @@ String renderMainPage() {
   String bmsInfo = st.bmsConnected
     ? ("JK-BMS: Đã kết nối UART (MAC cấu hình: " + String(TARGET_BMS_MAC) + ")")
     : ("JK-BMS: Chờ phản hồi UART (GPIO 16/17 — MAC: " + String(TARGET_BMS_MAC) + ")");
+  String canInfo = !st.canReady
+    ? "CAN Bus: Lỗi khởi tạo TWAI"
+    : (st.canTxOk ? ("CAN Bus: Đang gửi khung (" + String(CAN_BAUD_KBPS) + "kbps, TX=5/RX=4)")
+                  : ("CAN Bus: Đang chờ phản hồi/tải bus (" + String(CAN_BAUD_KBPS) + "kbps, TX=5/RX=4)"));
 
   String h = "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
   h += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
@@ -520,7 +622,7 @@ String renderMainPage() {
   h += "a.btn,button{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:600;width:100%;box-sizing:border-box;margin-top:8px}";
   h += "a.sec{background:#334155}</style></head><body>";
   h += "<h3>Senergy 4kW & JK-BMS 8S 280Ah</h3>";
-  h += "<div class='box'><div class='lbl'>Trạng thái mạng & BMS</div><div>" + netInfo + "</div><div class='sub'>" + bmsInfo + "</div>";
+  h += "<div class='box'><div class='lbl'>Trạng thái mạng, BMS & CAN</div><div>" + netInfo + "</div><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + canInfo + "</div>";
   h += "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>";
 
   h += "<div class='g'>";
@@ -658,6 +760,8 @@ void setup() {
   Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
   SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
 
+  st.canReady = initCanBus();
+
   loadChargeSettingsFromFlash();
   initWifiWithFallback();
   setupWeb();
@@ -672,6 +776,10 @@ void loop() {
   }
 
   unsigned long now = millis();
+  if (now - lastCan >= CAN_MS) {
+    lastCan = now;
+    sendCanFrames();
+  }
   if (now - lastPoll >= POLL_MS) {
     lastPoll = now;
     pollJKBMS();
