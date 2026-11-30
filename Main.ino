@@ -1,5 +1,5 @@
 // ==========================================
-// 1. CẤU HÌNH WIFI & CAN (BẢN GỘP HOÀN CHỈNH)
+// 1. CẤU HÌNH WIFI & CAN (BẢN HOÀN THIỆN + SẠC LƯỚI)
 // ==========================================
 #include <algorithm>
 #include <cmath>
@@ -38,9 +38,10 @@ const unsigned long CAN_MS  = 1000;
 #define CAN_RX_PIN    GPIO_NUM_4
 #define CAN_BAUD_KBPS 500   // Đổi thành 250 nếu Senergy của bạn dùng 250kbps
 
-// Thanh ghi Modbus Senergy 4kW cho Áp sạc & Ah sạc
+// Thanh ghi Modbus Senergy 4kW
 #define REG_CHARGE_VOLT_X10 0x0105 // Ví dụ: 28.0V -> ghi 280 (đơn vị 0.1V)
 #define REG_CHARGE_AH       0x0106 // Ví dụ: 70Ah -> ghi 70 (đơn vị 1Ah)
+#define REG_GRID_CHARGE_W   0x0109 // CS sạc hòa lưới (W) - chỉnh lại nếu bảng thanh ghi Senergy khác
 
 HardwareSerial Serial485(1);
 HardwareSerial SerialBMS(2);
@@ -58,6 +59,7 @@ struct SystemState {
   float batW = 0.0f;
   float batV = 0.0f;
   float batA = 0.0f;        // Dương (+) là đang sạc, Âm (-) là đang xả
+  bool  invertBatSign = true; // Bật/tắt đảo chiều dấu dòng pin trực tiếp trên web
   int   soc = 0;
   float cellV[8] = {0};
   float cellMinV = 0.0f;
@@ -66,22 +68,23 @@ struct SystemState {
   float packTempC = 35.0f;
 
   // Thông số cài đặt đọc được trực tiếp từ JK-BMS
-  float bmsPackOvpV    = 28.8f;   // Áp cắt sạc tổng đọc từ BMS (mã 0x8E)
-  float bmsPackUvpV    = 24.0f;   // Áp cắt xả tổng đọc từ BMS (mã 0x8F)
-  float bmsCellOvpV    = 3.60f;   // Áp bảo vệ cell cao đọc từ BMS (mã 0x90)
-  float bmsReadChgMaxA = 100.0f;  // Giới hạn dòng sạc đọc từ BMS (mã 0x97)
-  float bmsReadDisMaxA = 100.0f;  // Giới hạn dòng xả đọc từ BMS (mã 0x99)
-  bool  bmsMosChgOn    = true;    // Trạng thái công tắc MOSFET sạc
-  bool  bmsMosDisOn    = true;    // Trạng thái công tắc MOSFET xả
+  float bmsPackOvpV    = 28.8f;
+  float bmsPackUvpV    = 24.0f;
+  float bmsCellOvpV    = 3.60f;
+  float bmsReadChgMaxA = 100.0f;
+  float bmsReadDisMaxA = 100.0f;
+  bool  bmsMosChgOn    = true;
+  bool  bmsMosDisOn    = true;
 
   float batNominalAh = 280.0f;
   float totalCapWh   = 7168.0f;
   float remainCapWh  = 0.0f;
   float remainCapAh  = 0.0f;
 
-  // Cấu hình sạc Senergy 4kW (Áp sạc V & Ah sạc 10-100, mặc định 70)
-  float chargeVoltV = 28.0f;
-  int   chargeAh    = 70;
+  // Cấu hình sạc Senergy 4kW
+  float chargeVoltV    = 28.0f;
+  int   chargeAh       = 70;
+  int   gridChargeMaxW = 1000;   // CS sạc hòa lưới (0 - 4000W)
 
   // 2 lịch xả độc lập
   bool  dis1Enabled = true;
@@ -192,8 +195,10 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
       }
     } else if (tag == 0x84 && (i + 2) < len) {
       uint16_t rawU = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      float curA = (rawU & 0x8000) ? ((float)(rawU & 0x7FFF) * 0.01f)
-                                   : (-(float)(rawU & 0x7FFF) * 0.01f);
+      float magA = (float)(rawU & 0x7FFF) * 0.01f;
+      bool bitNeg = (rawU & 0x8000) != 0;
+      float curA = bitNeg ? -magA : magA;
+      if (st.invertBatSign) curA = -curA;
       if (std::fabs(curA) <= 300.0f) {
         st.batA = curA;
         i += 2;
@@ -425,6 +430,8 @@ void loadChargeSettingsFromFlash() {
   if (rawAh < 10) rawAh = 10;
   if (rawAh > 100) rawAh = 100;
   st.chargeAh = rawAh;
+  st.gridChargeMaxW = std::max(0, std::min(4000, (int)prefs.getInt("grid_chg_w", 1000)));
+  st.invertBatSign  = prefs.getBool("inv_sign", true);
   prefs.end();
 }
 
@@ -432,6 +439,8 @@ void saveChargeSettingsToFlash() {
   prefs.begin("senergy_cfg", false);
   prefs.putFloat("chg_v", st.chargeVoltV);
   prefs.putInt("chg_ah", st.chargeAh);
+  prefs.putInt("grid_chg_w", st.gridChargeMaxW);
+  prefs.putBool("inv_sign", st.invertBatSign);
   prefs.end();
 }
 
@@ -442,6 +451,7 @@ void applySenergyChargeSettings() {
   if (rawAh < 10) rawAh = 10;
   if (rawAh > 100) rawAh = 100;
   st.chargeAh = rawAh;
+  st.gridChargeMaxW = std::max(0, std::min(4000, st.gridChargeMaxW));
 
   uint16_t rawVolt = (uint16_t)std::lround(st.chargeVoltV * 10.0f);
   uint16_t ahVal   = (uint16_t)st.chargeAh;
@@ -449,6 +459,8 @@ void applySenergyChargeSettings() {
   writeSingleReg(SENERGY_ID, REG_CHARGE_VOLT_X10, rawVolt);
   delay(30);
   writeSingleReg(SENERGY_ID, REG_CHARGE_AH, ahVal);
+  delay(30);
+  writeSingleReg(SENERGY_ID, REG_GRID_CHARGE_W, (uint16_t)st.gridChargeMaxW);
 }
 
 void applySenergyDischargeSchedules() {
@@ -668,12 +680,15 @@ String renderMainPage() {
   h += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b>";
   h += "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b></div>";
 
-  h += "<span class='sec-title'>Chỉnh Áp sạc & Ah sạc (Senergy 4kW)</span>";
+  h += "<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>";
   h += "<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div>";
   h += "<div class='row'><input id='chgV_rng' type='range' min='25.0' max='29.6' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput=\"document.getElementById('chgV_txt').innerText=parseFloat(this.value).toFixed(1)+' V'\"></div>";
 
   h += "<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div>";
   h += "<div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput=\"document.getElementById('chgAh_txt').innerText=this.value+' Ah'\"></div>";
+
+  h += "<div class='row'><span>CS sạc hòa lưới (0 - 4000W)</span><b id='gridChgW_txt'>" + String(st.gridChargeMaxW) + " W</b></div>";
+  h += "<div class='row'><input id='gridChgW_rng' type='range' min='0' max='4000' step='50' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "' oninput=\"document.getElementById('gridChgW_txt').innerText=this.value+' W'\"></div>";
 
   h += "<span class='sec-title'>Lịch xả 1 (Chế độ Xả)</span>";
   h += "<div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " + String(st.dis1Enabled ? "checked" : "") + "></div>";
@@ -686,11 +701,12 @@ String renderMainPage() {
   h += "<div class='row'><span>Công suất xả 2 (W)</span><input type='number' min='0' max='4000' name='d2_w' value='" + String(st.dis2PowerW) + "'></div>";
 
   h += "<span class='sec-title'>Ngưỡng & giới hạn chung</span>";
+  h += "<div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div>";
   h += "<div class='row'><span>CS xả tối đa (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div>";
   h += "<div class='row'><span>Điện áp dừng xả (V)</span><input type='number' step='0.1' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div>";
-  h += "<div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div>";
   h += "<div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div>";
   h += "<div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div>";
+  h += "<div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " + String(st.invertBatSign ? "checked" : "") + "></div>";
   h += "<button type='submit'>Lưu & Gửi xuống thiết bị</button></form>";
 
   h += "<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Cập nhật OTA (.bin) qua trình duyệt</b>";
@@ -723,8 +739,10 @@ void setupWeb() {
   });
 
   server.on("/save", HTTP_POST, []() {
-    if (server.hasArg("chg_v"))  st.chargeVoltV = server.arg("chg_v").toFloat();
-    if (server.hasArg("chg_ah")) st.chargeAh    = server.arg("chg_ah").toInt();
+    if (server.hasArg("chg_v"))      st.chargeVoltV    = server.arg("chg_v").toFloat();
+    if (server.hasArg("chg_ah"))     st.chargeAh       = server.arg("chg_ah").toInt();
+    if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
+    st.invertBatSign = server.hasArg("inv_sign");
 
     st.dis1Enabled = server.hasArg("d1_en");
     if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
