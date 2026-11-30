@@ -1,5 +1,5 @@
 // ==========================================
-// 1. CẤU HÌNH WIFI & CAN (BẢN TRỌN BỘ)
+// 1. CẤU HÌNH WIFI & CAN (BẢN HOÀN THIỆN)
 // ==========================================
 #include <algorithm>
 #include <cmath>
@@ -157,16 +157,15 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 
   float mn = 99.0f, mx = 0.0f;
   bool foundCell = false;
-  bool hasValidMosFlag = false;
-  bool chgFlag = st.bmsMosChgOn;
-  bool disFlag = st.bmsMosDisOn;
+  bool found0x8A = false;
+  uint8_t raw0x8A = 0;
 
-  for (size_t i = 0; i + 3 < len; i++) {
+  for (size_t i = 0; i + 2 < len; i++) {
     uint8_t tag = buf[i];
-    if (tag == 0x79) {
+    if (tag == 0x79 && (i + 2) < len) {
       uint8_t byteLen = buf[i + 1];
       int nCells = std::min(8, (int)(byteLen / 3));
-      if (nCells > 0 && (i + 2 + nCells * 3) <= len) {
+      if (nCells > 0 && byteLen <= 96 && (i + 2 + nCells * 3) <= len) {
         for (int c = 0; c < nCells; c++) {
           size_t pos = i + 2 + c * 3;
           float v = (((uint16_t)buf[pos + 1] << 8) | buf[pos + 2]) / 1000.0f;
@@ -181,64 +180,74 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
       }
     } else if (tag == 0x80 && (i + 2) < len) {
       int16_t rawT = (int16_t)(((uint16_t)buf[i + 1] << 8) | buf[i + 2]);
-      if (rawT > -40 && rawT < 150) st.packTempC = (float)rawT;
+      if (rawT > -40 && rawT < 150) {
+        st.packTempC = (float)rawT;
+        i += 2;
+      }
     } else if (tag == 0x83 && (i + 2) < len) {
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
-      if (v > 10.0f && v < 120.0f) st.batV = v;
+      if (v > 10.0f && v < 120.0f) {
+        st.batV = v;
+        i += 2;
+      }
     } else if (tag == 0x84 && (i + 2) < len) {
       uint16_t rawU = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      float curA = (rawU & 0x8000) ? ((float)(rawU & 0x7FFF) * 0.01f)
-                                   : (-(float)(rawU & 0x7FFF) * 0.01f);
-      if (std::fabs(curA) <= 300.0f) st.batA = curA;
+      // Đảo dấu chuẩn theo chiều thực tế: (+) là Đang SẠC, (-) là Đang XẢ
+      float curA = (rawU & 0x8000) ? (-(float)(rawU & 0x7FFF) * 0.01f)
+                                   : ((float)(rawU & 0x7FFF) * 0.01f);
+      if (std::fabs(curA) <= 300.0f) {
+        st.batA = curA;
+        i += 2;
+      }
     } else if (tag == 0x85 && (i + 1) < len) {
       uint8_t s = buf[i + 1];
-      if (s <= 100) st.soc = (int)s;
+      if (s <= 100) {
+        st.soc = (int)s;
+        i += 1;
+      }
     } else if (tag == 0x8A && (i + 1) < len) {
       uint8_t sw = buf[i + 1];
-      if (sw == 0x00 || sw == 0x01 || sw == 0x02 || sw == 0x03) {
-        chgFlag = (sw & 0x01) != 0;
-        disFlag = (sw & 0x02) != 0;
-        if (chgFlag || disFlag) hasValidMosFlag = true;
-      }
-    } else if (tag == 0x8B && (i + 1) < len) {
-      uint8_t mos = buf[i + 1];
-      if (mos == 0x01 || mos == 0x02 || mos == 0x03) {
-        chgFlag = (mos & 0x01) != 0;
-        disFlag = (mos & 0x02) != 0;
-        hasValidMosFlag = true;
+      if (sw <= 0x07) {
+        raw0x8A = sw;
+        found0x8A = true;
+        i += 1;
       }
     } else if (tag == 0x8E && (i + 2) < len) {
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
-      if (v > 15.0f && v < 120.0f) st.bmsPackOvpV = v;
-    } else if (tag == 0x8F && (i + 2) < len) {
-      float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
-      if (v > 10.0f && v < 100.0f) st.bmsPackUvpV = v;
+      if (v > 15.0f && v < 120.0f) {
+        st.bmsPackOvpV = v;
+        i += 2;
+      }
     } else if (tag == 0x90 && (i + 2) < len) {
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) / 1000.0f;
-      if (v > 2.5f && v < 4.5f) st.bmsCellOvpV = v;
+      if (v > 2.5f && v < 4.5f) {
+        st.bmsCellOvpV = v;
+        i += 2;
+      }
     } else if (tag == 0x97 && (i + 2) < len) {
       uint16_t a = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      if (a > 0 && a <= 300) st.bmsReadChgMaxA = (float)a;
+      if (a > 0 && a <= 300) {
+        st.bmsReadChgMaxA = (float)a;
+        i += 2;
+      }
     } else if (tag == 0x99 && (i + 2) < len) {
       uint16_t a = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      if (a > 0 && a <= 300) st.bmsReadDisMaxA = (float)a;
+      if (a > 0 && a <= 300) {
+        st.bmsReadDisMaxA = (float)a;
+        i += 2;
+      }
     }
   }
 
-  if (st.batA > 0.2f) {
-    chgFlag = true;
-    disFlag = true;
-    hasValidMosFlag = true;
-  } else if (st.batA < -0.2f) {
-    disFlag = true;
-    hasValidMosFlag = true;
+  if (found0x8A) {
+    st.bmsMosChgOn = (raw0x8A & 0x01) != 0;
+    st.bmsMosDisOn = (raw0x8A & 0x02) != 0;
   }
 
-  if (hasValidMosFlag) {
-    st.bmsMosChgOn = chgFlag;
-    st.bmsMosDisOn = disFlag;
-  } else {
+  if (st.batA > 0.2f) {
     st.bmsMosChgOn = true;
+    st.bmsMosDisOn = true;
+  } else if (st.batA < -0.2f) {
     st.bmsMosDisOn = true;
   }
 
