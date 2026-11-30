@@ -34,7 +34,7 @@ const unsigned long CAN_MS  = 1000;
 #define BMS_TX_PIN   17
 #define BMS_BAUD     115200
 
-// Module CAN 3.3V (SN65HVD230): 3.3V->3V3, GND->GND, TX->GPIO5, RX->GPIO4
+// Module CAN 3.3V (SN65HVD230): 3.3V->3V3, GND->GND, RS->GND, TX->GPIO5, RX->GPIO4
 #define CAN_TX_PIN    GPIO_NUM_5
 #define CAN_RX_PIN    GPIO_NUM_4
 #define CAN_BAUD_KBPS 500   // Đổi thành 250 nếu Senergy của bạn dùng 250kbps
@@ -50,7 +50,6 @@ HardwareSerial SerialBMS(2);
 WebServer server(80);
 Preferences prefs;
 
-// Hàm tiện ích an toàn, không xung đột macro min/max
 static inline int minI(int a, int b) { return (a < b) ? a : b; }
 static inline int maxI(int a, int b) { return (a > b) ? a : b; }
 static inline int clampI(int v, int lo, int hi) { return maxI(lo, minI(hi, v)); }
@@ -81,7 +80,7 @@ struct SystemState {
   float batW = 0.0f;
   float batV = 0.0f;
   float batA = 0.0f;        // Dương (+) là đang sạc, Âm (-) là đang xả
-  bool  invertBatSign = true; // Bật/tắt đảo chiều dấu dòng pin trực tiếp trên web
+  bool  invertBatSign = true;
   int   soc = 0;
   float cellV[8] = {0};
   float cellMinV = 0.0f;
@@ -102,12 +101,10 @@ struct SystemState {
   float remainCapWh  = 0.0f;
   float remainCapAh  = 0.0f;
 
-  // Cấu hình sạc Senergy 4kW
   float chargeVoltV    = 28.0f;
   int   chargeAh       = 70;
-  int   gridChargeMaxW = 1000;   // CS sạc hòa lưới (0 - 4000W)
+  int   gridChargeMaxW = 1000;
 
-  // 2 lịch xả độc lập
   bool  dis1Enabled = true;
   int   dis1StartHour = 7;
   int   dis1EndHour = 16;
@@ -180,9 +177,7 @@ int getActiveDischargePowerW() {
 // 4. PHÂN TÍCH GÓI DỮ LIỆU JK-BMS
 // ==========================================
 void parseJKPacket(const uint8_t* buf, size_t len) {
-  if (!buf || len < 20) {
-    return;
-  }
+  if (!buf || len < 20) return;
 
   float mn = 99.0f;
   float mx = 0.0f;
@@ -286,7 +281,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. GIAO TIẾP CAN (TWAI) CHO SENERGY
+// 5. GIAO TIẾP CAN (TWAI) CHUẨN PYLON CHO SENERGY
 // ==========================================
 bool initCanBus() {
   twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_NORMAL);
@@ -315,7 +310,6 @@ void recoverCanIfNeeded() {
   if (info.state == TWAI_STATE_BUS_OFF) {
     twai_initiate_recovery();
     delay(50);
-    twai_get_status_info(&info);
   }
   if (info.state == TWAI_STATE_STOPPED) {
     twai_start();
@@ -334,6 +328,7 @@ void sendCanFrames() {
   int16_t  chgA10 = (int16_t)std::lround(clampF(targetChgA, 0.0f, 200.0f) * 10.0f);
   int16_t  disA10 = (int16_t)std::lround(clampF(targetDisA, 0.0f, 200.0f) * 10.0f);
 
+  // 0x351: Charge voltage (0.1V), Charge current limit (0.1A), Discharge current limit (0.1A)
   twai_message_t m351 = {};
   m351.identifier = 0x351;
   m351.data_length_code = 6;
@@ -344,6 +339,7 @@ void sendCanFrames() {
   m351.data[4] = disA10 & 0xFF;
   m351.data[5] = (disA10 >> 8) & 0xFF;
 
+  // 0x355: SOC (%), SOH (%)
   uint16_t socVal = (uint16_t)clampI(st.soc, 0, 100);
   uint16_t sohVal = 100;
   twai_message_t m355 = {};
@@ -354,6 +350,7 @@ void sendCanFrames() {
   m355.data[2] = sohVal & 0xFF;
   m355.data[3] = (sohVal >> 8) & 0xFF;
 
+  // 0x356: Voltage (0.01V), Current (0.1A), Temperature (0.1C)
   float useV = (st.batV > 1.0f) ? st.batV : 25.6f;
   int16_t v100 = (int16_t)std::lround(useV * 100.0f);
   int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
@@ -369,27 +366,35 @@ void sendCanFrames() {
   m356.data[4] = t10 & 0xFF;
   m356.data[5] = (t10 >> 8) & 0xFF;
 
+  // 0x359: Protection / Warning & Charge/Discharge permit flags
   uint8_t flags = 0;
-  if (st.bmsMosChgOn) flags |= 0x01;
-  if (st.bmsMosDisOn) flags |= 0x02;
+  if (st.bmsMosChgOn) flags |= 0x80; // Charge enable
+  if (st.bmsMosDisOn) flags |= 0x40; // Discharge enable
   twai_message_t m359 = {};
   m359.identifier = 0x359;
   m359.data_length_code = 8;
-  m359.data[0] = 0;
-  m359.data[1] = 0;
-  m359.data[2] = 0;
-  m359.data[3] = 0;
   m359.data[4] = flags;
-  m359.data[5] = 'P';
-  m359.data[6] = 'N';
-  m359.data[7] = 0;
+
+  // 0x35E: Manufacturer ID "PYLON   "
+  twai_message_t m35e = {};
+  m35e.identifier = 0x35E;
+  m35e.data_length_code = 8;
+  m35e.data[0] = 'P';
+  m35e.data[1] = 'Y';
+  m35e.data[2] = 'L';
+  m35e.data[3] = 'O';
+  m35e.data[4] = 'N';
+  m35e.data[5] = ' ';
+  m35e.data[6] = ' ';
+  m35e.data[7] = ' ';
 
   esp_err_t e1 = twai_transmit(&m351, pdMS_TO_TICKS(20));
   esp_err_t e2 = twai_transmit(&m355, pdMS_TO_TICKS(20));
   esp_err_t e3 = twai_transmit(&m356, pdMS_TO_TICKS(20));
   esp_err_t e4 = twai_transmit(&m359, pdMS_TO_TICKS(20));
+  esp_err_t e5 = twai_transmit(&m35e, pdMS_TO_TICKS(20));
 
-  st.canTxOk = (e1 == ESP_OK && e2 == ESP_OK && e3 == ESP_OK && e4 == ESP_OK);
+  st.canTxOk = (e1 == ESP_OK && e2 == ESP_OK && e3 == ESP_OK && e4 == ESP_OK && e5 == ESP_OK);
   if (st.canTxOk) st.canTxCount++;
 
   twai_message_t rx;
@@ -507,11 +512,11 @@ void applySenergyChargeSettings() {
   uint16_t ahVal   = (uint16_t)st.chargeAh;
 
   writeSingleReg(SENERGY_ID, REG_CHARGE_VOLT_X10, rawVolt);
-  delay(30);
+  delay(20);
   writeSingleReg(SENERGY_ID, REG_CHARGE_AH, ahVal);
-  delay(30);
+  delay(20);
   writeSingleReg(SENERGY_ID, REG_GRID_CHARGE_W, (uint16_t)st.gridChargeMaxW);
-  delay(30);
+  delay(20);
   writeSingleReg(SENERGY_ID, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
 }
 
@@ -694,7 +699,7 @@ void initWifiWithFallback() {
 }
 
 // ==========================================
-// 9. WEB GIÁM SÁT (GỬI TỪNG ĐOẠN AN TOÀN) & ĐIỀU KHIỂN
+// 9. WEB GIÁM SÁT & ĐIỀU KHIỂN
 // ==========================================
 void sendMainPageStream() {
   updateBatteryCapacityCalc();
@@ -719,7 +724,7 @@ void sendMainPageStream() {
     : "JK-BMS UART: Chờ dữ liệu (GPIO 16/17)";
   String canInfo = !st.canReady
     ? "CAN: Lỗi khởi tạo"
-    : (st.canTxOk ? ("CAN: Hoạt động (" + String(CAN_BAUD_KBPS) + "kbps, TX:" + String(st.canTxCount) + ")")
+    : (st.canTxOk ? ("CAN: Đã phát (" + String(CAN_BAUD_KBPS) + "kbps, TX:" + String(st.canTxCount) + ")")
                   : ("CAN: Chờ bus (" + String(CAN_BAUD_KBPS) + "kbps)"));
   String rs485Info = st.rs485Connected
     ? ("RS485: Kết nối (OK:" + String(st.rs485OkCount) + ")")
@@ -1047,7 +1052,6 @@ void loop() {
     lastPoll = now;
     pollJKBMS();
     pollSenergy();
-    applySenergyDischargeSchedules();
     st.staConnected = (WiFi.status() == WL_CONNECTED);
     st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
   }
