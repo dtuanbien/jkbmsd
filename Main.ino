@@ -2,6 +2,7 @@
 // 1. CẤU HÌNH WIFI & CAN (JK-BMS + SENERGY 4KW)
 // ==========================================
 #include <cmath>
+#include <time.h>
 #include <WiFi.h>
 #include <Preferences.h>
 #include <WebServer.h>
@@ -305,22 +306,21 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 // ==========================================
 // 5. GIAO TIẾP CAN (TWAI) CHUẨN PYLON CHO SENERGY
 // ==========================================
-bool initCanBus() {
+bool installTwaiWithBaud(int baudKbps) {
   twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_NORMAL);
   g_cfg.tx_queue_len = 24;
   g_cfg.rx_queue_len = 24;
+  twai_filter_config_t f_cfg = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
-  twai_timing_config_t t_cfg;
-  if (CAN_BAUD_KBPS == 500) {
-    twai_timing_config_t tmp = TWAI_TIMING_CONFIG_500KBITS();
-    t_cfg = tmp;
+  esp_err_t drvErr = ESP_FAIL;
+  if (baudKbps == 500) {
+    twai_timing_config_t t_cfg = TWAI_TIMING_CONFIG_500KBITS();
+    drvErr = twai_driver_install(&g_cfg, &t_cfg, &f_cfg);
   } else {
-    twai_timing_config_t tmp = TWAI_TIMING_CONFIG_250KBITS();
-    t_cfg = tmp;
+    twai_timing_config_t t_cfg = TWAI_TIMING_CONFIG_250KBITS();
+    drvErr = twai_driver_install(&g_cfg, &t_cfg, &f_cfg);
   }
 
-  twai_filter_config_t f_cfg = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-  esp_err_t drvErr = twai_driver_install(&g_cfg, &t_cfg, &f_cfg);
   if (drvErr != ESP_OK) {
     st.canStateLabel = "LỖI DRIVER";
     st.canLastErr = String(esp_err_to_name(drvErr)) + " (" + String((int)drvErr) + ")";
@@ -336,6 +336,10 @@ bool initCanBus() {
   st.canTwaiState = "RUNNING";
   st.canLastErr = "OK";
   return true;
+}
+
+bool initCanBus() {
+  return installTwaiWithBaud(CAN_BAUD_KBPS);
 }
 
 bool ensureCanRunning() {
@@ -1000,4 +1004,36 @@ void sendMainPageStream() {
   server.sendContent(F(
     ".ring{width:96px;height:96px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#070d1a;position:relative}"
     ".ring-inner{width:76px;height:76px;border-radius:50%;background:#0f192e;display:flex;flex-direction:column;align-items:center;justify-content:center}"
-    ".pill{display:inline-block;background:#064e3b;color:#6ee7b7;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;margin-top:4
+    ".pill{display:inline-block;background:#064e3b;color:#6ee7b7;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;margin-top:4px}"
+    ".cells{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}"
+    ".c{background:#070d1a;border:1px solid #1e2d4a;border-radius:8px;padding:6px;text-align:center;font-size:11px}"
+    ".c b{display:block;color:#38bdf8;font-size:13px;margin-top:2px}"
+  ));
+
+  server.sendContent(F(
+    ".box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:11px;margin-bottom:10px}"
+    ".lbl{font-size:12px;color:#94a3b8}.sub{font-size:12px;color:#cbd5e1;margin-top:3px}"
+    ".can-box{background:#081426;border:1px solid #0284c7;border-radius:10px;padding:8px 10px;margin:6px 0;font-size:12px;color:#7dd3fc;font-weight:700}"
+    ".row{display:flex;justify-content:space-between;align-items:center;margin:7px 0;gap:8px}"
+    ".sec-title{display:block;color:#38bdf8;margin:10px 0 4px 0;font-weight:700}"
+    "input[type='number']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}"
+    "input[type='range']{flex:1;accent-color:#38bdf8}"
+    "input[type='checkbox']{width:18px;height:18px}"
+    "a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}"
+    "a.sec{background:#334155}</style></head><body>"
+  ));
+
+  server.sendContent(
+    "<div class='top'>"
+    "<form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" +
+    String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form>"
+    "<div class='clk'>● " + String(clockBuf) + "</div></div>"
+  );
+
+  server.sendContent(
+    "<div class='dash'><div class='col'>"
+    "<div class='mcard r-red'><div class='v-lg'>" + String(st.gridV, 0) + " V</div><div class='v-sm'>Điện áp lưới</div></div>"
+    "<div class='mcard r-red'><div class='v-md'>" + String(st.gridW, 0) + " W</div><div class='v-sm'>" + String(st.gridA, 1) + " A</div></div>"
+    "<div class='mcard r-red'><div class='v-md'>" + String(st.gridHz, 2) + " Hz</div><div class='v-sm'>Tần số lưới</div></div>"
+    "<div class='mcard r-red'><div class='v-md'>" + String(st.gridBuyKwhToday, 2) + " kWh</div><div class='v-sm'>Mua lưới hôm nay</div></div>"
+    "</div>"
