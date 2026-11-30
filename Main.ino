@@ -338,9 +338,12 @@ bool initCanBus() {
   return true;
 }
 
-void recoverCanIfNeeded() {
+bool ensureCanRunning() {
   twai_status_info_t info;
-  if (twai_get_status_info(&info) != ESP_OK) return;
+  if (twai_get_status_info(&info) != ESP_OK) {
+    st.canLastErr = "GET_STATUS_FAIL";
+    return false;
+  }
 
   st.canTxErrCnt = info.tx_error_counter;
   st.canRxErrCnt = info.rx_error_counter;
@@ -353,14 +356,28 @@ void recoverCanIfNeeded() {
     if (recErr != ESP_OK) {
       st.canLastErr = "REC:" + String(esp_err_to_name(recErr));
     }
-    delay(40);
+    return false;
   }
+
+  if (info.state == TWAI_STATE_RECOVERING) {
+    st.canStateLabel = "ĐANG HỒI PHỤC BUS";
+    st.canLastErr = "RECOVERING";
+    return false;
+  }
+
   if (info.state == TWAI_STATE_STOPPED) {
     esp_err_t stErr = twai_start();
     if (stErr != ESP_OK) {
+      st.canStateLabel = "LỖI START";
       st.canLastErr = "START:" + String(esp_err_to_name(stErr));
+      return false;
+    }
+    if (twai_get_status_info(&info) == ESP_OK) {
+      st.canTwaiState = twaiStateToStr(info.state);
     }
   }
+
+  return (info.state == TWAI_STATE_RUNNING);
 }
 
 void sendCanFrames() {
@@ -369,7 +386,11 @@ void sendCanFrames() {
     st.canStateLabel = "LỖI KHỞI TẠO";
     return;
   }
-  recoverCanIfNeeded();
+
+  if (!ensureCanRunning()) {
+    st.canTxOk = false;
+    return;
+  }
 
   float targetChgV = (st.chargeVoltV > 20.0f) ? st.chargeVoltV : st.bmsPackOvpV;
   float rawChgA    = st.bmsConnected ? minF((float)st.chargeAh, st.bmsReadChgMaxA) : (float)st.chargeAh;
@@ -435,19 +456,19 @@ void sendCanFrames() {
   m35e.data[6] = ' ';
   m35e.data[7] = ' ';
 
-  esp_err_t e1 = twai_transmit(&m351, pdMS_TO_TICKS(25));
-  esp_err_t e2 = twai_transmit(&m355, pdMS_TO_TICKS(25));
-  esp_err_t e3 = twai_transmit(&m356, pdMS_TO_TICKS(25));
-  esp_err_t e4 = twai_transmit(&m359, pdMS_TO_TICKS(25));
-  esp_err_t e5 = twai_transmit(&m35e, pdMS_TO_TICKS(25));
+  twai_message_t* msgs[5] = { &m351, &m355, &m356, &m359, &m35e };
+  const char* ids[5]      = { "351:", "355:", "356:", "359:", "35E:" };
 
   esp_err_t firstErr = ESP_OK;
   const char* errId = "";
-  if (e1 != ESP_OK) { firstErr = e1; errId = "351:"; }
-  else if (e2 != ESP_OK) { firstErr = e2; errId = "355:"; }
-  else if (e3 != ESP_OK) { firstErr = e3; errId = "356:"; }
-  else if (e4 != ESP_OK) { firstErr = e4; errId = "359:"; }
-  else if (e5 != ESP_OK) { firstErr = e5; errId = "35E:"; }
+  for (int i = 0; i < 5; i++) {
+    esp_err_t e = twai_transmit(msgs[i], pdMS_TO_TICKS(25));
+    if (e != ESP_OK) {
+      firstErr = e;
+      errId = ids[i];
+      break;
+    }
+  }
 
   twai_status_info_t infoAfter;
   if (twai_get_status_info(&infoAfter) == ESP_OK) {
@@ -979,289 +1000,4 @@ void sendMainPageStream() {
   server.sendContent(F(
     ".ring{width:96px;height:96px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#070d1a;position:relative}"
     ".ring-inner{width:76px;height:76px;border-radius:50%;background:#0f192e;display:flex;flex-direction:column;align-items:center;justify-content:center}"
-    ".pill{display:inline-block;background:#064e3b;color:#6ee7b7;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;margin-top:4px}"
-    ".cells{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}"
-    ".c{background:#070d1a;border:1px solid #1e2d4a;border-radius:8px;padding:6px;text-align:center;font-size:11px}"
-    ".c b{display:block;color:#38bdf8;font-size:13px;margin-top:2px}"
-  ));
-
-  server.sendContent(F(
-    ".box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:11px;margin-bottom:10px}"
-    ".lbl{font-size:12px;color:#94a3b8}.sub{font-size:12px;color:#cbd5e1;margin-top:3px}"
-    ".can-box{background:#081426;border:1px solid #0284c7;border-radius:10px;padding:8px 10px;margin:6px 0;font-size:12px;color:#7dd3fc;font-weight:700}"
-    ".row{display:flex;justify-content:space-between;align-items:center;margin:7px 0;gap:8px}"
-    ".sec-title{display:block;color:#38bdf8;margin:10px 0 4px 0;font-weight:700}"
-    "input[type='number']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}"
-    "input[type='range']{flex:1;accent-color:#38bdf8}"
-    "input[type='checkbox']{width:18px;height:18px}"
-    "a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}"
-    "a.sec{background:#334155}</style></head><body>"
-  ));
-
-  server.sendContent(
-    "<div class='top'>"
-    "<form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" +
-    String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form>"
-    "<div class='clk'>● " + String(clockBuf) + "</div></div>"
-  );
-
-  server.sendContent(
-    "<div class='dash'><div class='col'>"
-    "<div class='mcard r-red'><div class='v-lg'>" + String(st.gridV, 0) + " V</div><div class='v-sm'>Điện áp lưới</div></div>"
-    "<div class='mcard r-red'><div class='v-md'>" + String(st.gridW, 0) + " W</div><div class='v-sm'>" + String(st.gridA, 1) + " A</div></div>"
-    "<div class='mcard r-red'><div class='v-md'>" + String(st.gridHz, 2) + " Hz</div><div class='v-sm'>Tần số lưới</div></div>"
-    "<div class='mcard r-red'><div class='v-md'>" + String(st.gridBuyKwhToday, 2) + " kWh</div><div class='v-sm'>Mua lưới hôm nay</div></div>"
-    "</div>"
-  );
-
-  server.sendContent(
-    "<div class='col'>"
-    "<div class='mcard r-grn'><div class='v-lg'>" + String(st.pvW, 0) + " W</div><div class='v-sm'>Công suất PV</div></div>"
-    "<div class='inv-box'><div class='v-sm' style='color:#4ade80;font-weight:800'>SENERGY 4KW</div><div class='inv-badge'>" +
-    centerBadgeTxt + "</div><div class='v-md'>" + String(st.invTempC, 1) + " °C</div></div>"
-    "<div class='mcard r-grn'><div class='v-lg'>" + String(st.batW, 0) + " W</div><div class='v-sm'>Công suất pin</div></div>"
-    "</div>"
-  );
-
-  server.sendContent(
-    "<div class='col'>"
-    "<div class='mcard r-blu'><div class='v-sm'>Công suất UPS</div><div class='v-lg'>" + String(st.backupLoadW, 0) + " W</div></div>"
-    "<div class='mcard r-amb'><div class='v-lg'>" + String(st.loadW, 0) + " W</div><div class='v-sm'>Công suất sử dụng</div><div class='v-md'>" + String(st.loadA, 1) + " A</div></div>"
-    "<div class='mcard r-amb'><div class='v-lg'>" + String(st.loadKwhToday, 2) + " kWh</div><div class='v-sm'>Tiêu thụ hôm nay</div></div>"
-    "</div></div>"
-  );
-
-  server.sendContent(
-    "<div class='bat-panel'><div class='bat-top'>"
-    "<div><div class='b-cyan'>" + String(st.batV, 2) + " V</div><div class='v-sm'>Điện áp</div>"
-    "<div class='b-grn' style='margin-top:6px'>" + String(st.batA, 2) + " A</div><div class='v-sm'>Dòng điện (" + batStateTxt + ")</div>"
-    "<div class='sub' style='margin-top:8px'><b>" + String(st.totalCapWh / 1000.0f, 1) + " kWh · " + String(st.batNominalAh, 0) + " Ah</b><div class='v-sm'>Tổng dung lượng</div></div></div>"
-    "<div><div class='b-grn'>" + String(st.soc) + " %</div><div class='v-sm'>Dung lượng</div>"
-    "<div class='b-amb' style='margin-top:6px'>" + String(st.packTempC, 1) + " °C</div><div class='v-sm'>Nhiệt độ</div>"
-    "<div class='sub' style='margin-top:8px'><b>" + String(st.remainCapWh / 1000.0f, 1) + " kWh · " + String(st.remainCapAh, 0) + " Ah</b><div class='v-sm'>Còn lại / Dự kiến</div></div></div>"
-    "</div></div>"
-  );
-
-  int socDeg = clampI(st.soc, 0, 100) * 360 / 100;
-  server.sendContent(
-    "<div class='bms-card'><div class='bms-head'><b>BMS PIN LƯU TRỮ (8S 280Ah)</b><span class='lbl'>" +
-    String(st.bmsConnected ? "1 khối" : "Chờ UART") + "</span></div>"
-    "<div class='lbl' style='text-align:center'>JK-BMS</div>"
-    "<div class='ring-wrap'><div class='ring' style='background:conic-gradient(#22c55e " + String(socDeg) +
-    "deg,#1e293b 0deg)'><div class='ring-inner'><b style='font-size:17px'>" + String(st.soc) + "%</b><span class='v-sm'>SOC</span></div></div></div>"
-    "<div style='text-align:center'><span class='pill'>" + batStateTxt + "</span><div class='sub'>Lệch cell " +
-    String(st.cellDeltaMv, 0) + " mV | Ngưỡng cắt sạc: " + String(st.bmsPackOvpV, 2) + "V</div></div>"
-    "<div class='cells'>" + cells + "</div></div>"
-  );
-
-  server.sendContent(
-    "<div class='box'><div class='lbl'>Trạng thái CAN, RS485, BMS & Mạng</div>"
-    "<div class='can-box'>" + canInfo + "</div>"
-    "<div class='sub'>" + rs485Info + "</div>"
-    "<div class='sub'>" + bmsInfo + "</div>"
-    "<div class='sub'>" + netInfo + "</div>"
-    "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>"
-  );
-
-  server.sendContent(
-    "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b>"
-    "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b></div>"
-    "<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>"
-    "<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div>"
-    "<div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" +
-    String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>"
-  );
-
-  server.sendContent(
-    "<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div>"
-    "<div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" +
-    String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>"
-    "<div class='row'><span>CS sạc hòa lưới (0 - 4000W)</span><b id='gridChgW_txt'>" + String(st.gridChargeMaxW) + " W</b></div>"
-    "<div class='row'><input id='gridChgW_rng' type='range' min='0' max='4000' step='50' name='grid_chg_w' value='" +
-    String(st.gridChargeMaxW) + "' oninput='document.getElementById(\"gridChgW_txt\").innerText=this.value+\" W\"'></div>"
-  );
-
-  server.sendContent(
-    "<span class='sec-title'>Lịch xả 1 (Chế độ Xả)</span>"
-    "<div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " +
-    String(st.dis1Enabled ? "checked" : "") + "></div>"
-    "<div class='row'><span>Giờ xả 1 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d1_s' value='" +
-    String(st.dis1StartHour) + "' style='width:52px'> <input type='number' min='0' max='23' name='d1_e' value='" +
-    String(st.dis1EndHour) + "' style='width:52px'></div></div>"
-    "<div class='row'><span>Công suất xả 1 (W)</span><input type='number' min='0' max='4000' name='d1_w' value='" +
-    String(st.dis1PowerW) + "'></div>"
-  );
-
-  server.sendContent(
-    "<span class='sec-title'>Lịch xả 2 (Chế độ Xả)</span>"
-    "<div class='row'><span>Bật lịch xả 2</span><input type='checkbox' name='d2_en' value='1' " +
-    String(st.dis2Enabled ? "checked" : "") + "></div>"
-    "<div class='row'><span>Giờ xả 2 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d2_s' value='" +
-    String(st.dis2StartHour) + "' style='width:52px'> <input type='number' min='0' max='23' name='d2_e' value='" +
-    String(st.dis2EndHour) + "' style='width:52px'></div></div>"
-    "<div class='row'><span>Công suất xả 2 (W)</span><input type='number' min='0' max='4000' name='d2_w' value='" +
-    String(st.dis2PowerW) + "'></div>"
-  );
-
-  server.sendContent(
-    "<span class='sec-title'>Ngưỡng & giới hạn chung</span>"
-    "<div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" +
-    String(st.gridExportLimitW) + "'></div>"
-    "<div class='row'><span>CS xả tối đa (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" +
-    String(st.invDischargeMaxW) + "'></div>"
-    "<div class='row'><span>Điện áp dừng xả (V)</span><input type='number' step='0.1' name='dis_cut_v' value='" +
-    String(st.invDischargeCutV, 1) + "'></div>"
-    "<div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" +
-    String(st.bmsMaxChargeA, 0) + "'></div>"
-    "<div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" +
-    String(st.bmsMaxDischargeA, 0) + "'></div>"
-    "<div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " +
-    String(st.invertBatSign ? "checked" : "") + "></div>"
-    "<button class='act' type='submit'>Lưu & Gửi xuống thiết bị</button></form>"
-  );
-
-  server.sendContent(F(
-    "<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Cập nhật OTA (.bin) qua trình duyệt</b>"
-    "<input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'>"
-    "<button class='act' type='submit'>Nạp OTA</button></form>"
-    "<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');var cur=document.querySelector('.dash');var nxt=d.querySelector('.dash');if(cur&&nxt)cur.innerHTML=nxt.innerHTML;var b1=document.querySelector('.bat-panel');var b2=d.querySelector('.bat-panel');if(b1&&b2)b1.innerHTML=b2.innerHTML;var m1=document.querySelector('.bms-card');var m2=d.querySelector('.bms-card');if(m1&&m2)m1.innerHTML=m2.innerHTML;var box1=document.querySelectorAll('.box')[0];var box2=d.querySelectorAll('.box')[0];if(box1&&box2)box1.innerHTML=box2.innerHTML;}).catch(function(){});},6000);</script>"
-    "</body></html>"
-  ));
-
-  server.sendContent("");
-}
-
-String renderWifiPage() {
-  String h = "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
-  h += "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Cài đặt Wi-Fi</title>";
-  h += "<style>body{font-family:sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:12px}";
-  h += ".box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:12px}";
-  h += "label{display:block;font-size:13px;color:#94a3b8;margin-top:10px}";
-  h += "input{width:100%;box-sizing:border-box;padding:8px;margin-top:4px;border-radius:8px;border:1px solid #3b4d70;background:#070d1a;color:#fff}";
-  h += "button,a{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;box-sizing:border-box;margin-top:12px}";
-  h += "a{background:#334155}</style></head><body><h3>Cài lại Wi-Fi nhà cho ESP32</h3>";
-  h += "<form class='box' method='POST' action='/wifi-save'>";
-  h += "<div style='font-size:13px;color:#38bdf8'>Wi-Fi nội bộ dự phòng: ESP32_SolarBMS (192.168.4.1)</div>";
-  h += "<label>Tên Wi-Fi mới (SSID)</label><input type='text' name='ssid' value='" + st.wifiSsid + "' required>";
-  h += "<label>Mật khẩu Wi-Fi mới</label><input type='text' name='pass' value='" + st.wifiPass + "'>";
-  h += "<button type='submit'>Lưu Wi-Fi & Khởi động lại</button>";
-  h += "<a href='/'>Quay lại trang giám sát</a></form></body></html>";
-  return h;
-}
-
-void setupWeb() {
-  server.on("/", HTTP_GET, []() {
-    sendMainPageStream();
-  });
-
-  server.on("/toggle-ac", HTTP_POST, []() {
-    st.acChargeEnabled = !st.acChargeEnabled;
-    saveChargeSettingsToFlash();
-    if (st.rs485Connected) {
-      writeSingleReg(st.activeRs485Id, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
-    } else {
-      st.pendingPushCfg = true;
-    }
-    server.sendHeader("Location", "/");
-    server.send(303);
-  });
-
-  server.on("/save", HTTP_POST, []() {
-    if (server.hasArg("chg_v"))      st.chargeVoltV    = server.arg("chg_v").toFloat();
-    if (server.hasArg("chg_ah"))     st.chargeAh       = server.arg("chg_ah").toInt();
-    if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
-    st.invertBatSign = server.hasArg("inv_sign");
-
-    st.dis1Enabled = server.hasArg("d1_en");
-    if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
-    if (server.hasArg("d1_e")) st.dis1EndHour   = server.arg("d1_e").toInt();
-    if (server.hasArg("d1_w")) st.dis1PowerW    = server.arg("d1_w").toInt();
-
-    st.dis2Enabled = server.hasArg("d2_en");
-    if (server.hasArg("d2_s")) st.dis2StartHour = server.arg("d2_s").toInt();
-    if (server.hasArg("d2_e")) st.dis2EndHour   = server.arg("d2_e").toInt();
-    if (server.hasArg("d2_w")) st.dis2PowerW    = server.arg("d2_w").toInt();
-
-    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = server.arg("dis_max_w").toInt();
-    if (server.hasArg("dis_cut_v")) st.invDischargeCutV = server.arg("dis_cut_v").toFloat();
-    if (server.hasArg("exp_w"))     st.gridExportLimitW = server.arg("exp_w").toInt();
-    if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = server.arg("bms_ca").toFloat();
-    if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = server.arg("bms_da").toFloat();
-
-    saveChargeSettingsToFlash();
-    saveEnergyStatsToFlash();
-    applySenergyChargeSettings();
-    applySenergyDischargeSchedules();
-    applyJKBmsCurrentLimits();
-
-    server.sendHeader("Location", "/");
-    server.send(303);
-  });
-
-  server.on("/wifi", HTTP_GET, []() {
-    server.send(200, "text/html; charset=utf-8", renderWifiPage());
-  });
-
-  server.on("/wifi-save", HTTP_POST, []() {
-    String newSsid = server.arg("ssid");
-    String newPass = server.arg("pass");
-    newSsid.trim();
-    if (newSsid.length() > 0) {
-      saveWifiToFlash(newSsid, newPass);
-      server.send(200, "text/html; charset=utf-8",
-        "<h3>Đã lưu Wi-Fi mới! ESP32 đang khởi động lại...</h3><p>Hãy đợi 10-15 giây rồi kiểm tra kết nối.</p>");
-      delay(1000);
-      ESP.restart();
-    } else {
-      server.send(400, "text/plain; charset=utf-8", "Tên Wi-Fi không được để trống.");
-    }
-  });
-
-  server.on("/update", HTTP_POST, []() {
-    server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Lỗi" : "OTA Thành công, đang khởi động lại...");
-    delay(1000);
-    ESP.restart();
-  }, []() {
-    HTTPUpload& up = server.upload();
-    if (up.status == UPLOAD_FILE_START) {
-      Update.begin(UPDATE_SIZE_UNKNOWN);
-    } else if (up.status == UPLOAD_FILE_WRITE) {
-      Update.write(up.buf, up.currentSize);
-    } else if (up.status == UPLOAD_FILE_END) {
-      Update.end(true);
-    }
-  });
-
-  server.begin();
-}
-
-void setup() {
-  Serial.begin(115200);
-  Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
-
-  st.canReady = initCanBus();
-
-  loadChargeSettingsFromFlash();
-  initWifiWithFallback();
-  setupWeb();
-  applySenergyChargeSettings();
-  applySenergyDischargeSchedules();
-}
-
-void loop() {
-  server.handleClient();
-
-  unsigned long now = millis();
-  if (now - lastCan >= CAN_MS) {
-    lastCan = now;
-    sendCanFrames();
-  }
-  if (now - lastPoll >= POLL_MS) {
-    lastPoll = now;
-    pollJKBMS();
-    pollSenergy();
-    st.staConnected = (WiFi.status() == WL_CONNECTED);
-    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-  }
-}
+    ".pill{display:inline-block;background:#064e3b;color:#6ee7b7;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;margin-top:4
