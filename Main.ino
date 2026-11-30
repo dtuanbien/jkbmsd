@@ -18,7 +18,7 @@ const char* AP_PASS = "12345678";
 
 const char* TARGET_BMS_MAC = "c8:47:8c:10:79:7a";
 
-const unsigned long POLL_MS = 3000;
+const unsigned long POLL_MS = 2500;
 const unsigned long CAN_MS  = 1000;
 
 // ==========================================
@@ -106,6 +106,7 @@ struct SystemState {
   bool   staConnected = false;
   String activeIp = "";
   bool   bmsConnected = false;
+  bool   rs485Connected = false;
   bool   canReady = false;
   bool   canTxOk = false;
 };
@@ -224,7 +225,6 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
     }
   }
 
-  // Nếu đang có dòng sạc/xả thực tế thì MOS sạc/xả chắc chắn đang bật
   if (st.batA > 0.2f) {
     chgFlag = true;
     disFlag = true;
@@ -322,9 +322,9 @@ void sendCanFrames() {
   m356.data[4] = t10 & 0xFF;
   m356.data[5] = (t10 >> 8) & 0xFF;
 
-  esp_err_t e1 = twai_transmit(&m351, pdMS_TO_TICKS(30));
-  esp_err_t e2 = twai_transmit(&m355, pdMS_TO_TICKS(30));
-  esp_err_t e3 = twai_transmit(&m356, pdMS_TO_TICKS(30));
+  esp_err_t e1 = twai_transmit(&m351, pdMS_TO_TICKS(15));
+  esp_err_t e2 = twai_transmit(&m355, pdMS_TO_TICKS(15));
+  esp_err_t e3 = twai_transmit(&m356, pdMS_TO_TICKS(15));
 
   st.canTxOk = (e1 == ESP_OK && e2 == ESP_OK && e3 == ESP_OK);
   if (!st.canTxOk) {
@@ -373,7 +373,7 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   uint8_t resp[160];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (idx < need && (millis() - t0) < 600) {
+  while (idx < need && (millis() - t0) < 180) {
     if (Serial485.available()) resp[idx++] = Serial485.read();
   }
   if (idx < need || resp[0] != id || resp[1] != 0x03) return false;
@@ -404,7 +404,7 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
   uint8_t resp[8];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (idx < 8 && (millis() - t0) < 600) {
+  while (idx < 8 && (millis() - t0) < 180) {
     if (Serial485.available()) resp[idx++] = Serial485.read();
   }
   return (idx == 8 && resp[0] == id && resp[1] == 0x06);
@@ -428,6 +428,7 @@ void saveChargeSettingsToFlash() {
 }
 
 void applySenergyChargeSettings() {
+  if (!st.rs485Connected) return;
   st.chargeVoltV = std::max(24.0f, std::min(30.0f, st.chargeVoltV));
   int rawAh = st.chargeAh;
   if (rawAh < 10) rawAh = 10;
@@ -438,11 +439,12 @@ void applySenergyChargeSettings() {
   uint16_t ahVal   = (uint16_t)st.chargeAh;
 
   writeSingleReg(SENERGY_ID, REG_CHARGE_VOLT_X10, rawVolt);
-  delay(80);
+  delay(30);
   writeSingleReg(SENERGY_ID, REG_CHARGE_AH, ahVal);
 }
 
 void applySenergyDischargeSchedules() {
+  if (!st.rs485Connected) return;
   const uint16_t REG_DISCHG_MAX_W   = 0x0101;
   const uint16_t REG_DISCHG_CUT_X10 = 0x0103;
   const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
@@ -480,7 +482,11 @@ void applySenergyDischargeSchedules() {
 
 void pollSenergy() {
   uint16_t r[12] = {0};
-  if (!readRegs(SENERGY_ID, 0x0000, 10, r)) return;
+  if (!readRegs(SENERGY_ID, 0x0000, 10, r)) {
+    st.rs485Connected = false;
+    return;
+  }
+  st.rs485Connected = true;
   st.pvW         = (float)r[0];
   st.gridW       = (float)((int16_t)r[1]);
   st.loadW       = (float)r[2];
@@ -515,7 +521,7 @@ void applyJKBmsCurrentLimits() {
     0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00
   };
   sendJKFrameWithCrc(cmdChg, 19);
-  delay(120);
+  delay(60);
 
   uint8_t cmdDis[21] = {
     0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
@@ -539,7 +545,7 @@ void pollJKBMS() {
   uint8_t buf[350];
   size_t len = 0;
   unsigned long t0 = millis();
-  while (len < sizeof(buf) && (millis() - t0) < 400) {
+  while (len < sizeof(buf) && (millis() - t0) < 220) {
     if (SerialBMS.available()) {
       buf[len++] = SerialBMS.read();
       t0 = millis();
@@ -580,7 +586,7 @@ void initWifiWithFallback() {
   WiFi.begin(st.wifiSsid.c_str(), st.wifiPass.c_str());
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 15000) {
-    delay(300);
+    delay(250);
   }
 
   if (WiFi.status() == WL_CONNECTED) {
@@ -619,6 +625,7 @@ String renderMainPage() {
     : ((st.batA < -0.1f) ? ("Đang XẢ " + String(st.batA, 2) + "A") : "Đứng yên 0.00A");
 
   String h = "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
+  h += "<meta http-equiv='refresh' content='3'>";
   h += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
   h += "<title>Senergy 4kW & JK-BMS</title>";
   h += "<style>body{font-family:sans-serif;background:#0b1220;color:#e5e7eb;margin:0;padding:12px}";
@@ -636,7 +643,7 @@ String renderMainPage() {
   h += "a.btn,button{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:600;width:100%;box-sizing:border-box;margin-top:8px}";
   h += "a.sec{background:#334155}</style></head><body>";
   h += "<h3>Senergy 4kW & JK-BMS 8S 280Ah</h3>";
-  h += "<div class='box'><div class='lbl'>Trạng thái mạng, BMS & CAN</div><div>" + netInfo + "</div><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + canInfo + "</div>";
+  h += "<div class='box'><div class='lbl'>Trạng thái mạng, BMS & CAN (Tự cập nhật 3s)</div><div>" + netInfo + "</div><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + canInfo + "</div>";
   h += "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>";
 
   h += "<div class='g'>";
