@@ -41,11 +41,11 @@ const unsigned long CAN_MS   = 1000;
 #define BMS_BAUD     115200
 
 // Module CAN 3.3V (SN65HVD230): 3.3V->3V3, GND->GND, TX->GPIO5, RX->GPIO4
-#define CAN_TX_PIN   GPIO_NUM_5
-#define CAN_RX_PIN   GPIO_NUM_4
+#define CAN_TX_PIN    GPIO_NUM_5
+#define CAN_RX_PIN    GPIO_NUM_4
 #define CAN_BAUD_KBPS 500   // Đổi thành 250 nếu Senergy của bạn dùng 250kbps
 
-// Thanh ghi Modbus Senergy 4kW cho Áp sạc & Ah sạc (kiểm tra lại theo bảng thanh ghi inverter)
+// Thanh ghi Modbus Senergy 4kW cho Áp sạc & Ah sạc
 #define REG_CHARGE_VOLT_X10 0x0105 // Ví dụ: 28.0V -> ghi 280 (đơn vị 0.1V)
 #define REG_CHARGE_AH       0x0106 // Ví dụ: 70Ah -> ghi 70 (đơn vị 1Ah)
 
@@ -64,13 +64,22 @@ struct SystemState {
   float backupLoadW = 0.0f;
   float batW = 0.0f;
   float batV = 0.0f;
-  float batA = 0.0f;
+  float batA = 0.0f;        // Dương (+) là đang sạc, Âm (-) là đang xả
   int   soc = 0;
   float cellV[8] = {0};
   float cellMinV = 0.0f;
   float cellMaxV = 0.0f;
   float cellDeltaMv = 0.0f;
   float packTempC = 35.0f;
+
+  // Thông số cài đặt đọc được trực tiếp từ JK-BMS
+  float bmsPackOvpV    = 28.8f; // Áp cắt sạc tổng đọc từ BMS (mã 0x8E)
+  float bmsPackUvpV    = 24.0f; // Áp cắt xả tổng đọc từ BMS (mã 0x8F)
+  float bmsCellOvpV    = 3.60f; // Áp bảo vệ cell cao đọc từ BMS (mã 0x90)
+  float bmsReadChgMaxA = 100.0f; // Giới hạn dòng sạc đọc từ BMS (mã 0x97)
+  float bmsReadDisMaxA = 100.0f; // Giới hạn dòng xả đọc từ BMS (mã 0x99)
+  bool  bmsMosChgOn    = true;   // Trạng thái công tắc MOSFET sạc (mã 0x8B)
+  bool  bmsMosDisOn    = true;   // Trạng thái công tắc MOSFET xả (mã 0x8B)
 
   float batNominalAh = 280.0f;
   float totalCapWh   = 7168.0f;
@@ -81,7 +90,7 @@ struct SystemState {
   float chargeVoltV = 28.0f;
   int   chargeAh    = 70;
 
-  // 2 lịch xả độc lập (mỗi lịch có giờ bắt đầu, giờ kết thúc, công suất xả W)
+  // 2 lịch xả độc lập
   bool  dis1Enabled = true;
   int   dis1StartHour = 7;
   int   dis1EndHour = 16;
@@ -148,7 +157,7 @@ int getActiveDischargePowerW() {
 }
 
 // ==========================================
-// 4. PHÂN TÍCH GÓI DỮ LIỆU JK-BMS
+// 4. PHÂN TÍCH GÓI DỮ LIỆU JK-BMS (ĐO & CÀI ĐẶT SẠC)
 // ==========================================
 void parseJKPacket(const uint8_t* buf, size_t len) {
   if (!buf || len < 20) return;
@@ -157,7 +166,8 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
   bool foundCell = false;
 
   for (size_t i = 0; i + 3 < len; i++) {
-    if (buf[i] == 0x79) {
+    uint8_t tag = buf[i];
+    if (tag == 0x79) {
       uint8_t byteLen = buf[i + 1];
       int nCells = std::min(8, (int)(byteLen / 3));
       if (nCells > 0 && (i + 2 + nCells * 3) <= len) {
@@ -171,19 +181,53 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
             if (v > mx) mx = v;
           }
         }
+        i += (1 + byteLen);
       }
-    } else if (buf[i] == 0x80 && (i + 2) < len) {
+    } else if (tag == 0x80 && (i + 2) < len) {
       int16_t rawT = (int16_t)(((uint16_t)buf[i + 1] << 8) | buf[i + 2]);
       if (rawT > -40 && rawT < 150) st.packTempC = (float)rawT;
-    } else if (buf[i] == 0x83 && (i + 2) < len) {
+    } else if (tag == 0x83 && (i + 2) < len) {
+      // Điện áp tổng thực tế của JK-BMS (đơn vị 0.01V)
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
       if (v > 10.0f && v < 120.0f) st.batV = v;
-    } else if (buf[i] == 0x84 && (i + 2) < len) {
-      int16_t rawA = (int16_t)(((uint16_t)buf[i + 1] << 8) | buf[i + 2]);
-      st.batA = rawA * 0.01f;
-    } else if (buf[i] == 0x85 && (i + 1) < len) {
+    } else if (tag == 0x84 && (i + 2) < len) {
+      // Dòng sạc/xả thực tế của JK-BMS (JK chuẩn: bit15=1 là sạc, bit15=0 là xả; hoặc bù 2)
+      uint16_t rawU = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
+      float curA = 0.0f;
+      if (rawU & 0x8000) {
+        curA = (float)(rawU & 0x7FFF) * 0.01f;   // Đang SẠC (+A)
+      } else {
+        curA = -(float)(rawU & 0x7FFF) * 0.01f;  // Đang XẢ (-A)
+      }
+      if (std::fabs(curA) <= 300.0f) st.batA = curA;
+    } else if (tag == 0x85 && (i + 1) < len) {
       uint8_t s = buf[i + 1];
       if (s <= 100) st.soc = (int)s;
+    } else if (tag == 0x8B && (i + 2) < len) {
+      // Trạng thái MOSFET sạc/xả (2 byte)
+      uint16_t mos = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
+      st.bmsMosChgOn = (mos & 0x0001) != 0;
+      st.bmsMosDisOn = (mos & 0x0002) != 0;
+    } else if (tag == 0x8E && (i + 2) < len) {
+      // Áp bảo vệ quá áp tổng (Áp cắt sạc tổng của BMS, 0.01V)
+      float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
+      if (v > 15.0f && v < 120.0f) st.bmsPackOvpV = v;
+    } else if (tag == 0x8F && (i + 2) < len) {
+      // Áp bảo vệ thấp áp tổng (0.01V)
+      float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
+      if (v > 10.0f && v < 100.0f) st.bmsPackUvpV = v;
+    } else if (tag == 0x90 && (i + 2) < len) {
+      // Áp bảo vệ quá áp từng cell (mV -> V)
+      float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) / 1000.0f;
+      if (v > 2.5f && v < 4.5f) st.bmsCellOvpV = v;
+    } else if (tag == 0x97 && (i + 2) < len) {
+      // Giới hạn dòng sạc đang cài trong BMS (A)
+      uint16_t a = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
+      if (a > 0 && a <= 300) st.bmsReadChgMaxA = (float)a;
+    } else if (tag == 0x99 && (i + 2) < len) {
+      // Giới hạn dòng xả đang cài trong BMS (A)
+      uint16_t a = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
+      if (a > 0 && a <= 300) st.bmsReadDisMaxA = (float)a;
     }
   }
 
@@ -225,9 +269,13 @@ void sendCanFrames() {
   if (!st.canReady) return;
 
   // Khung 0x351: Áp sạc (0.1V), Dòng sạc tối đa (0.1A), Dòng xả tối đa (0.1A)
-  uint16_t chgV10 = (uint16_t)std::lround(std::max(20.0f, std::min(32.0f, st.chargeVoltV)) * 10.0f);
-  int16_t  chgA10 = (int16_t)std::lround(std::max(0, std::min(200, st.chargeAh)) * 10.0f);
-  int16_t  disA10 = (int16_t)std::lround(std::max(0.0f, std::min(200.0f, st.bmsMaxDischargeA)) * 10.0f);
+  float targetChgV = st.bmsConnected ? st.bmsPackOvpV : st.chargeVoltV;
+  float targetChgA = st.bmsConnected ? std::min((float)st.chargeAh, st.bmsReadChgMaxA) : (float)st.chargeAh;
+  float targetDisA = st.bmsConnected ? st.bmsReadDisMaxA : st.bmsMaxDischargeA;
+
+  uint16_t chgV10 = (uint16_t)std::lround(std::max(20.0f, std::min(32.0f, targetChgV)) * 10.0f);
+  int16_t  chgA10 = (int16_t)std::lround(std::max(0.0f, std::min(200.0f, targetChgA)) * 10.0f);
+  int16_t  disA10 = (int16_t)std::lround(std::max(0.0f, std::min(200.0f, targetDisA)) * 10.0f);
 
   twai_message_t m351 = {};
   m351.identifier = 0x351;
@@ -429,7 +477,9 @@ void pollSenergy() {
   st.gridW       = (float)((int16_t)r[1]);
   st.loadW       = (float)r[2];
   st.backupLoadW = (float)r[3];
-  st.batW        = (float)((int16_t)r[4]);
+  if (!st.bmsConnected) {
+    st.batW = (float)((int16_t)r[4]);
+  }
 }
 
 // ==========================================
@@ -478,10 +528,10 @@ void pollJKBMS() {
   SerialBMS.write(req, sizeof(req));
   SerialBMS.flush();
 
-  uint8_t buf[320];
+  uint8_t buf[350];
   size_t len = 0;
   unsigned long t0 = millis();
-  while (len < sizeof(buf) && (millis() - t0) < 350) {
+  while (len < sizeof(buf) && (millis() - t0) < 400) {
     if (SerialBMS.available()) {
       buf[len++] = SerialBMS.read();
       t0 = millis();
@@ -539,6 +589,9 @@ void pushToBlynk() {
   Blynk.virtualWrite(V17, st.remainCapWh / 1000.0f);
   Blynk.virtualWrite(V18, st.totalCapWh / 1000.0f);
   Blynk.virtualWrite(V19, st.canTxOk ? 1 : 0);
+  Blynk.virtualWrite(V20, st.bmsPackOvpV);
+  Blynk.virtualWrite(V21, st.bmsReadChgMaxA);
+  Blynk.virtualWrite(V22, st.bmsReadDisMaxA);
 }
 
 // ==========================================
@@ -597,12 +650,16 @@ String renderMainPage() {
     ? ("Đã nối Wi-Fi: " + st.wifiSsid + " (IP: " + st.activeIp + ")")
     : ("Chưa nối Wi-Fi nhà — Đang phát Wi-Fi nội bộ: " + String(AP_SSID) + " (192.168.4.1)");
   String bmsInfo = st.bmsConnected
-    ? ("JK-BMS: Đã kết nối UART (MAC cấu hình: " + String(TARGET_BMS_MAC) + ")")
+    ? ("JK-BMS: Đã kết nối UART (MOS Sạc: " + String(st.bmsMosChgOn ? "BẬT" : "TẮT") + " | Xả: " + String(st.bmsMosDisOn ? "BẬT" : "TẮT") + ")")
     : ("JK-BMS: Chờ phản hồi UART (GPIO 16/17 — MAC: " + String(TARGET_BMS_MAC) + ")");
   String canInfo = !st.canReady
     ? "CAN Bus: Lỗi khởi tạo TWAI"
     : (st.canTxOk ? ("CAN Bus: Đang gửi khung (" + String(CAN_BAUD_KBPS) + "kbps, TX=5/RX=4)")
                   : ("CAN Bus: Đang chờ phản hồi/tải bus (" + String(CAN_BAUD_KBPS) + "kbps, TX=5/RX=4)"));
+
+  String batStateTxt = (st.batA > 0.1f)
+    ? ("Đang SẠC +" + String(st.batA, 2) + "A")
+    : ((st.batA < -0.1f) ? ("Đang XẢ " + String(st.batA, 2) + "A") : "Đứng yên 0.00A");
 
   String h = "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
   h += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
@@ -628,10 +685,10 @@ String renderMainPage() {
   h += "<div class='g'>";
   h += "<div class='box'><div class='lbl'>PV / Hòa lưới</div><div class='big'>" + String(st.pvW, 0) + "W / " + String(st.gridW, 0) + "W</div></div>";
   h += "<div class='box'><div class='lbl'>Tải / Dự phòng</div><div class='big'>" + String(st.loadW, 0) + "W / " + String(st.backupLoadW, 0) + "W</div></div>";
-  h += "<div class='box'><div class='lbl'>Pin (W / Áp / Dòng)</div><div class='big'>" + String(st.batW, 0) + "W (" + String(st.batV, 2) + "V, " + String(st.batA, 1) + "A)</div></div>";
-  h += "<div class='box'><div class='lbl'>SOC / Lệch Cell</div><div class='big'>" + String(st.soc) + "% / " + String(st.cellDeltaMv, 0) + "mV</div></div>";
-  h += "<div class='box'><div class='lbl'>Tổng dung lượng lưu trữ</div><div class='big'>" + String(st.totalCapWh / 1000.0f, 2) + " kWh</div><div class='sub'>" + String(st.totalCapWh, 0) + " Wh (" + String(st.batNominalAh, 0) + "Ah)</div></div>";
-  h += "<div class='box'><div class='lbl'>Dung lượng còn lại</div><div class='big'>" + String(st.remainCapWh / 1000.0f, 2) + " kWh</div><div class='sub'>" + String(st.remainCapWh, 0) + " Wh (" + String(st.remainCapAh, 1) + "Ah)</div></div>";
+  h += "<div class='box'><div class='lbl'>Áp & Dòng BMS Thực Tế</div><div class='big'>" + String(st.batV, 2) + "V | " + batStateTxt + "</div><div class='sub'>Công suất pin: " + String(st.batW, 0) + "W | Nhiệt: " + String(st.packTempC, 1) + "°C</div></div>";
+  h += "<div class='box'><div class='lbl'>Ngưỡng Sạc/Xả Cài Trong BMS</div><div class='big'>Áp cắt sạc: " + String(st.bmsPackOvpV, 2) + "V</div><div class='sub'>Cell OVP: " + String(st.bmsCellOvpV, 3) + "V | Max Sạc/Xả: " + String(st.bmsReadChgMaxA, 0) + "A / " + String(st.bmsReadDisMaxA, 0) + "A</div></div>";
+  h += "<div class='box'><div class='lbl'>SOC / Lệch Cell</div><div class='big'>" + String(st.soc) + "% / " + String(st.cellDeltaMv, 0) + "mV</div><div class='sub'>Min: " + String(st.cellMinV, 3) + "V | Max: " + String(st.cellMaxV, 3) + "V</div></div>";
+  h += "<div class='box'><div class='lbl'>Dung lượng còn lại / Tổng</div><div class='big'>" + String(st.remainCapWh / 1000.0f, 2) + " / " + String(st.totalCapWh / 1000.0f, 2) + " kWh</div><div class='sub'>" + String(st.remainCapAh, 1) + " / " + String(st.batNominalAh, 0) + " Ah</div></div>";
   h += "</div>";
 
   h += "<div class='cells'>" + cells + "</div>";
