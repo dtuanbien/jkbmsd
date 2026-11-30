@@ -1,5 +1,5 @@
 // ==========================================
-// 1. CẤU HÌNH WIFI & CAN (BẢN HOÀN THIỆN)
+// 1. CẤU HÌNH WIFI & CAN (BẢN GỘP HOÀN CHỈNH)
 // ==========================================
 #include <algorithm>
 #include <cmath>
@@ -192,9 +192,8 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
       }
     } else if (tag == 0x84 && (i + 2) < len) {
       uint16_t rawU = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      // Đảo dấu chuẩn theo chiều thực tế: (+) là Đang SẠC, (-) là Đang XẢ
-      float curA = (rawU & 0x8000) ? (-(float)(rawU & 0x7FFF) * 0.01f)
-                                   : ((float)(rawU & 0x7FFF) * 0.01f);
+      float curA = (rawU & 0x8000) ? ((float)(rawU & 0x7FFF) * 0.01f)
+                                   : (-(float)(rawU & 0x7FFF) * 0.01f);
       if (std::fabs(curA) <= 300.0f) {
         st.batA = curA;
         i += 2;
