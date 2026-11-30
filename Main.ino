@@ -1,16 +1,10 @@
 // ==========================================
-// 1. CẤU HÌNH BLYNK, WIFI & CAN
+// 1. CẤU HÌNH WIFI & CAN (BẢN TRỌN BỘ)
 // ==========================================
-#define BLYNK_TEMPLATE_ID   "TMPLxxxxxx"
-#define BLYNK_TEMPLATE_NAME "SolarBMSMonitor"
-#define BLYNK_AUTH_TOKEN    "YApwHwb_atq5PAiQzC-0qHsb74EPLW6e"
-
-#define BLYNK_PRINT Serial
 #include <algorithm>
 #include <cmath>
 #include <WiFi.h>
 #include <Preferences.h>
-#include <BlynkSimpleEsp32.h>
 #include <WebServer.h>
 #include <Update.h>
 #include <HardwareSerial.h>
@@ -24,9 +18,8 @@ const char* AP_PASS = "12345678";
 
 const char* TARGET_BMS_MAC = "c8:47:8c:10:79:7a";
 
-const unsigned long POLL_MS  = 3000;
-const unsigned long BLYNK_MS = 3000;
-const unsigned long CAN_MS   = 1000;
+const unsigned long POLL_MS = 3000;
+const unsigned long CAN_MS  = 1000;
 
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG
@@ -73,13 +66,13 @@ struct SystemState {
   float packTempC = 35.0f;
 
   // Thông số cài đặt đọc được trực tiếp từ JK-BMS
-  float bmsPackOvpV    = 28.8f; // Áp cắt sạc tổng đọc từ BMS (mã 0x8E)
-  float bmsPackUvpV    = 24.0f; // Áp cắt xả tổng đọc từ BMS (mã 0x8F)
-  float bmsCellOvpV    = 3.60f; // Áp bảo vệ cell cao đọc từ BMS (mã 0x90)
-  float bmsReadChgMaxA = 100.0f; // Giới hạn dòng sạc đọc từ BMS (mã 0x97)
-  float bmsReadDisMaxA = 100.0f; // Giới hạn dòng xả đọc từ BMS (mã 0x99)
-  bool  bmsMosChgOn    = true;   // Trạng thái công tắc MOSFET sạc (mã 0x8B)
-  bool  bmsMosDisOn    = true;   // Trạng thái công tắc MOSFET xả (mã 0x8B)
+  float bmsPackOvpV    = 28.8f;   // Áp cắt sạc tổng đọc từ BMS (mã 0x8E)
+  float bmsPackUvpV    = 24.0f;   // Áp cắt xả tổng đọc từ BMS (mã 0x8F)
+  float bmsCellOvpV    = 3.60f;   // Áp bảo vệ cell cao đọc từ BMS (mã 0x90)
+  float bmsReadChgMaxA = 100.0f;  // Giới hạn dòng sạc đọc từ BMS (mã 0x97)
+  float bmsReadDisMaxA = 100.0f;  // Giới hạn dòng xả đọc từ BMS (mã 0x99)
+  bool  bmsMosChgOn    = true;    // Trạng thái công tắc MOSFET sạc
+  bool  bmsMosDisOn    = true;    // Trạng thái công tắc MOSFET xả
 
   float batNominalAh = 280.0f;
   float totalCapWh   = 7168.0f;
@@ -118,9 +111,8 @@ struct SystemState {
 };
 
 SystemState st;
-unsigned long lastPoll  = 0;
-unsigned long lastBlynk = 0;
-unsigned long lastCan   = 0;
+unsigned long lastPoll = 0;
+unsigned long lastCan  = 0;
 
 void updateBatteryCapacityCalc() {
   float refV = (st.batV > 10.0f) ? st.batV : 25.6f;
@@ -157,13 +149,14 @@ int getActiveDischargePowerW() {
 }
 
 // ==========================================
-// 4. PHÂN TÍCH GÓI DỮ LIỆU JK-BMS (ĐO & CÀI ĐẶT SẠC)
+// 4. PHÂN TÍCH GÓI DỮ LIỆU JK-BMS
 // ==========================================
 void parseJKPacket(const uint8_t* buf, size_t len) {
   if (!buf || len < 20) return;
 
   float mn = 99.0f, mx = 0.0f;
   bool foundCell = false;
+  bool foundMosTag = false;
 
   for (size_t i = 0; i + 3 < len; i++) {
     uint8_t tag = buf[i];
@@ -187,48 +180,49 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
       int16_t rawT = (int16_t)(((uint16_t)buf[i + 1] << 8) | buf[i + 2]);
       if (rawT > -40 && rawT < 150) st.packTempC = (float)rawT;
     } else if (tag == 0x83 && (i + 2) < len) {
-      // Điện áp tổng thực tế của JK-BMS (đơn vị 0.01V)
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
       if (v > 10.0f && v < 120.0f) st.batV = v;
     } else if (tag == 0x84 && (i + 2) < len) {
-      // Dòng sạc/xả thực tế của JK-BMS (JK chuẩn: bit15=1 là sạc, bit15=0 là xả; hoặc bù 2)
       uint16_t rawU = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      float curA = 0.0f;
-      if (rawU & 0x8000) {
-        curA = (float)(rawU & 0x7FFF) * 0.01f;   // Đang SẠC (+A)
-      } else {
-        curA = -(float)(rawU & 0x7FFF) * 0.01f;  // Đang XẢ (-A)
-      }
+      float curA = (rawU & 0x8000) ? ((float)(rawU & 0x7FFF) * 0.01f)
+                                   : (-(float)(rawU & 0x7FFF) * 0.01f);
       if (std::fabs(curA) <= 300.0f) st.batA = curA;
     } else if (tag == 0x85 && (i + 1) < len) {
       uint8_t s = buf[i + 1];
       if (s <= 100) st.soc = (int)s;
+    } else if (tag == 0x8A && (i + 2) < len) {
+      uint16_t sw = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
+      st.bmsMosChgOn = (sw & 0x01) != 0;
+      st.bmsMosDisOn = (sw & 0x02) != 0;
+      foundMosTag = true;
     } else if (tag == 0x8B && (i + 2) < len) {
-      // Trạng thái MOSFET sạc/xả (2 byte)
       uint16_t mos = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      st.bmsMosChgOn = (mos & 0x0001) != 0;
-      st.bmsMosDisOn = (mos & 0x0002) != 0;
+      if (mos != 0) {
+        st.bmsMosChgOn = ((mos & 0x0001) != 0) || ((mos & 0x0100) != 0);
+        st.bmsMosDisOn = ((mos & 0x0002) != 0) || ((mos & 0x0200) != 0);
+        foundMosTag = true;
+      }
     } else if (tag == 0x8E && (i + 2) < len) {
-      // Áp bảo vệ quá áp tổng (Áp cắt sạc tổng của BMS, 0.01V)
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
       if (v > 15.0f && v < 120.0f) st.bmsPackOvpV = v;
     } else if (tag == 0x8F && (i + 2) < len) {
-      // Áp bảo vệ thấp áp tổng (0.01V)
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
       if (v > 10.0f && v < 100.0f) st.bmsPackUvpV = v;
     } else if (tag == 0x90 && (i + 2) < len) {
-      // Áp bảo vệ quá áp từng cell (mV -> V)
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) / 1000.0f;
       if (v > 2.5f && v < 4.5f) st.bmsCellOvpV = v;
     } else if (tag == 0x97 && (i + 2) < len) {
-      // Giới hạn dòng sạc đang cài trong BMS (A)
       uint16_t a = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
       if (a > 0 && a <= 300) st.bmsReadChgMaxA = (float)a;
     } else if (tag == 0x99 && (i + 2) < len) {
-      // Giới hạn dòng xả đang cài trong BMS (A)
       uint16_t a = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
       if (a > 0 && a <= 300) st.bmsReadDisMaxA = (float)a;
     }
+  }
+
+  if (!foundMosTag) {
+    st.bmsMosChgOn = true;
+    st.bmsMosDisOn = true;
   }
 
   if (foundCell && mn < 90.0f && mx > 0.0f && mx >= mn) {
@@ -268,7 +262,6 @@ bool initCanBus() {
 void sendCanFrames() {
   if (!st.canReady) return;
 
-  // Khung 0x351: Áp sạc (0.1V), Dòng sạc tối đa (0.1A), Dòng xả tối đa (0.1A)
   float targetChgV = st.bmsConnected ? st.bmsPackOvpV : st.chargeVoltV;
   float targetChgA = st.bmsConnected ? std::min((float)st.chargeAh, st.bmsReadChgMaxA) : (float)st.chargeAh;
   float targetDisA = st.bmsConnected ? st.bmsReadDisMaxA : st.bmsMaxDischargeA;
@@ -287,7 +280,6 @@ void sendCanFrames() {
   m351.data[4] = disA10 & 0xFF;
   m351.data[5] = (disA10 >> 8) & 0xFF;
 
-  // Khung 0x355: SOC (%), SOH (%)
   uint16_t socVal = (uint16_t)std::max(0, std::min(100, st.soc));
   uint16_t sohVal = 100;
   twai_message_t m355 = {};
@@ -298,7 +290,6 @@ void sendCanFrames() {
   m355.data[2] = sohVal & 0xFF;
   m355.data[3] = (sohVal >> 8) & 0xFF;
 
-  // Khung 0x356: Điện áp pin (0.01V), Dòng pin (0.1A), Nhiệt độ (0.1°C)
   float useV = (st.batV > 1.0f) ? st.batV : 25.6f;
   int16_t v100 = (int16_t)std::lround(useV * 100.0f);
   int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
@@ -546,56 +537,7 @@ void pollJKBMS() {
 }
 
 // ==========================================
-// 8. ĐẨY & NHẬN LỆNH QUA BLYNK
-// ==========================================
-BLYNK_WRITE(V11) {
-  st.gridExportLimitW = std::max(0, std::min(4000, param.asInt()));
-  applySenergyDischargeSchedules();
-}
-
-BLYNK_WRITE(V13) {
-  st.invDischargeMaxW = std::max(0, std::min(4000, param.asInt()));
-  applySenergyDischargeSchedules();
-}
-
-BLYNK_WRITE(V14) {
-  st.bmsMaxChargeA = std::max(0.0f, std::min(200.0f, param.asFloat()));
-  applyJKBmsCurrentLimits();
-}
-
-BLYNK_WRITE(V15) {
-  st.bmsMaxDischargeA = std::max(0.0f, std::min(200.0f, param.asFloat()));
-  applyJKBmsCurrentLimits();
-}
-
-BLYNK_WRITE(V16) {
-  st.dis1PowerW = std::max(0, std::min(4000, param.asInt()));
-  applySenergyDischargeSchedules();
-}
-
-void pushToBlynk() {
-  if (!st.staConnected || !Blynk.connected()) return;
-  Blynk.virtualWrite(V0, st.pvW);
-  Blynk.virtualWrite(V1, st.gridW);
-  Blynk.virtualWrite(V2, st.loadW);
-  Blynk.virtualWrite(V3, st.backupLoadW);
-  Blynk.virtualWrite(V4, st.batW);
-  Blynk.virtualWrite(V5, st.batV);
-  Blynk.virtualWrite(V6, st.batA);
-  Blynk.virtualWrite(V7, st.soc);
-  Blynk.virtualWrite(V8, st.cellDeltaMv);
-  Blynk.virtualWrite(V9, st.cellMinV);
-  Blynk.virtualWrite(V10, st.cellMaxV);
-  Blynk.virtualWrite(V17, st.remainCapWh / 1000.0f);
-  Blynk.virtualWrite(V18, st.totalCapWh / 1000.0f);
-  Blynk.virtualWrite(V19, st.canTxOk ? 1 : 0);
-  Blynk.virtualWrite(V20, st.bmsPackOvpV);
-  Blynk.virtualWrite(V21, st.bmsReadChgMaxA);
-  Blynk.virtualWrite(V22, st.bmsReadDisMaxA);
-}
-
-// ==========================================
-// 9. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
+// 8. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
 // ==========================================
 void loadSavedWifi() {
   prefs.begin("solar_wifi", true);
@@ -628,15 +570,13 @@ void initWifiWithFallback() {
     st.staConnected = true;
     st.activeIp = WiFi.localIP().toString();
     configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
-    Blynk.config(BLYNK_AUTH_TOKEN);
-    Blynk.connect(5000);
   } else {
     st.staConnected = false;
   }
 }
 
 // ==========================================
-// 10. WEB GIÁM SÁT, SẠC, 2 LỊCH XẢ, WIFI & OTA
+// 9. WEB GIÁM SÁT, SẠC, 2 LỊCH XẢ, WIFI & OTA
 // ==========================================
 String renderMainPage() {
   updateBatteryCapacityCalc();
@@ -828,9 +768,6 @@ void setup() {
 
 void loop() {
   server.handleClient();
-  if (st.staConnected && WiFi.status() == WL_CONNECTED) {
-    Blynk.run();
-  }
 
   unsigned long now = millis();
   if (now - lastCan >= CAN_MS) {
@@ -844,9 +781,5 @@ void loop() {
     applySenergyDischargeSchedules();
     st.staConnected = (WiFi.status() == WL_CONNECTED);
     st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-  }
-  if (now - lastBlynk >= BLYNK_MS) {
-    lastBlynk = now;
-    pushToBlynk();
   }
 }
