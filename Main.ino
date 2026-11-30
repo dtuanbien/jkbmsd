@@ -37,7 +37,7 @@ const unsigned long CAN_MS  = 500;
 // Module CAN 3.3V (SN65HVD230): 3.3V->3V3, GND->GND (+GND_S), TX->GPIO5, RX->GPIO4
 #define CAN_TX_PIN    GPIO_NUM_5
 #define CAN_RX_PIN    GPIO_NUM_4
-#define CAN_BAUD_KBPS 500   // Đổi thành 250 nếu Senergy của bạn dùng 250kbps
+#define CAN_BAUD_KBPS 250   // Đã chỉnh sẵn 250 kbps
 
 // Thanh ghi Modbus Senergy 4kW (chỉnh lại nếu bảng thanh ghi inverter khác)
 #define REG_CHARGE_VOLT_X10 0x0105 // 28.0V -> ghi 280 (0.1V)
@@ -388,7 +388,7 @@ void sendCanFrames() {
   m356.data[5] = (t10 >> 8) & 0xFF;
 
   // 0x359: Charge/Discharge permit flags
-  uint8_t flags = 0xC0; // Luôn bật cho phép sạc & xả chuẩn Pylon trừ khi BMS báo lỗi
+  uint8_t flags = 0xC0;
   twai_message_t m359 = {};
   m359.identifier = 0x359;
   m359.data_length_code = 8;
@@ -787,8 +787,9 @@ void sendMainPageStream() {
   }
 
   String centerBadgeTxt = st.rs485Connected
-    ? "RS485 ONLINE"
-    : (st.canTxOk ? ("CAN " + String(CAN_BAUD_KBPS) + "K") : "CAN LỖI");
+    ? ("RS485 OK | TX:" + String(st.canTxCount) + " ERR:" + String(st.canErrCount))
+    : (st.canTxOk ? ("CAN " + String(CAN_BAUD_KBPS) + "K | TX:" + String(st.canTxCount) + " ERR:" + String(st.canErrCount))
+                  : ("CAN LỖI | TX:" + String(st.canTxCount) + " ERR:" + String(st.canErrCount)));
   String centerBadgeBg = st.rs485Connected
     ? "#16a34a"
     : (st.canTxOk ? "#0284c7" : "#dc2626");
@@ -800,7 +801,7 @@ void sendMainPageStream() {
     ? ("JK-BMS UART: MOS Sạc " + String(st.bmsMosChgOn ? "BẬT" : "TẮT") + " | Xả " + String(st.bmsMosDisOn ? "BẬT" : "TẮT"))
     : "JK-BMS UART: Chờ dữ liệu (GPIO 16/17)";
   String canInfo = "CAN Pylon (" + String(CAN_BAUD_KBPS) + "kbps): " + st.canStateLabel +
-    " | TX:" + String(st.canTxCount) + " | ERR:" + String(st.canErrCount) + " | TEC:" + String(st.canTxErrCnt);
+    " | TX: " + String(st.canTxCount) + " | ERR: " + String(st.canErrCount) + " | TEC: " + String(st.canTxErrCnt);
   String rs485Info = st.rs485Connected
     ? ("RS485: Kết nối (OK:" + String(st.rs485OkCount) + ")")
     : "RS485: Đang rút / Chờ phản hồi (ID 1, 9600)";
@@ -835,7 +836,7 @@ void sendMainPageStream() {
     ".v-sm{font-size:10px;color:#94a3b8;margin-top:2px;text-transform:uppercase;letter-spacing:.3px}"
     ".inv-box{background:#0f192e;border:1.5px solid #22c55e;border-radius:14px;padding:12px 8px;text-align:center;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center}"
     ".inv-badge{background:" + centerBadgeBg +
-    ";color:#fff;font-size:11px;font-weight:800;padding:4px 10px;border-radius:999px;margin:6px 0}"
+    ";color:#fff;font-size:10px;font-weight:800;padding:4px 8px;border-radius:999px;margin:6px 0;line-height:1.25}"
   );
 
   server.sendContent(F(
@@ -860,6 +861,10 @@ void sendMainPageStream() {
     ".box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:11px;margin-bottom:10px}"
     ".lbl{font-size:12px;color:#94a3b8}.sub{font-size:12px;color:#cbd5e1;margin-top:3px}"
     ".can-box{background:#081426;border:1px solid #0284c7;border-radius:10px;padding:8px 10px;margin:6px 0;font-size:12px;color:#7dd3fc;font-weight:700}"
+    ".txerr-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin:8px 0}"
+    ".txerr-item{background:#070d1a;border:1px solid #24365c;border-radius:8px;padding:7px;text-align:center}"
+    ".txerr-item b{display:block;font-size:15px;color:#38bdf8;margin-top:2px}"
+    ".txerr-item.err b{color:#f87171}"
     ".row{display:flex;justify-content:space-between;align-items:center;margin:7px 0;gap:8px}"
     ".sec-title{display:block;color:#38bdf8;margin:10px 0 4px 0;font-weight:700}"
     "input[type='number']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}"
@@ -928,6 +933,11 @@ void sendMainPageStream() {
   server.sendContent(
     "<div class='box'><div class='lbl'>Trạng thái CAN, RS485, BMS & Mạng</div>"
     "<div class='can-box'>" + canInfo + "</div>"
+    "<div class='txerr-grid'>"
+    "<div class='txerr-item'><span class='v-sm'>TX (GÓI)</span><b>" + String(st.canTxCount) + "</b></div>"
+    "<div class='txerr-item err'><span class='v-sm'>ERR (LỖI)</span><b>" + String(st.canErrCount) + "</b></div>"
+    "<div class='txerr-item err'><span class='v-sm'>TEC (BUS)</span><b>" + String(st.canTxErrCnt) + "</b></div>"
+    "</div>"
     "<div class='sub'>" + rs485Info + "</div>"
     "<div class='sub'>" + bmsInfo + "</div>"
     "<div class='sub'>" + netInfo + "</div>"
@@ -1088,49 +1098,4 @@ void setupWeb() {
 
   server.on("/update", HTTP_POST, []() {
     server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Lỗi" : "OTA Thành công, đang khởi động lại...");
-    delay(1000);
-    ESP.restart();
-  }, []() {
-    HTTPUpload& up = server.upload();
-    if (up.status == UPLOAD_FILE_START) {
-      Update.begin(UPDATE_SIZE_UNKNOWN);
-    } else if (up.status == UPLOAD_FILE_WRITE) {
-      Update.write(up.buf, up.currentSize);
-    } else if (up.status == UPLOAD_FILE_END) {
-      Update.end(true);
-    }
-  });
-
-  server.begin();
-}
-
-void setup() {
-  Serial.begin(115200);
-  Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
-
-  st.canReady = initCanBus();
-
-  loadChargeSettingsFromFlash();
-  initWifiWithFallback();
-  setupWeb();
-  applySenergyChargeSettings();
-  applySenergyDischargeSchedules();
-}
-
-void loop() {
-  server.handleClient();
-
-  unsigned long now = millis();
-  if (now - lastCan >= CAN_MS) {
-    lastCan = now;
-    sendCanFrames();
-  }
-  if (now - lastPoll >= POLL_MS) {
-    lastPoll = now;
-    pollJKBMS();
-    pollSenergy();
-    st.staConnected = (WiFi.status() == WL_CONNECTED);
-    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-  }
-}
+    delay(
