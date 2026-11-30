@@ -156,7 +156,9 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 
   float mn = 99.0f, mx = 0.0f;
   bool foundCell = false;
-  bool foundMosTag = false;
+  bool hasValidMosFlag = false;
+  bool chgFlag = st.bmsMosChgOn;
+  bool disFlag = st.bmsMosDisOn;
 
   for (size_t i = 0; i + 3 < len; i++) {
     uint8_t tag = buf[i];
@@ -190,17 +192,19 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
     } else if (tag == 0x85 && (i + 1) < len) {
       uint8_t s = buf[i + 1];
       if (s <= 100) st.soc = (int)s;
-    } else if (tag == 0x8A && (i + 2) < len) {
-      uint16_t sw = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      st.bmsMosChgOn = (sw & 0x01) != 0;
-      st.bmsMosDisOn = (sw & 0x02) != 0;
-      foundMosTag = true;
-    } else if (tag == 0x8B && (i + 2) < len) {
-      uint16_t mos = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      if (mos != 0) {
-        st.bmsMosChgOn = ((mos & 0x0001) != 0) || ((mos & 0x0100) != 0);
-        st.bmsMosDisOn = ((mos & 0x0002) != 0) || ((mos & 0x0200) != 0);
-        foundMosTag = true;
+    } else if (tag == 0x8A && (i + 1) < len) {
+      uint8_t sw = buf[i + 1];
+      if (sw == 0x00 || sw == 0x01 || sw == 0x02 || sw == 0x03) {
+        chgFlag = (sw & 0x01) != 0;
+        disFlag = (sw & 0x02) != 0;
+        if (chgFlag || disFlag) hasValidMosFlag = true;
+      }
+    } else if (tag == 0x8B && (i + 1) < len) {
+      uint8_t mos = buf[i + 1];
+      if (mos == 0x01 || mos == 0x02 || mos == 0x03) {
+        chgFlag = (mos & 0x01) != 0;
+        disFlag = (mos & 0x02) != 0;
+        hasValidMosFlag = true;
       }
     } else if (tag == 0x8E && (i + 2) < len) {
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
@@ -220,7 +224,20 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
     }
   }
 
-  if (!foundMosTag) {
+  // Nếu đang có dòng sạc/xả thực tế thì MOS sạc/xả chắc chắn đang bật
+  if (st.batA > 0.2f) {
+    chgFlag = true;
+    disFlag = true;
+    hasValidMosFlag = true;
+  } else if (st.batA < -0.2f) {
+    disFlag = true;
+    hasValidMosFlag = true;
+  }
+
+  if (hasValidMosFlag) {
+    st.bmsMosChgOn = chgFlag;
+    st.bmsMosDisOn = disFlag;
+  } else {
     st.bmsMosChgOn = true;
     st.bmsMosDisOn = true;
   }
