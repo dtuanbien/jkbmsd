@@ -37,7 +37,7 @@ const unsigned long CAN_MS  = 500;
 // Module CAN 3.3V (SN65HVD230): 3.3V->3V3, GND->GND (+GND_S), TX->GPIO5, RX->GPIO4
 #define CAN_TX_PIN    GPIO_NUM_5
 #define CAN_RX_PIN    GPIO_NUM_4
-#define CAN_BAUD_KBPS 250   // Đã chỉnh sẵn 250 kbps
+#define CAN_BAUD_KBPS 250   // Đổi thành 500 nếu cần 500kbps
 
 // Thanh ghi Modbus Senergy 4kW (chỉnh lại nếu bảng thanh ghi inverter khác)
 #define REG_CHARGE_VOLT_X10 0x0105 // 28.0V -> ghi 280 (0.1V)
@@ -349,7 +349,6 @@ void sendCanFrames() {
   int16_t  chgA10 = (int16_t)std::lround(safeChgA * 10.0f);
   int16_t  disA10 = (int16_t)std::lround(safeDisA * 10.0f);
 
-  // 0x351: Charge voltage (0.1V), Charge current limit (0.1A), Discharge current limit (0.1A)
   twai_message_t m351 = {};
   m351.identifier = 0x351;
   m351.data_length_code = 6;
@@ -360,7 +359,6 @@ void sendCanFrames() {
   m351.data[4] = disA10 & 0xFF;
   m351.data[5] = (disA10 >> 8) & 0xFF;
 
-  // 0x355: SOC (%), SOH (%)
   uint16_t socVal = (uint16_t)clampI(st.soc, 1, 100);
   uint16_t sohVal = 100;
   twai_message_t m355 = {};
@@ -371,7 +369,6 @@ void sendCanFrames() {
   m355.data[2] = sohVal & 0xFF;
   m355.data[3] = (sohVal >> 8) & 0xFF;
 
-  // 0x356: Voltage (0.01V), Current (0.1A), Temperature (0.1C)
   float useV = (st.batV > 10.0f) ? st.batV : 25.6f;
   int16_t v100 = (int16_t)std::lround(useV * 100.0f);
   int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
@@ -387,14 +384,12 @@ void sendCanFrames() {
   m356.data[4] = t10 & 0xFF;
   m356.data[5] = (t10 >> 8) & 0xFF;
 
-  // 0x359: Charge/Discharge permit flags
   uint8_t flags = 0xC0;
   twai_message_t m359 = {};
   m359.identifier = 0x359;
   m359.data_length_code = 8;
   m359.data[4] = flags;
 
-  // 0x35E: Manufacturer ID "PYLON   "
   twai_message_t m35e = {};
   m35e.identifier = 0x35E;
   m35e.data_length_code = 8;
@@ -1098,4 +1093,49 @@ void setupWeb() {
 
   server.on("/update", HTTP_POST, []() {
     server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Lỗi" : "OTA Thành công, đang khởi động lại...");
-    delay(
+    delay(1000);
+    ESP.restart();
+  }, []() {
+    HTTPUpload& up = server.upload();
+    if (up.status == UPLOAD_FILE_START) {
+      Update.begin(UPDATE_SIZE_UNKNOWN);
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+      Update.write(up.buf, up.currentSize);
+    } else if (up.status == UPLOAD_FILE_END) {
+      Update.end(true);
+    }
+  });
+
+  server.begin();
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+
+  st.canReady = initCanBus();
+
+  loadChargeSettingsFromFlash();
+  initWifiWithFallback();
+  setupWeb();
+  applySenergyChargeSettings();
+  applySenergyDischargeSchedules();
+}
+
+void loop() {
+  server.handleClient();
+
+  unsigned long now = millis();
+  if (now - lastCan >= CAN_MS) {
+    lastCan = now;
+    sendCanFrames();
+  }
+  if (now - lastPoll >= POLL_MS) {
+    lastPoll = now;
+    pollJKBMS();
+    pollSenergy();
+    st.staConnected = (WiFi.status() == WL_CONNECTED);
+    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  }
+}
