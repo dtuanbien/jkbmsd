@@ -37,9 +37,9 @@ const unsigned long CAN_MS  = 1000;
 // Module CAN 3.3V (SN65HVD230): 3.3V->3V3, GND->GND (+GND_S), TX->GPIO5, RX->GPIO4
 #define CAN_TX_PIN    GPIO_NUM_5
 #define CAN_RX_PIN    GPIO_NUM_4
-#define CAN_BAUD_KBPS 250   // Đổi thành 500 nếu muốn test 500kbps
+#define CAN_BAUD_KBPS 250   // Đổi thành 500 nếu Senergy đặt 500kbps
 
-// Thanh ghi Modbus Senergy 4kW (chỉnh lại nếu bảng thanh ghi inverter khác)
+// Thanh ghi Modbus Senergy 4kW
 #define REG_CHARGE_VOLT_X10 0x0105 // 28.0V -> ghi 280 (0.1V)
 #define REG_CHARGE_AH       0x0106 // 70Ah -> ghi 70 (1Ah)
 #define REG_GRID_CHARGE_W   0x0109 // CS sạc hòa lưới (W)
@@ -595,8 +595,8 @@ void saveEnergyStatsToFlash() {
   prefs.end();
 }
 
-void applySenergyChargeSettings() {
-  if (!st.rs485Connected) return;
+void applySenergyChargeSettings(bool forceSend = false) {
+  if (!forceSend && !st.rs485Connected) return;
   st.chargeVoltV = clampF(st.chargeVoltV, 24.0f, 30.0f);
   st.chargeAh = clampI(st.chargeAh, 10, 100);
   st.gridChargeMaxW = clampI(st.gridChargeMaxW, 0, 4000);
@@ -613,8 +613,8 @@ void applySenergyChargeSettings() {
   writeSingleReg(SENERGY_ID, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
 }
 
-void applySenergyDischargeSchedules() {
-  if (!st.rs485Connected) return;
+void applySenergyDischargeSchedules(bool forceSend = false) {
+  if (!forceSend && !st.rs485Connected) return;
   const uint16_t REG_DISCHG_MAX_W   = 0x0101;
   const uint16_t REG_DISCHG_CUT_X10 = 0x0103;
   const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
@@ -975,8 +975,8 @@ void setupWeb() {
 
     saveChargeSettingsToFlash();
     saveEnergyStatsToFlash();
-    applySenergyChargeSettings();
-    applySenergyDischargeSchedules();
+    applySenergyChargeSettings(true);
+    applySenergyDischargeSchedules(true);
     applyJKBmsCurrentLimits();
 
     server.sendHeader("Location", "/");
@@ -1030,8 +1030,13 @@ void setup() {
   loadChargeSettingsFromFlash();
   initWifiWithFallback();
   setupWeb();
-  applySenergyChargeSettings();
-  applySenergyDischargeSchedules();
+
+  pollJKBMS();
+  pollSenergy();
+  applySenergyChargeSettings(true);
+  applySenergyDischargeSchedules(true);
+  lastPoll = millis();
+  lastCan  = millis();
 }
 
 void loop() {
