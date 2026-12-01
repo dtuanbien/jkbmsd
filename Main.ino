@@ -17,8 +17,8 @@ const char* AP_PASS = "12345678";
 
 const char* TARGET_BMS_MAC = "c8:47:8c:10:79:7a";
 
-const unsigned long POLL_MS = 5000;
-const unsigned long CAN_MS  = 800;
+const unsigned long POLL_MS = 3000;
+const unsigned long CAN_MS  = 1000;
 
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG
@@ -139,6 +139,7 @@ struct SystemState {
   uint32_t canErrCount = 0;
   uint32_t canTxErrCnt = 0;
   uint32_t lastCanRxId = 0;
+  uint8_t  canBurstStep = 0;
 };
 
 SystemState st;
@@ -288,12 +289,12 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. GIAO TIẾP CAN (TWAI) CHUẨN PYLON CHO SENERGY
+// 5. GIAO TIẾP CAN (TWAI) MƯỢT & ỔN ĐỊNH CHO SENERGY
 // ==========================================
 bool initCanBus() {
   twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_NORMAL);
-  g_cfg.tx_queue_len = 24;
-  g_cfg.rx_queue_len = 24;
+  g_cfg.tx_queue_len = 32;
+  g_cfg.rx_queue_len = 32;
 
   twai_timing_config_t t_cfg;
   if (CAN_BAUD_KBPS == 250) {
@@ -313,7 +314,7 @@ bool initCanBus() {
     st.canStateLabel = "LỖI START";
     return false;
   }
-  st.canStateLabel = "ĐANG CHẠY";
+  st.canStateLabel = "MƯỢT / SẴN SÀNG";
   return true;
 }
 
@@ -327,7 +328,7 @@ void recoverCanIfNeeded() {
     st.canErrCount++;
     st.canStateLabel = "BUS-OFF (ĐANG HỒI PHỤC)";
     twai_initiate_recovery();
-    delay(40);
+    delay(10);
   }
   if (info.state == TWAI_STATE_STOPPED) {
     twai_start();
@@ -336,10 +337,12 @@ void recoverCanIfNeeded() {
 
 void pollCanRx() {
   twai_message_t rx;
-  while (twai_receive(&rx, 0) == ESP_OK) {
+  int drained = 0;
+  while (drained < 16 && twai_receive(&rx, 0) == ESP_OK) {
     st.canRxCount++;
     st.lastCanRxId = rx.identifier;
     st.canTxOk = true;
+    drained++;
   }
 }
 
@@ -397,11 +400,10 @@ void sendCanFrames() {
   m356.data[4] = t10 & 0xFF;
   m356.data[5] = (t10 >> 8) & 0xFF;
 
-  uint8_t flags = 0xC0;
   twai_message_t m359 = {};
   m359.identifier = 0x359;
   m359.data_length_code = 8;
-  m359.data[4] = flags;
+  m359.data[4] = 0xC0;
 
   twai_message_t m35e = {};
   m35e.identifier = 0x35E;
@@ -415,25 +417,27 @@ void sendCanFrames() {
   m35e.data[6] = ' ';
   m35e.data[7] = ' ';
 
+  st.canBurstStep = (uint8_t)((st.canBurstStep + 1) % 5);
+  int countToSend = (st.canTxErrCnt > 96) ? 2 : ((st.canBurstStep == 0) ? 5 : 3);
   twai_message_t* frames[5] = {&m351, &m355, &m356, &m359, &m35e};
+
   int sentOk = 0;
-  for (int idx = 0; idx < 5; idx++) {
-    if (twai_transmit(frames[idx], pdMS_TO_TICKS(40)) == ESP_OK) {
+  for (int idx = 0; idx < countToSend; idx++) {
+    if (twai_transmit(frames[idx], pdMS_TO_TICKS(10)) == ESP_OK) {
       sentOk++;
     }
-    delay(4);
+    delay(8);
+    pollCanRx();
   }
 
   st.canTxOk = (sentOk > 0) || (st.canRxCount > 0);
-  if (sentOk == 5) {
+  if (sentOk == countToSend) {
     st.canTxCount++;
-    st.canStateLabel = (st.canTxErrCnt > 20) ? "PHÁT (CHỜ ACK)" : "ĐANG PHÁT PYLON";
+    st.canStateLabel = (st.canTxErrCnt > 96) ? "MƯỢT (CHỜ ACK BUS)" : "MƯỢT / ĐANG PHÁT";
   } else {
     st.canErrCount++;
-    st.canStateLabel = "PHÁT " + String(sentOk) + "/5 KHUNG";
+    st.canStateLabel = "PHÁT " + String(sentOk) + "/" + String(countToSend) + " KHUNG";
   }
-
-  pollCanRx();
 }
 
 // ==========================================
@@ -469,8 +473,11 @@ int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   uint8_t resp[160];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (idx < need && (millis() - t0) < 700) {
-    if (Serial485.available()) resp[idx++] = Serial485.read();
+  while (idx < need && (millis() - t0) < 350) {
+    if (Serial485.available()) {
+      resp[idx++] = Serial485.read();
+      t0 = millis();
+    }
   }
   if (idx == 0) return -1;
   if (idx < need) return -2;
@@ -487,11 +494,11 @@ int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 }
 
 bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out, int* lastCode) {
-  for (int attempt = 0; attempt < 3; attempt++) {
+  for (int attempt = 0; attempt < 2; attempt++) {
     int rc = readRegsOnce(id, reg, count, out);
     if (lastCode) *lastCode = rc;
     if (rc == 0) return true;
-    delay(80);
+    delay(30);
   }
   return false;
 }
@@ -515,11 +522,14 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
     uint8_t resp[8];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < 8 && (millis() - t0) < 700) {
-      if (Serial485.available()) resp[idx++] = Serial485.read();
+    while (idx < 8 && (millis() - t0) < 350) {
+      if (Serial485.available()) {
+        resp[idx++] = Serial485.read();
+        t0 = millis();
+      }
     }
     if (idx == 8 && resp[0] == id && resp[1] == 0x06) return true;
-    delay(80);
+    delay(30);
   }
   return false;
 }
@@ -595,11 +605,11 @@ void applySenergyChargeSettings() {
   uint16_t ahVal   = (uint16_t)st.chargeAh;
 
   writeSingleReg(SENERGY_ID, REG_CHARGE_VOLT_X10, rawVolt);
-  delay(20);
+  delay(15);
   writeSingleReg(SENERGY_ID, REG_CHARGE_AH, ahVal);
-  delay(20);
+  delay(15);
   writeSingleReg(SENERGY_ID, REG_GRID_CHARGE_W, (uint16_t)st.gridChargeMaxW);
-  delay(20);
+  delay(15);
   writeSingleReg(SENERGY_ID, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
 }
 
@@ -726,7 +736,7 @@ void applyJKBmsCurrentLimits() {
     0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00
   };
   sendJKFrameWithCrc(cmdChg, 19);
-  delay(60);
+  delay(30);
 
   uint8_t cmdDis[21] = {
     0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
@@ -749,7 +759,7 @@ bool readJKOnce(uint8_t* buf, size_t cap, size_t* outLen) {
 
   size_t len = 0;
   unsigned long t0 = millis();
-  while (len < cap && (millis() - t0) < 380) {
+  while (len < cap && (millis() - t0) < 220) {
     if (SerialBMS.available()) {
       buf[len++] = SerialBMS.read();
       t0 = millis();
@@ -764,7 +774,7 @@ void pollJKBMS() {
   size_t len = 0;
   bool ok = readJKOnce(buf, sizeof(buf), &len);
   if (!ok) {
-    delay(60);
+    delay(25);
     ok = readJKOnce(buf, sizeof(buf), &len);
   }
   if (ok) {
@@ -889,7 +899,7 @@ void sendMainPageStream() {
   sendWebCss(centerBadgeBg);
   server.sendContent("</head><body>");
 
-  server.sendContent("<div class='top'><form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" + String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form><div class='clk'>● " + String(clockBuf) + " (5s)</div></div>");
+  server.sendContent("<div class='top'><form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" + String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form><div class='clk'>● " + String(clockBuf) + " (2s)</div></div>");
 
   server.sendContent("<div class='dash'><div class='col'><div class='mcard r-red'><div class='v-lg'>" + String(st.gridV, 0) + " V</div><div class='v-sm'>Điện áp lưới</div></div><div class='mcard r-red'><div class='v-md'>" + String(st.gridW, 0) + " W</div><div class='v-sm'>" + String(st.gridA, 1) + " A</div></div><div class='mcard r-red'><div class='v-md'>" + String(st.gridHz, 2) + " Hz</div><div class='v-sm'>Tần số lưới</div></div><div class='mcard r-red'><div class='v-md'>" + String(st.gridBuyKwhToday, 2) + " kWh</div><div class='v-sm'>Mua lưới hôm nay</div></div></div>");
   server.sendContent("<div class='col'><div class='mcard r-grn'><div class='v-lg'>" + String(st.pvW, 0) + " W</div><div class='v-sm'>Công suất PV</div></div><div class='inv-box'><div class='v-sm' style='color:#4ade80;font-weight:800'>SENERGY 4KW</div><div class='inv-badge'>" + centerBadgeTxt + "</div><div class='v-md'>" + String(st.invTempC, 1) + " °C</div></div><div class='mcard r-grn'><div class='v-lg'>" + String(st.batW, 0) + " W</div><div class='v-sm'>Công suất pin</div></div></div>");
@@ -911,7 +921,7 @@ void sendMainPageStream() {
   server.sendContent("<span class='sec-title'>Ngưỡng & giới hạn chung</span><div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div><div class='row'><span>CS xả tối đa (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div><div class='row'><span>Điện áp dừng xả (V)</span><input type='number' step='0.1' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div><div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div><div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div><div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " + String(st.invertBatSign ? "checked" : "") + "></div><button class='act' type='submit'>Lưu & Gửi xuống thiết bị</button></form>");
 
   server.sendContent("<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Cập nhật OTA (.bin) qua trình duyệt</b><input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'><button class='act' type='submit'>Nạp OTA</button></form>");
-  server.sendContent("<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');var cur=document.querySelector('.dash');var nxt=d.querySelector('.dash');if(cur&&nxt)cur.innerHTML=nxt.innerHTML;var b1=document.querySelector('.bat-panel');var b2=d.querySelector('.bat-panel');if(b1&&b2)b1.innerHTML=b2.innerHTML;var m1=document.querySelector('.bms-card');var m2=d.querySelector('.bms-card');if(m1&&m2)m1.innerHTML=m2.innerHTML;var box1=document.querySelectorAll('.box')[0];var box2=d.querySelectorAll('.box')[0];if(box1&&box2)box1.innerHTML=box2.innerHTML;}).catch(function(){});},5000);</script></body></html>");
+  server.sendContent("<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');var cur=document.querySelector('.dash');var nxt=d.querySelector('.dash');if(cur&&nxt)cur.innerHTML=nxt.innerHTML;var b1=document.querySelector('.bat-panel');var b2=d.querySelector('.bat-panel');if(b1&&b2)b1.innerHTML=b2.innerHTML;var m1=document.querySelector('.bms-card');var m2=d.querySelector('.bms-card');if(m1&&m2)m1.innerHTML=m2.innerHTML;var box1=document.querySelectorAll('.box')[0];var box2=d.querySelectorAll('.box')[0];if(box1&&box2)box1.innerHTML=box2.innerHTML;}).catch(function(){});},2000);</script></body></html>");
   server.sendContent("");
 }
 
