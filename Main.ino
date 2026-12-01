@@ -82,7 +82,7 @@ struct SystemState {
   float batW = 0.0f;
   float batV = 0.0f;
   float batA = 0.0f;        // Dương (+) là đang sạc, Âm (-) là đang xả
-  bool  invertBatSign = false;
+  bool  invertBatSign = true;
   int   soc = 0;
   float cellV[8] = {0};
   float cellMinV = 0.0f;
@@ -561,7 +561,7 @@ void loadChargeSettingsFromFlash() {
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
   st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
-  st.invertBatSign  = prefs.getBool("inv_sign", false);
+  st.invertBatSign  = true;
   st.acChargeEnabled = prefs.getBool("ac_chg", false);
   st.gridBuyKwhToday = prefs.getFloat("buy_kwh", 0.0f);
   st.loadKwhToday    = prefs.getFloat("load_kwh", 0.0f);
@@ -1058,6 +1058,7 @@ void setup() {
   st.canReady = initCanBus();
 
   loadChargeSettingsFromFlash();
+  saveChargeSettingsToFlash();
   initWifiWithFallback();
   setupWeb();
 
