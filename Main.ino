@@ -41,9 +41,11 @@ const unsigned long CAN_MS  = 1000;
 
 // Thanh ghi Modbus Senergy 4kW
 #define REG_CHARGE_VOLT_X10 0x0105 // 28.0V -> ghi 280 (0.1V)
-#define REG_CHARGE_AH       0x0106 // 70Ah -> ghi 70 (1Ah)
+#define REG_CHARGE_AH       0x0106 // Ah / dòng sạc cài đặt
+#define REG_CHARGE_CURR_ALT 0x0107 // Thanh ghi phụ dòng sạc nếu có
 #define REG_GRID_CHARGE_W   0x0109 // CS sạc hòa lưới (W)
 #define REG_AC_CHARGE_EN    0x010A // Bật/Tắt sạc AC (1/0)
+#define REG_AC_CHARGE_AH    0x010B // Thanh ghi phụ dòng/Ah sạc AC nếu có
 
 HardwareSerial Serial485(1);
 HardwareSerial SerialBMS(2);
@@ -80,7 +82,7 @@ struct SystemState {
   float batW = 0.0f;
   float batV = 0.0f;
   float batA = 0.0f;        // Dương (+) là đang sạc, Âm (-) là đang xả
-  bool  invertBatSign = true;
+  bool  invertBatSign = false;
   int   soc = 0;
   float cellV[8] = {0};
   float cellMinV = 0.0f;
@@ -127,6 +129,7 @@ struct SystemState {
   bool   staConnected = false;
   String activeIp = "";
   bool   bmsConnected = false;
+  uint8_t bmsMissCount = 0;
   bool   rs485Connected = false;
   String rs485Diag = "Chưa quét";
   bool   canReady = false;
@@ -192,6 +195,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
   bool foundCell = false;
   bool found0x8A = false;
   uint8_t raw0x8A = 0;
+  bool validPacket = false;
 
   size_t i = 0;
   while (i + 2 < len) {
@@ -201,15 +205,27 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
       uint8_t byteLen = buf[i + 1];
       int nCells = minI(8, (int)(byteLen / 3));
       if (nCells > 0 && byteLen <= 96 && (i + 2 + (size_t)nCells * 3) <= len) {
+        float tmpCell[8] = {0};
+        int okCells = 0;
+        float tMin = 99.0f, tMax = 0.0f;
         for (int c = 0; c < nCells; c++) {
           size_t pos = i + 2 + (size_t)c * 3;
           float v = (((uint16_t)buf[pos + 1] << 8) | buf[pos + 2]) / 1000.0f;
-          if (v > 0.5f && v < 5.0f) {
-            st.cellV[c] = v;
-            foundCell = true;
-            if (v < mn) mn = v;
-            if (v > mx) mx = v;
+          if (v >= 2.0f && v <= 4.5f) {
+            tmpCell[c] = v;
+            okCells++;
+            if (v < tMin) tMin = v;
+            if (v > tMax) tMax = v;
           }
+        }
+        if (okCells >= 4) {
+          for (int c = 0; c < nCells; c++) {
+            if (tmpCell[c] >= 2.0f && tmpCell[c] <= 4.5f) st.cellV[c] = tmpCell[c];
+          }
+          foundCell = true;
+          validPacket = true;
+          mn = tMin;
+          mx = tMax;
         }
         i += (size_t)(1 + byteLen);
       } else {
@@ -217,11 +233,17 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
       }
     } else if (tag == 0x80) {
       int16_t rawT = (int16_t)(((uint16_t)buf[i + 1] << 8) | buf[i + 2]);
-      if (rawT > -40 && rawT < 150) st.packTempC = (float)rawT;
+      if (rawT > -30 && rawT < 120) {
+        st.packTempC = (float)rawT;
+        validPacket = true;
+      }
       i += 3;
     } else if (tag == 0x83) {
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
-      if (v > 10.0f && v < 120.0f) st.batV = v;
+      if (v >= 16.0f && v <= 40.0f) {
+        st.batV = v;
+        validPacket = true;
+      }
       i += 3;
     } else if (tag == 0x84) {
       uint16_t rawU = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
@@ -229,11 +251,17 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
       bool bitNeg = (rawU & 0x8000) != 0;
       float curA = bitNeg ? -magA : magA;
       if (st.invertBatSign) curA = -curA;
-      if (std::fabs(curA) <= 300.0f) st.batA = curA;
+      if (std::fabs(curA) <= 250.0f) {
+        st.batA = curA;
+        validPacket = true;
+      }
       i += 3;
     } else if (tag == 0x85) {
       uint8_t s = buf[i + 1];
-      if (s <= 100) st.soc = (int)s;
+      if (s <= 100) {
+        st.soc = (int)s;
+        validPacket = true;
+      }
       i += 2;
     } else if (tag == 0x8A) {
       uint8_t sw = buf[i + 1];
@@ -244,19 +272,19 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
       i += 2;
     } else if (tag == 0x8E) {
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) * 0.01f;
-      if (v > 20.0f && v < 32.0f) st.bmsPackOvpV = v;
+      if (v >= 24.0f && v <= 32.0f) st.bmsPackOvpV = v;
       i += 3;
     } else if (tag == 0x90) {
       float v = (((uint16_t)buf[i + 1] << 8) | buf[i + 2]) / 1000.0f;
-      if (v > 2.5f && v < 4.5f) st.bmsCellOvpV = v;
+      if (v >= 2.8f && v <= 4.2f) st.bmsCellOvpV = v;
       i += 3;
     } else if (tag == 0x97) {
       uint16_t a = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      if (a > 0 && a <= 300) st.bmsReadChgMaxA = (float)a;
+      if (a > 0 && a <= 250) st.bmsReadChgMaxA = (float)a;
       i += 3;
     } else if (tag == 0x99) {
       uint16_t a = ((uint16_t)buf[i + 1] << 8) | buf[i + 2];
-      if (a > 0 && a <= 300) st.bmsReadDisMaxA = (float)a;
+      if (a > 0 && a <= 250) st.bmsReadDisMaxA = (float)a;
       i += 3;
     } else {
       i += 1;
@@ -268,20 +296,13 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
     st.bmsMosDisOn = (raw0x8A & 0x02) != 0;
   }
 
-  if (st.batA > 0.2f) {
-    st.bmsMosChgOn = true;
-    st.bmsMosDisOn = true;
-  } else if (st.batA < -0.2f) {
-    st.bmsMosDisOn = true;
-  }
-
   if (foundCell && mn < 90.0f && mx > 0.0f && mx >= mn) {
     st.cellMinV = mn;
     st.cellMaxV = mx;
     st.cellDeltaMv = (mx - mn) * 1000.0f;
   }
 
-  if (st.batV > 1.0f) {
+  if (st.batV > 10.0f && validPacket) {
     st.batW = st.batV * st.batA;
   }
 
@@ -314,7 +335,7 @@ bool initCanBus() {
     st.canStateLabel = "LỖI START";
     return false;
   }
-  st.canStateLabel = "MƯỢT / SẴN SÀNG";
+  st.canStateLabel = "SẴN SÀNG";
   return true;
 }
 
@@ -430,10 +451,11 @@ void sendCanFrames() {
     pollCanRx();
   }
 
-  st.canTxOk = (sentOk > 0) || (st.canRxCount > 0);
+  bool busAcked = (st.canRxCount > 0) || (st.canTxErrCnt < 96 && sentOk == countToSend);
+  st.canTxOk = busAcked;
   if (sentOk == countToSend) {
     st.canTxCount++;
-    st.canStateLabel = (st.canTxErrCnt > 96) ? "MƯỢT (CHỜ ACK BUS)" : "MƯỢT / ĐANG PHÁT";
+    st.canStateLabel = (st.canTxErrCnt > 96) ? "THIẾU ACK BUS (LỖI D8)" : "ĐANG PHÁT MƯỢT";
   } else {
     st.canErrCount++;
     st.canStateLabel = "PHÁT " + String(sentOk) + "/" + String(countToSend) + " KHUNG";
@@ -473,7 +495,7 @@ int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   uint8_t resp[160];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (idx < need && (millis() - t0) < 350) {
+  while (idx < need && (millis() - t0) < 550) {
     if (Serial485.available()) {
       resp[idx++] = Serial485.read();
       t0 = millis();
@@ -498,7 +520,7 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out, int* last
     int rc = readRegsOnce(id, reg, count, out);
     if (lastCode) *lastCode = rc;
     if (rc == 0) return true;
-    delay(30);
+    delay(35);
   }
   return false;
 }
@@ -522,14 +544,14 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
     uint8_t resp[8];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < 8 && (millis() - t0) < 350) {
+    while (idx < 8 && (millis() - t0) < 450) {
       if (Serial485.available()) {
         resp[idx++] = Serial485.read();
         t0 = millis();
       }
     }
     if (idx == 8 && resp[0] == id && resp[1] == 0x06) return true;
-    delay(30);
+    delay(35);
   }
   return false;
 }
@@ -539,7 +561,7 @@ void loadChargeSettingsFromFlash() {
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
   st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
-  st.invertBatSign  = prefs.getBool("inv_sign", true);
+  st.invertBatSign  = prefs.getBool("inv_sign", false);
   st.acChargeEnabled = prefs.getBool("ac_chg", false);
   st.gridBuyKwhToday = prefs.getFloat("buy_kwh", 0.0f);
   st.loadKwhToday    = prefs.getFloat("load_kwh", 0.0f);
@@ -608,9 +630,13 @@ void applySenergyChargeSettings(bool forceSend = false) {
   delay(15);
   writeSingleReg(SENERGY_ID, REG_CHARGE_AH, ahVal);
   delay(15);
+  writeSingleReg(SENERGY_ID, REG_CHARGE_CURR_ALT, ahVal);
+  delay(15);
   writeSingleReg(SENERGY_ID, REG_GRID_CHARGE_W, (uint16_t)st.gridChargeMaxW);
   delay(15);
   writeSingleReg(SENERGY_ID, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
+  delay(15);
+  writeSingleReg(SENERGY_ID, REG_AC_CHARGE_AH, ahVal);
 }
 
 void applySenergyDischargeSchedules(bool forceSend = false) {
@@ -705,7 +731,7 @@ void pollSenergy() {
   }
 
   st.rs485FailStreak++;
-  if (st.rs485FailStreak >= 5) {
+  if (st.rs485FailStreak >= 6) {
     st.rs485Connected = false;
   }
   st.rs485Diag = "Tạm trễ (code=" + String(rc0) + ", lần:" + String(st.rs485FailStreak) + ")";
@@ -759,7 +785,7 @@ bool readJKOnce(uint8_t* buf, size_t cap, size_t* outLen) {
 
   size_t len = 0;
   unsigned long t0 = millis();
-  while (len < cap && (millis() - t0) < 220) {
+  while (len < cap && (millis() - t0) < 260) {
     if (SerialBMS.available()) {
       buf[len++] = SerialBMS.read();
       t0 = millis();
@@ -778,10 +804,14 @@ void pollJKBMS() {
     ok = readJKOnce(buf, sizeof(buf), &len);
   }
   if (ok) {
+    st.bmsMissCount = 0;
     st.bmsConnected = true;
     parseJKPacket(buf, len);
   } else {
-    st.bmsConnected = false;
+    st.bmsMissCount++;
+    if (st.bmsMissCount >= 3) {
+      st.bmsConnected = false;
+    }
   }
 }
 
@@ -871,7 +901,7 @@ void sendMainPageStream() {
   String centerBadgeTxt = st.rs485Connected
     ? ("RS485 OK | TX:" + String(st.canTxCount) + " RX:" + String(st.canRxCount) + " ERR:" + String(st.canErrCount))
     : (st.canTxOk ? ("CAN " + String(CAN_BAUD_KBPS) + "K | TX:" + String(st.canTxCount) + " RX:" + String(st.canRxCount) + " ERR:" + String(st.canErrCount))
-                  : ("CAN LỖI | TX:" + String(st.canTxCount) + " RX:" + String(st.canRxCount) + " ERR:" + String(st.canErrCount)));
+                  : ("CAN D8 / LỖI | TX:" + String(st.canTxCount) + " RX:" + String(st.canRxCount) + " ERR:" + String(st.canErrCount)));
   String centerBadgeBg = st.rs485Connected ? "#16a34a" : (st.canTxOk ? "#0284c7" : "#dc2626");
 
   char rxIdHex[16];
@@ -881,7 +911,7 @@ void sendMainPageStream() {
     ? ("Wi-Fi: " + st.wifiSsid + " (" + st.activeIp + ")")
     : ("AP dự phòng: " + String(AP_SSID) + " (192.168.4.1)");
   String bmsInfo = st.bmsConnected
-    ? ("JK-BMS UART: MOS Sạc " + String(st.bmsMosChgOn ? "BẬT" : "TẮT") + " | Xả " + String(st.bmsMosDisOn ? "BẬT" : "TẮT"))
+    ? ("JK-BMS UART: Sạc " + String((st.bmsMosChgOn || st.batA > 0.2f) ? "SẴN SÀNG" : "NGẮT") + " | Xả " + String((st.bmsMosDisOn || st.batA < -0.2f) ? "SẴN SÀNG" : "NGẮT"))
     : "JK-BMS UART: Chờ dữ liệu (GPIO 16/17)";
   String canInfo = "CAN Pylon (" + String(CAN_BAUD_KBPS) + "kbps): " + st.canStateLabel +
     " | TX: " + String(st.canTxCount) + " | RX: " + String(st.canRxCount) + " (" + String(rxIdHex) +
@@ -912,7 +942,7 @@ void sendMainPageStream() {
 
   server.sendContent("<div class='box'><div class='lbl'>Trạng thái CAN, RS485, BMS & Mạng</div><div class='can-box'>" + canInfo + "</div><div class='txerr-grid'><div class='txerr-item'><span class='v-sm'>TX</span><b>" + String(st.canTxCount) + "</b></div><div class='txerr-item'><span class='v-sm'>RX</span><b>" + String(st.canRxCount) + "</b></div><div class='txerr-item err'><span class='v-sm'>ERR</span><b>" + String(st.canErrCount) + "</b></div><div class='txerr-item err'><span class='v-sm'>TEC</span><b>" + String(st.canTxErrCnt) + "</b></div></div><div class='sub'>" + rs485Info + "</div><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + netInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
 
-  server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b></div><span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
+  server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Ah sạc đã lưu: <b>" + String(st.chargeAh) + " Ah</b></div><span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div><div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>");
   server.sendContent("<div class='row'><span>CS sạc hòa lưới (0 - 4000W)</span><b id='gridChgW_txt'>" + String(st.gridChargeMaxW) + " W</b></div><div class='row'><input id='gridChgW_rng' type='range' min='0' max='4000' step='50' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "' oninput='document.getElementById(\"gridChgW_txt\").innerText=this.value+\" W\"'></div>");
