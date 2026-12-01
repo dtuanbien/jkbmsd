@@ -22,7 +22,13 @@ jobs:
           arduino-cli config init
           arduino-cli config add board_manager.additional_urls https://raw.githubusercontent.com/espressif/arduino-esp32/gh-pages/package_esp32_index.json
           arduino-cli core update-index
-          arduino-cli core install esp32:esp32
+          for i in 1 2 3; do
+            echo "Installing esp32:esp32@3.1.1 (attempt $i)..."
+            if arduino-cli core install esp32:esp32@3.1.1; then
+              break
+            fi
+            sleep 5
+          done
 
       - name: Compile sketch to .bin
         run: |
