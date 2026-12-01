@@ -133,6 +133,7 @@ struct SystemState {
   bool   canTxOk = false;
   String canStateLabel = "CHƯA KHỞI TẠO";
   uint32_t rs485OkCount = 0;
+  uint8_t  rs485FailStreak = 0;
   uint32_t canTxCount = 0;
   uint32_t canRxCount = 0;
   uint32_t canErrCount = 0;
@@ -466,7 +467,7 @@ int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   uint8_t resp[160];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (idx < need && (millis() - t0) < 350) {
+  while (idx < need && (millis() - t0) < 600) {
     if (Serial485.available()) resp[idx++] = Serial485.read();
   }
   if (idx == 0) return -1;
@@ -484,11 +485,11 @@ int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 }
 
 bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out, int* lastCode) {
-  for (int attempt = 0; attempt < 2; attempt++) {
+  for (int attempt = 0; attempt < 3; attempt++) {
     int rc = readRegsOnce(id, reg, count, out);
     if (lastCode) *lastCode = rc;
     if (rc == 0) return true;
-    delay(35);
+    delay(45);
   }
   return false;
 }
@@ -512,11 +513,11 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
     uint8_t resp[8];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < 8 && (millis() - t0) < 350) {
+    while (idx < 8 && (millis() - t0) < 600) {
       if (Serial485.available()) resp[idx++] = Serial485.read();
     }
     if (idx == 8 && resp[0] == id && resp[1] == 0x06) return true;
-    delay(35);
+    delay(45);
   }
   return false;
 }
@@ -660,6 +661,7 @@ void pollSenergy() {
   int rc0 = -1;
   if (readRegs(SENERGY_ID, 0x0000, 10, r, &rc0)) {
     st.rs485Connected = true;
+    st.rs485FailStreak = 0;
     st.rs485OkCount++;
     st.rs485Diag = "OK tại 0x0000";
     st.pvW         = (float)r[0];
@@ -680,6 +682,7 @@ void pollSenergy() {
     int rcp = -1;
     if (readRegs(SENERGY_ID, probeRegs[idx], 8, r, &rcp)) {
       st.rs485Connected = true;
+      st.rs485FailStreak = 0;
       st.rs485OkCount++;
       char buf[40];
       snprintf(buf, sizeof(buf), "Phản hồi tại 0x%04X", probeRegs[idx]);
@@ -689,8 +692,11 @@ void pollSenergy() {
     }
   }
 
-  st.rs485Connected = false;
-  st.rs485Diag = "Không phản hồi (code=" + String(rc0) + ", thử 0x0000/0x1000/0x1300/0x2000)";
+  st.rs485FailStreak++;
+  if (st.rs485FailStreak >= 3) {
+    st.rs485Connected = false;
+  }
+  st.rs485Diag = "Không phản hồi (code=" + String(rc0) + ", lần lỗi:" + String(st.rs485FailStreak) + ")";
 }
 
 // ==========================================
@@ -833,9 +839,7 @@ void sendMainPageStream() {
   String canInfo = "CAN Pylon (" + String(CAN_BAUD_KBPS) + "kbps): " + st.canStateLabel +
     " | TX: " + String(st.canTxCount) + " | RX: " + String(st.canRxCount) + " (" + String(rxIdHex) +
     ") | ERR: " + String(st.canErrCount) + " | TEC: " + String(st.canTxErrCnt);
-  String rs485Info = st.rs485Connected
-    ? ("RS485: Kết nối (OK:" + String(st.rs485OkCount) + ") - " + st.rs485Diag)
-    : ("RS485: " + st.rs485Diag);
+  String rs485Info = "RS485 (OK:" + String(st.rs485OkCount) + "): " + st.rs485Diag;
 
   String batStateTxt = (st.batA > 0.1f)
     ? ("Đang sạc +" + String(st.batA, 2) + "A")
