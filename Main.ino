@@ -469,13 +469,13 @@ int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   while (idx < need && (millis() - t0) < 350) {
     if (Serial485.available()) resp[idx++] = Serial485.read();
   }
-  if (idx == 0) return -1; // Timeout / không có byte nào phản hồi
-  if (idx < need) return -2; // Thiếu byte
-  if (resp[0] != id) return -3; // Sai ID
-  if (resp[1] & 0x80) return -4; // Exception từ slave
+  if (idx == 0) return -1;
+  if (idx < need) return -2;
+  if (resp[0] != id) return -3;
+  if (resp[1] & 0x80) return -4;
   if (resp[1] != 0x03) return -5;
   uint16_t rCrc = ((uint16_t)resp[need - 1] << 8) | resp[need - 2];
-  if (modbusCRC(resp, need - 2) != rCrc) return -6; // Sai CRC
+  if (modbusCRC(resp, need - 2) != rCrc) return -6;
 
   for (uint16_t i = 0; i < count; i++) {
     out[i] = ((uint16_t)resp[3 + i * 2] << 8) | resp[4 + i * 2];
