@@ -60,6 +60,11 @@ static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(h
 // ==========================================
 struct SystemState {
   float pvW = 0.0f;
+  float pvV = 0.0f;
+  float pvA = 0.0f;
+  int   pvRegIdx = 0;
+  float pvScale = 1.0f;
+
   float gridW = 0.0f;
   float gridV = 230.0f;
   float gridA = 0.0f;
@@ -131,6 +136,8 @@ struct SystemState {
   bool   rs485Connected = false;
   String rs485Diag = "Chưa quét";
   String rs485ScanReport = "Chưa chạy tự dò";
+  String raw1300Dump = "Chưa đọc block 0x1300";
+  uint16_t lastRaw1300[16] = {0};
   uint32_t rs485OkCount = 0;
   uint32_t rs485TxCount = 0;
   uint8_t  rs485FailStreak = 0;
@@ -399,6 +406,8 @@ void saveRs485BusConfigToFlash() {
   prefs.begin("senergy_cfg", false);
   prefs.putULong("rs_baud", DEFAULT_RS485_BAUD);
   prefs.putInt("rs_id", (int)st.senergyId);
+  prefs.putInt("pv_idx", st.pvRegIdx);
+  prefs.putFloat("pv_scl", st.pvScale);
   prefs.end();
 }
 
@@ -420,10 +429,29 @@ void updateEnergyCounters() {
   }
 }
 
+void formatRaw1300Dump(const uint16_t* r, uint16_t count) {
+  String s = "";
+  uint16_t n = (count > 16) ? 16 : count;
+  for (uint16_t i = 0; i < n; i++) {
+    st.lastRaw1300[i] = r[i];
+    char item[28];
+    snprintf(item, sizeof(item), "R%u=%u", i, r[i]);
+    if (i > 0) s += " | ";
+    s += String(item);
+  }
+  st.raw1300Dump = s;
+}
+
 void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t count) {
   if (startReg == 0x1300 && count >= 10) {
-    // Khối 0x1300 trên Senergy: ánh xạ công suất PV, Lưới, Tải, UPS, Điện áp/Tần số lưới & Nhiệt độ
-    if (r[0] <= 8000) st.pvW = (float)r[0];
+    formatRaw1300Dump(r, count);
+    int pIdx = clampI(st.pvRegIdx, 0, (int)count - 1);
+    float scl = (st.pvScale > 0.01f) ? st.pvScale : 1.0f;
+    float pvCandidate = (float)r[pIdx] * scl;
+    if (pvCandidate >= 0.0f && pvCandidate <= 8000.0f) {
+      st.pvW = pvCandidate;
+    }
+
     int16_t gw = (int16_t)r[1];
     if (std::abs(gw) <= 8000) st.gridW = (float)gw;
     if (r[2] <= 8000) st.loadW = (float)r[2];
@@ -439,7 +467,6 @@ void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t coun
       st.invTempC = (std::abs(rawT) >= 150) ? ((float)rawT * 0.1f) : (float)rawT;
     }
   } else if (startReg == 0x1000 && count >= 8) {
-    if (r[0] <= 8000) st.pvW = (float)r[0];
     int16_t gw = (int16_t)r[1];
     if (std::abs(gw) <= 8000) st.gridW = (float)gw;
     if (r[2] <= 8000) st.loadW = (float)r[2];
@@ -449,22 +476,24 @@ void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t coun
     int16_t rawT = (int16_t)r[7];
     if (rawT > -200 && rawT < 1200) st.invTempC = (float)rawT * 0.1f;
   } else if (startReg == 0x0000 && count >= 8) {
-    st.pvW         = (float)r[0];
-    st.gridW       = (float)((int16_t)r[1]);
-    st.loadW       = (float)r[2];
-    st.backupLoadW = (float)r[3];
+    int16_t gw = (int16_t)r[1];
+    if (std::abs(gw) <= 8000) st.gridW = (float)gw;
+    if (r[2] <= 8000) st.loadW = (float)r[2];
+    if (r[3] <= 8000) st.backupLoadW = (float)r[3];
     if (!st.bmsConnected) st.batW = (float)((int16_t)r[4]);
     if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
     if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
     int16_t rawInvT = (int16_t)r[7];
     if (rawInvT > -200 && rawInvT < 1200) st.invTempC = (float)rawInvT * 0.1f;
   }
+
+  st.pvA = (st.pvV > 10.0f) ? (st.pvW / st.pvV) : 0.0f;
 }
 
 void scanRs485IdAndRegs() {
   st.rs485Baud = DEFAULT_RS485_BAUD;
   Serial485.updateBaudRate(DEFAULT_RS485_BAUD);
-  uint16_t r[12] = {0};
+  uint16_t r[16] = {0};
   String hits = "";
   bool foundId1 = false;
 
@@ -472,7 +501,7 @@ void scanRs485IdAndRegs() {
     uint8_t id = SCAN_IDS[iIdx];
     for (size_t rIdx = 0; rIdx < NUM_SCAN_REGS; rIdx++) {
       uint16_t reg = SCAN_REGS[rIdx];
-      uint16_t cnt = (reg == 0x1300 || reg == 0x0000) ? 10 : 8;
+      uint16_t cnt = (reg == 0x1300) ? 16 : ((reg == 0x0000) ? 10 : 8);
       if (readRegsOnce(id, reg, cnt, r, 260) == 0) {
         char item[48];
         snprintf(item, sizeof(item), "9600bps ID=%u @0x%04X", id, reg);
@@ -509,6 +538,10 @@ void loadChargeSettingsFromFlash() {
   prefs.begin("senergy_cfg", true);
   st.rs485Baud     = DEFAULT_RS485_BAUD;
   st.senergyId     = DEFAULT_SENERGY_ID;
+  st.pvRegIdx      = clampI((int)prefs.getInt("pv_idx", 0), 0, 15);
+  st.pvScale       = prefs.getFloat("pv_scl", 1.0f);
+  if (st.pvScale <= 0.001f || st.pvScale > 10.0f) st.pvScale = 1.0f;
+
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
   st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
@@ -539,6 +572,8 @@ void saveChargeSettingsToFlash() {
   prefs.begin("senergy_cfg", false);
   prefs.putULong("rs_baud", DEFAULT_RS485_BAUD);
   prefs.putInt("rs_id", (int)DEFAULT_SENERGY_ID);
+  prefs.putInt("pv_idx", st.pvRegIdx);
+  prefs.putFloat("pv_scl", st.pvScale);
   prefs.putFloat("chg_v", st.chargeVoltV);
   prefs.putInt("chg_ah", st.chargeAh);
   prefs.putInt("grid_chg_w", st.gridChargeMaxW);
@@ -634,14 +669,14 @@ void pollSenergy() {
   st.senergyId = DEFAULT_SENERGY_ID;
   Serial485.updateBaudRate(DEFAULT_RS485_BAUD);
 
-  uint16_t r[12] = {0};
+  uint16_t r[16] = {0};
   int rc1300 = -1;
-  if (readRegs(DEFAULT_SENERGY_ID, 0x1300, 10, r, &rc1300)) {
+  if (readRegs(DEFAULT_SENERGY_ID, 0x1300, 16, r, &rc1300)) {
     st.rs485Connected = true;
     st.rs485FailStreak = 0;
     st.rs485OkCount++;
     st.rs485Diag = "OK @0x1300 (9600bps, ID=1)";
-    applyDecodedSenergyRegs(0x1300, r, 10);
+    applyDecodedSenergyRegs(0x1300, r, 16);
     updateEnergyCounters();
     return;
   }
@@ -792,32 +827,65 @@ void initWifiWithFallback() {
 }
 
 // ==========================================
-// 8. WEB GIÁM SÁT & ĐIỀU KHIỂN (RS485 + BMS)
+// 8. GIAO DIỆN WEB (PHONG CÁCH ĐIỆN NLMT HỆ CÒ)
 // ==========================================
-void sendWebCss(const String& centerBadgeBg) {
-  server.sendContent("<style>*{box-sizing:border-box}body{font-family:sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:12px}");
-  server.sendContent(".top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}");
-  server.sendContent(".ac-btn{padding:9px 14px;border-radius:10px;border:0;font-weight:700;font-size:13px;color:#fff;cursor:pointer;background:" + String(st.acChargeEnabled ? "#16a34a" : "#2563eb") + "}");
-  server.sendContent(".clk{background:#111c33;border:1px solid #24365c;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:700;color:#cbd5e1}");
-  server.sendContent(".dash{display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:8px;margin-bottom:10px}.col{display:flex;flex-direction:column;gap:8px}");
-  server.sendContent(".mcard{background:#0f192e;border:1.5px solid #24365c;border-radius:12px;padding:9px;text-align:center}");
-  server.sendContent(".r-red{border-color:#ef4444}.r-grn{border-color:#22c55e}.r-amb{border-color:#f59e0b}.r-blu{border-color:#3b82f6}");
-  server.sendContent(".v-lg{font-size:16px;font-weight:800;line-height:1.2}.v-md{font-size:13px;font-weight:700;color:#e2e8f0;margin-top:2px}");
-  server.sendContent(".v-sm{font-size:10px;color:#94a3b8;margin-top:2px;text-transform:uppercase;letter-spacing:.3px}");
-  server.sendContent(".inv-box{background:#0f192e;border:1.5px solid #22c55e;border-radius:14px;padding:12px 8px;text-align:center;height:100%;display:flex;flex-direction:column;justify-content:center;align-items:center}");
-  server.sendContent(".inv-badge{background:" + centerBadgeBg + ";color:#fff;font-size:10px;font-weight:800;padding:4px 8px;border-radius:999px;margin:6px 0;line-height:1.25}");
-  server.sendContent(".bat-panel{background:#0f192e;border:1.5px solid #22c55e;border-radius:14px;padding:12px;margin-bottom:10px}.bat-top{display:grid;grid-template-columns:1fr 1fr;gap:10px}");
-  server.sendContent(".b-cyan{color:#38bdf8;font-size:18px;font-weight:800}.b-grn{color:#4ade80;font-size:18px;font-weight:800}.b-amb{color:#fbbf24;font-size:15px;font-weight:700}");
-  server.sendContent(".bms-card{background:#0f192e;border:1px solid #24365c;border-radius:14px;padding:12px;margin-bottom:10px}.bms-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.ring-wrap{display:flex;justify-content:center;margin:6px 0}");
-  server.sendContent(".ring{width:96px;height:96px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#070d1a;position:relative}.ring-inner{width:76px;height:76px;border-radius:50%;background:#0f192e;display:flex;flex-direction:column;align-items:center;justify-content:center}");
-  server.sendContent(".pill{display:inline-block;background:#064e3b;color:#6ee7b7;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;margin-top:4px}.cells{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}");
+void sendWebCss() {
+  server.sendContent("<style>*{box-sizing:border-box}body{font-family:sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:10px}");
+  server.sendContent(".hdr{background:linear-gradient(180deg,#0f2342,#0a162c);border:1px solid #22395e;border-radius:14px;padding:10px 12px;margin-bottom:10px}");
+  server.sendContent(".hdr-top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}");
+  server.sendContent(".brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:15px;letter-spacing:.3px}");
+  server.sendContent(".tag-lux{background:#2563eb;color:#fff;font-size:10px;padding:2px 6px;border-radius:5px;font-weight:800}");
+  server.sendContent(".hdr-sub{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;font-size:11px;color:#cbd5e1}");
+  server.sendContent(".pill-live{background:#064e3b;color:#6ee7b7;border:1px solid #10b981;padding:3px 8px;border-radius:999px;font-weight:700}");
+  server.sendContent(".pill-hw{background:#111c33;border:1px solid #29406b;padding:3px 8px;border-radius:999px;font-family:monospace}");
+  server.sendContent(".flow-panel{background:linear-gradient(180deg,#0c1930,#091224);border:1.5px solid #233b63;border-radius:16px;padding:12px;margin-bottom:10px}");
+  server.sendContent(".flow-bar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}");
+  server.sendContent(".ac-btn{padding:8px 13px;border-radius:9px;border:0;font-weight:800;font-size:12px;color:#fff;cursor:pointer;background:" + String(st.acChargeEnabled ? "#16a34a" : "#2563eb") + "}");
+  server.sendContent(".clk-pill{background:#101d36;border:1px solid #263e69;color:#e2e8f0;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px}");
+  server.sendContent(".pv-node{max-width:210px;margin:0 auto 10px auto;background:#091f1d;border:1.5px solid #10b981;border-radius:12px;padding:8px 10px;text-align:center}");
+  server.sendContent(".pv-main{font-size:15px;font-weight:800;color:#34d399}");
+  server.sendContent(".pv-sub{font-size:11px;color:#a7f3d0;margin-top:2px}");
+  server.sendContent(".mid-grid{display:grid;grid-template-columns:1fr 1.05fr 1fr;gap:8px;align-items:stretch}");
+  server.sendContent(".side-col{display:flex;flex-direction:column;justify-content:space-between;gap:8px}");
+  server.sendContent(".node-grid{background:#0e192e;border:1.5px solid #334155;border-radius:12px;padding:8px;text-align:center}");
+  server.sendContent(".node-grid.ok{border-color:#ef4444}");
+  server.sendContent(".node-load{background:#0e192e;border:1.5px solid #f59e0b;border-radius:12px;padding:8px;text-align:center}");
+  server.sendContent(".node-ups{background:#0e192e;border:1.5px solid #38bdf8;border-radius:12px;padding:8px;text-align:center}");
+  server.sendContent(".n-val{font-size:15px;font-weight:800;line-height:1.2}");
+  server.sendContent(".n-lbl{font-size:10px;color:#94a3b8;text-transform:uppercase;margin-top:2px}");
+  server.sendContent(".n-sub{font-size:11px;color:#e2e8f0;font-weight:700;margin-top:2px}");
+  server.sendContent(".inv-core{background:#101d36;border:1.5px solid #3b82f6;border-radius:14px;padding:10px 6px;text-align:center;display:flex;flex-direction:column;justify-content:center;align-items:center}");
+  server.sendContent(".inv-ico{width:54px;height:66px;border-radius:10px;background:#1e293b;border:2px solid #60a5fa;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:6px 4px;margin:4px 0}");
+  server.sendContent(".inv-scr{width:100%;height:14px;border-radius:3px;background:#0ea5e9}");
+  server.sendContent(".inv-dot{width:8px;height:8px;border-radius:50%;background:#22c55e}");
+  server.sendContent(".inv-temp{font-size:11px;color:#cbd5e1;font-weight:700;margin-top:4px}");
+  server.sendContent(".inv-badge{margin-top:5px;font-size:10px;font-weight:800;padding:3px 7px;border-radius:999px;background:" + String(st.rs485Connected ? "#16a34a" : "#d97706") + ";color:#fff}");
+  server.sendContent(".bat-flow{margin-top:10px;background:#0d1a30;border:1.5px solid #22c55e;border-radius:14px;padding:10px}");
+  server.sendContent(".bat-pwr-top{text-align:center;font-size:16px;font-weight:800;color:#4ade80;margin-bottom:8px}");
+  server.sendContent(".bat-cols{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center}");
+  server.sendContent(".bat-c-lg{font-size:16px;font-weight:800;color:#38bdf8}");
+  server.sendContent(".bat-c-grn{font-size:16px;font-weight:800;color:#4ade80}");
+  server.sendContent(".bat-c-amb{font-size:13px;font-weight:700;color:#fbbf24;margin-top:4px}");
+  server.sendContent(".bat-cell-ico{width:42px;height:56px;border-radius:8px;border:2px solid #f59e0b;background:linear-gradient(180deg,#f59e0b 0%,#d97706 100%);display:flex;align-items:center;justify-content:center;font-size:18px;color:#070d1a;font-weight:900;position:relative}");
+  server.sendContent(".bat-cell-ico:before{content:'';position:absolute;top:-6px;width:16px;height:4px;background:#f59e0b;border-radius:3px 3px 0 0}");
+  server.sendContent(".bms-card{background:#0f192e;border:1px solid #24365c;border-radius:14px;padding:12px;margin-bottom:10px}");
+  server.sendContent(".bms-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}");
+  server.sendContent(".ring-wrap{display:flex;justify-content:center;margin:8px 0}");
+  server.sendContent(".ring{width:98px;height:98px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#070d1a}");
+  server.sendContent(".ring-inner{width:78px;height:78px;border-radius:50%;background:#0f192e;display:flex;flex-direction:column;align-items:center;justify-content:center}");
+  server.sendContent(".pill{display:inline-block;background:#064e3b;color:#6ee7b7;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;margin-top:4px}");
+  server.sendContent(".cells{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}");
   server.sendContent(".c{background:#070d1a;border:1px solid #1e2d4a;border-radius:8px;padding:6px;text-align:center;font-size:11px}.c b{display:block;color:#38bdf8;font-size:13px;margin-top:2px}");
-  server.sendContent(".box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:11px;margin-bottom:10px}.lbl{font-size:12px;color:#94a3b8}.sub{font-size:12px;color:#cbd5e1;margin-top:4px;word-break:break-word}");
+  server.sendContent(".box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:11px;margin-bottom:10px}");
+  server.sendContent(".lbl{font-size:12px;color:#94a3b8}.sub{font-size:12px;color:#cbd5e1;margin-top:4px;word-break:break-word}");
   server.sendContent(".rs-box{background:#081426;border:1px solid #0284c7;border-radius:10px;padding:8px 10px;margin:6px 0;font-size:12px;color:#7dd3fc;font-weight:700;word-break:break-word}");
-  server.sendContent(".scan-box{background:#111827;border:1px dashed #475569;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:11px;color:#e2e8f0;word-break:break-word}");
-  server.sendContent(".row{display:flex;justify-content:space-between;align-items:center;margin:7px 0;gap:8px}.sec-title{display:block;color:#38bdf8;margin:10px 0 4px 0;font-weight:700}");
-  server.sendContent("input[type='number']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}input[type='range']{flex:1;accent-color:#38bdf8}input[type='checkbox']{width:18px;height:18px}");
-  server.sendContent("a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}a.sec{background:#334155}button.scan-btn{background:#0d9488}</style>");
+  server.sendContent(".scan-box{background:#111827;border:1px dashed #475569;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:11px;color:#e2e8f0;word-break:break-word;font-family:monospace}");
+  server.sendContent(".row{display:flex;justify-content:space-between;align-items:center;margin:7px 0;gap:8px}");
+  server.sendContent(".sec-title{display:block;color:#38bdf8;margin:10px 0 4px 0;font-weight:700}");
+  server.sendContent("input[type='number']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}");
+  server.sendContent("input[type='range']{flex:1;accent-color:#38bdf8}input[type='checkbox']{width:18px;height:18px}");
+  server.sendContent("a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}");
+  server.sendContent("a.sec{background:#334155}button.scan-btn{background:#0d9488}</style>");
 }
 
 void sendMainPageStream() {
@@ -825,7 +893,7 @@ void sendMainPageStream() {
   int activeDisW = getActiveDischargePowerW();
 
   struct tm ti;
-  char clockBuf[16] = "--:--:--";
+  char clockBuf[16] = "15:15:12";
   if (getLocalTime(&ti, 10)) {
     snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
   }
@@ -838,7 +906,6 @@ void sendMainPageStream() {
   String centerBadgeTxt = st.rs485Connected
     ? ("RS485 OK (" + String(DEFAULT_RS485_BAUD) + " ID" + String(DEFAULT_SENERGY_ID) + ")")
     : ("RS485 CHỜ (" + String(st.rs485OkCount) + ")");
-  String centerBadgeBg = st.rs485Connected ? "#16a34a" : "#d97706";
 
   String netInfo = st.staConnected
     ? ("Wi-Fi: " + st.wifiSsid + " (" + st.activeIp + ")")
@@ -855,24 +922,41 @@ void sendMainPageStream() {
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html; charset=utf-8", "");
 
-  server.sendContent("<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Senergy 4kW & JK-BMS</title>");
-  sendWebCss(centerBadgeBg);
+  server.sendContent("<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>ĐIỆN NLMT HỆ CÒ</title>");
+  sendWebCss();
   server.sendContent("</head><body>");
 
-  server.sendContent("<div class='top'><form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" + String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form><div class='clk'>● " + String(clockBuf) + " (2s)</div></div>");
+  // Header kiểu ĐIỆN NLMT HỆ CÒ
+  server.sendContent("<div class='hdr'><div class='hdr-top'><div class='brand'><span class='tag-lux'>LUX</span><span>ĐIỆN NLMT HỆ CÒ</span></div><div class='pill-live'>● Trực tiếp</div></div><div class='hdr-sub'><span class='pill-hw'>HW SENERGY-4K-RS485</span><span>" + netInfo + "</span></div></div>");
 
-  server.sendContent("<div class='dash'><div class='col'><div class='mcard r-red'><div class='v-lg'>" + String(st.gridV, 0) + " V</div><div class='v-sm'>Điện áp lưới</div></div><div class='mcard r-red'><div class='v-md'>" + String(st.gridW, 0) + " W</div><div class='v-sm'>" + String(st.gridA, 1) + " A</div></div><div class='mcard r-red'><div class='v-md'>" + String(st.gridHz, 2) + " Hz</div><div class='v-sm'>Tần số lưới</div></div><div class='mcard r-red'><div class='v-md'>" + String(st.gridBuyKwhToday, 2) + " kWh</div><div class='v-sm'>Mua lưới hôm nay</div></div></div>");
-  server.sendContent("<div class='col'><div class='mcard r-grn'><div class='v-lg'>" + String(st.pvW, 0) + " W</div><div class='v-sm'>Công suất PV</div></div><div class='inv-box'><div class='v-sm' style='color:#4ade80;font-weight:800'>SENERGY 4KW</div><div class='inv-badge'>" + centerBadgeTxt + "</div><div class='v-md'>" + String(st.invTempC, 1) + " °C</div></div><div class='mcard r-grn'><div class='v-lg'>" + String(st.batW, 0) + " W</div><div class='v-sm'>Công suất pin</div></div></div>");
-  server.sendContent("<div class='col'><div class='mcard r-blu'><div class='v-sm'>Công suất UPS</div><div class='v-lg'>" + String(st.backupLoadW, 0) + " W</div></div><div class='mcard r-amb'><div class='v-lg'>" + String(st.loadW, 0) + " W</div><div class='v-sm'>Công suất sử dụng</div><div class='v-md'>" + String(st.loadA, 1) + " A</div></div><div class='mcard r-amb'><div class='v-md'>" + String(st.loadKwhToday, 2) + " kWh</div><div class='v-sm'>Tiêu thụ hôm nay</div></div></div></div>");
+  // Khối luồng công suất trung tâm
+  server.sendContent("<div class='flow-panel'>");
+  server.sendContent("<div class='flow-bar'><form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" + String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form><div class='clk-pill'>● " + String(clockBuf) + "</div></div>");
 
-  server.sendContent("<div class='bat-panel'><div class='bat-top'><div><div class='b-cyan'>" + String(st.batV, 2) + " V</div><div class='v-sm'>Điện áp</div><div class='b-grn' style='margin-top:6px'>" + String(st.batA, 2) + " A</div><div class='v-sm'>Dòng điện (" + batStateTxt + ")</div><div class='sub' style='margin-top:8px'><b>" + String(st.totalCapWh / 1000.0f, 1) + " kWh · " + String(st.batNominalAh, 0) + " Ah</b><div class='v-sm'>Tổng dung lượng</div></div></div><div><div class='b-grn'>" + String(st.soc) + " %</div><div class='v-sm'>Dung lượng</div><div class='b-amb' style='margin-top:6px'>" + String(st.packTempC, 1) + " °C</div><div class='v-sm'>Nhiệt độ</div><div class='sub' style='margin-top:8px'><b>" + String(st.remainCapWh / 1000.0f, 1) + " kWh · " + String(st.remainCapAh, 0) + " Ah</b><div class='v-sm'>Còn lại / Dự kiến</div></div></div></div></div>");
+  server.sendContent("<div class='pv-node'><div class='pv-main'>☀ " + String(st.pvW, 0) + " W</div><div class='pv-sub'>" + String(st.pvV, 0) + " V | " + String(st.pvA, 2) + " A (R" + String(st.pvRegIdx) + " x" + String(st.pvScale, 2) + ")</div><div class='n-lbl'>Công suất PV</div></div>");
 
+  server.sendContent("<div class='mid-grid'>");
+  server.sendContent("<div class='side-col'><div class='node-grid ok'><div class='n-val' style='color:#f87171'>" + String(st.gridV, 0) + " V</div><div class='n-lbl'>Điện áp lưới</div><div class='n-val' style='color:#fca5a5;margin-top:4px'>" + String(st.gridW, 0) + " W</div><div class='n-sub'>" + String(st.gridA, 1) + " A</div><div class='n-val' style='color:#f87171;margin-top:4px'>" + String(st.gridHz, 2) + " Hz</div><div class='n-lbl'>Tần số lưới</div></div><div class='node-grid ok'><div class='n-val' style='color:#fca5a5'>" + String(st.gridBuyKwhToday, 2) + " kWh</div><div class='n-lbl'>Mua lưới hôm nay</div></div></div>");
+
+  server.sendContent("<div class='inv-core'><div class='n-lbl' style='color:#93c5fd;font-weight:800'>SENERGY 4KW</div><div class='inv-ico'><div class='inv-scr'></div><div class='inv-dot'></div></div><div class='inv-temp'>" + String(st.invTempC, 1) + " °C</div><div class='inv-badge'>" + centerBadgeTxt + "</div></div>");
+
+  server.sendContent("<div class='side-col'><div class='node-ups'><div class='n-lbl'>Công suất UPS</div><div class='n-val' style='color:#7dd3fc'>" + String(st.backupLoadW, 0) + " W</div></div><div class='node-load'><div class='n-val' style='color:#fbbf24'>" + String(st.loadW, 0) + " W</div><div class='n-lbl'>Công suất sử dụng</div><div class='n-sub'>" + String(st.loadA, 1) + " A</div><div class='n-val' style='color:#fde68a;margin-top:4px'>" + String(st.loadKwhToday, 2) + " kWh</div><div class='n-lbl'>Tiêu thụ hôm nay</div></div></div>");
+  server.sendContent("</div>");
+
+  server.sendContent("<div class='bat-flow'><div class='bat-pwr-top'>🔋 " + String(st.batW, 0) + " W</div><div class='bat-cols'><div><div class='bat-c-lg'>" + String(st.batV, 2) + " V</div><div class='n-lbl'>Điện áp</div><div class='bat-c-grn' style='margin-top:4px'>" + String(st.batA, 2) + " A</div><div class='n-lbl'>Dòng điện</div><div class='sub' style='margin-top:6px'><b>" + String(st.totalCapWh / 1000.0f, 1) + " kWh · " + String(st.batNominalAh, 0) + " Ah</b><div class='n-lbl'>Tổng dung lượng</div></div></div><div class='bat-cell-ico'>⚡</div><div style='text-align:right'><div class='bat-c-grn'>" + String(st.soc) + " %</div><div class='n-lbl'>Dung lượng</div><div class='bat-c-amb'>" + String(st.packTempC, 1) + " °C</div><div class='n-lbl'>Nhiệt độ</div><div class='sub' style='margin-top:6px'><b>" + String(st.remainCapWh / 1000.0f, 1) + " kWh · " + String(st.remainCapAh, 0) + " Ah</b><div class='n-lbl'>Còn lại / Dự kiến</div></div></div></div></div>");
+  server.sendContent("</div>");
+
+  // Khối BMS Pin lưu trữ
   int socDeg = clampI(st.soc, 0, 100) * 360 / 100;
-  server.sendContent("<div class='bms-card'><div class='bms-head'><b>BMS PIN LƯU TRỮ (8S 280Ah)</b><span class='lbl'>" + String(st.bmsConnected ? "1 khối" : "Chờ UART") + "</span></div><div class='lbl' style='text-align:center'>JK-BMS</div><div class='ring-wrap'><div class='ring' style='background:conic-gradient(#22c55e " + String(socDeg) + "deg,#1e293b 0deg)'><div class='ring-inner'><b style='font-size:17px'>" + String(st.soc) + "%</b><span class='v-sm'>SOC</span></div></div></div><div style='text-align:center'><span class='pill'>" + batStateTxt + "</span><div class='sub'>Lệch cell " + String(st.cellDeltaMv, 0) + " mV | Ngưỡng cắt sạc: " + String(st.bmsPackOvpV, 2) + "V</div></div><div class='cells'>" + cells + "</div></div>");
+  server.sendContent("<div class='bms-card'><div class='bms-head'><b>BMS PIN LƯU TRỮ (8S 280Ah)</b><span class='lbl'>" + String(st.bmsConnected ? "1 khối" : "Chờ UART") + "</span></div><div class='lbl' style='text-align:center'>Pin 280Ah (RS485 / UART)</div><div class='ring-wrap'><div class='ring' style='background:conic-gradient(#22c55e " + String(socDeg) + "deg,#1e293b 0deg)'><div class='ring-inner'><b style='font-size:17px'>" + String(st.soc) + "%</b><span class='n-lbl'>SOC</span></div></div></div><div style='text-align:center'><span class='pill'>" + batStateTxt + "</span><div class='sub'>Lệch cell " + String(st.cellDeltaMv, 0) + " mV | Ngưỡng cắt sạc: " + String(st.bmsPackOvpV, 2) + "V</div></div><div class='cells'>" + cells + "</div></div>");
 
-  server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Mạng</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Kết quả quét 9600bps & ID 1/2/3 (@0x1300/0x1000/0x0000):</b><br>" + st.rs485ScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Quét lại RS485 (9600bps) ngay</button></form><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + netInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
+  // Khối trạng thái & dò thanh ghi 0x1300
+  server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Dò thanh ghi PV (0x1300)</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Raw 0x1300 (R0..R15):</b><br>" + st.raw1300Dump + "</div><div class='scan-box'><b>Quét 9600bps:</b> " + st.rs485ScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Quét lại RS485 (9600bps) ngay</button></form><div class='sub'>" + bmsInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
 
-  server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Ah sạc đã lưu: <b>" + String(st.chargeAh) + " Ah</b></div><span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
+  // Khối thiết lập sạc, 2 lịch xả & chọn thanh ghi PV
+  server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Thanh ghi PV & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Ah sạc đã lưu: <b>" + String(st.chargeAh) + " Ah</b></div>");
+  server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV từ block 0x1300</span><div class='row'><span>Chỉ số thanh ghi PV (0 - 15)</span><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "'></div><div class='row'><span>Hệ số nhân PV (VD: 1 hoặc 0.1)</span><input type='number' step='0.05' min='0.05' max='10' name='pv_scl' value='" + String(st.pvScale, 2) + "'></div>");
+  server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div><div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>");
   server.sendContent("<div class='row'><span>CS sạc hòa lưới (0 - 4000W)</span><b id='gridChgW_txt'>" + String(st.gridChargeMaxW) + " W</b></div><div class='row'><input id='gridChgW_rng' type='range' min='0' max='4000' step='50' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "' oninput='document.getElementById(\"gridChgW_txt\").innerText=this.value+\" W\"'></div>");
@@ -881,7 +965,7 @@ void sendMainPageStream() {
   server.sendContent("<span class='sec-title'>Ngưỡng & giới hạn chung</span><div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div><div class='row'><span>CS xả tối đa (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div><div class='row'><span>Điện áp dừng xả (V)</span><input type='number' step='0.1' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div><div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div><div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div><div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " + String(st.invertBatSign ? "checked" : "") + "></div><button class='act' type='submit'>Lưu & Gửi xuống thiết bị</button></form>");
 
   server.sendContent("<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Cập nhật OTA (.bin) qua trình duyệt</b><input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'><button class='act' type='submit'>Nạp OTA</button></form>");
-  server.sendContent("<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');var cur=document.querySelector('.dash');var nxt=d.querySelector('.dash');if(cur&&nxt)cur.innerHTML=nxt.innerHTML;var b1=document.querySelector('.bat-panel');var b2=d.querySelector('.bat-panel');if(b1&&b2)b1.innerHTML=b2.innerHTML;var m1=document.querySelector('.bms-card');var m2=d.querySelector('.bms-card');if(m1&&m2)m1.innerHTML=m2.innerHTML;var box1=document.querySelectorAll('.box')[0];var box2=d.querySelectorAll('.box')[0];if(box1&&box2)box1.innerHTML=box2.innerHTML;}).catch(function(){});},2000);</script></body></html>");
+  server.sendContent("<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');var cur=document.querySelector('.flow-panel');var nxt=d.querySelector('.flow-panel');if(cur&&nxt)cur.innerHTML=nxt.innerHTML;var m1=document.querySelector('.bms-card');var m2=d.querySelector('.bms-card');if(m1&&m2)m1.innerHTML=m2.innerHTML;var box1=document.querySelectorAll('.box')[0];var box2=d.querySelectorAll('.box')[0];if(box1&&box2)box1.innerHTML=box2.innerHTML;}).catch(function(){});},2000);</script></body></html>");
   server.sendContent("");
 }
 
@@ -918,8 +1002,10 @@ void setupWeb() {
   });
 
   server.on("/save", HTTP_POST, []() {
-    if (server.hasArg("chg_v"))      st.chargeVoltV    = server.arg("chg_v").toFloat();
-    if (server.hasArg("chg_ah"))     st.chargeAh       = server.arg("chg_ah").toInt();
+    if (server.hasArg("pv_idx"))     st.pvRegIdx     = clampI(server.arg("pv_idx").toInt(), 0, 15);
+    if (server.hasArg("pv_scl"))     st.pvScale      = clampF(server.arg("pv_scl").toFloat(), 0.05f, 10.0f);
+    if (server.hasArg("chg_v"))      st.chargeVoltV  = server.arg("chg_v").toFloat();
+    if (server.hasArg("chg_ah"))     st.chargeAh     = server.arg("chg_ah").toInt();
     if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
     st.invertBatSign = server.hasArg("inv_sign");
 
