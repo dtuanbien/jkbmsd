@@ -84,7 +84,7 @@ struct SystemState {
   float gridBuyKwhToday = 0.0f;
 
   float loadW = 0.0f;
-  float loadScale = 0.1f;
+  float loadScale = 0.088f;
   float loadA = 0.0f;
   float loadKwhToday = 0.0f;
 
@@ -580,7 +580,7 @@ void loadChargeSettingsFromFlash() {
   st.pvOffsetW     = clampF(prefs.getFloat("pv_off", 0.0f), -500.0f, 500.0f);
   st.pvLowCutW     = clampF(prefs.getFloat("pv_cut", 25.0f), 0.0f, 500.0f);
   st.gridScale     = clampF(prefs.getFloat("grd_scl", 0.1f), 0.01f, 10.0f);
-  st.loadScale     = clampF(prefs.getFloat("lod_scl", 0.1f), 0.01f, 10.0f);
+  st.loadScale     = clampF(prefs.getFloat("lod_scl", 0.088f), 0.01f, 10.0f);
 
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
@@ -937,7 +937,7 @@ void sendMainPageStream() {
   int activeDisW = getActiveDischargePowerW();
 
   struct tm ti;
-  char clockBuf[16] = "18:40:00";
+  char clockBuf[16] = "18:50:00";
   if (getLocalTime(&ti, 10)) {
     snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
   }
@@ -999,8 +999,8 @@ void sendMainPageStream() {
   server.sendContent("<div class='row'><span>Hệ số nhân PV (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='pv_scl' value='" + String(st.pvScale, 2) + "'></div>");
   server.sendContent("<div class='row'><span>Bù lệch PV (W, có thể âm)</span><input type='text' inputmode='decimal' name='pv_off' value='" + String(st.pvOffsetW, 0) + "'></div>");
   server.sendContent("<div class='row'><span>Ngưỡng lọc nền PV tối (W)</span><input type='text' inputmode='decimal' name='pv_cut' value='" + String(st.pvLowCutW, 0) + "'></div>");
-  server.sendContent("<div class='row'><span>Hệ số nhân Lưới (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='grd_scl' value='" + String(st.gridScale, 2) + "'></div>");
-  server.sendContent("<div class='row'><span>Hệ số nhân Tải (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='lod_scl' value='" + String(st.loadScale, 2) + "'></div>");
+  server.sendContent("<div class='row'><span>Hệ số nhân Lưới (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='grd_scl' value='" + String(st.gridScale, 3) + "'></div>");
+  server.sendContent("<div class='row'><span>Hệ số nhân Tải (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='lod_scl' value='" + String(st.loadScale, 3) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div><div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>");
