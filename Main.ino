@@ -77,12 +77,14 @@ struct SystemState {
   float pvLowCutW = 25.0f;
 
   float gridW = 0.0f;
+  float gridScale = 0.1f;
   float gridV = 238.0f;
   float gridA = 0.0f;
   float gridHz = 50.0f;
   float gridBuyKwhToday = 0.0f;
 
   float loadW = 0.0f;
+  float loadScale = 0.1f;
   float loadA = 0.0f;
   float loadKwhToday = 0.0f;
 
@@ -419,6 +421,8 @@ void saveRs485BusConfigToFlash() {
   prefs.putFloat("pv_scl", st.pvScale);
   prefs.putFloat("pv_off", st.pvOffsetW);
   prefs.putFloat("pv_cut", st.pvLowCutW);
+  prefs.putFloat("grd_scl", st.gridScale);
+  prefs.putFloat("lod_scl", st.loadScale);
   prefs.end();
 }
 
@@ -476,14 +480,18 @@ float computePvPowerFromRaw(uint16_t rawVal) {
 }
 
 void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t count) {
+  float gScl = clampF(st.gridScale, 0.01f, 10.0f);
+  float lScl = clampF(st.loadScale, 0.01f, 10.0f);
+
   if (startReg == 0x1300 && count >= 10) {
     formatRaw1300Dump(r, count);
     int pIdx = clampI(st.pvRegIdx, 0, (int)count - 1);
     st.pvW = computePvPowerFromRaw(r[pIdx]);
 
-    int16_t gw = (int16_t)r[1];
-    if (std::abs(gw) <= 8000) st.gridW = (float)gw;
-    if (r[2] <= 8000) st.loadW = (float)r[2];
+    float gw = (float)((int16_t)r[1]) * gScl;
+    if (std::fabs(gw) <= 8000.0f) st.gridW = gw;
+    float lw = (float)r[2] * lScl;
+    if (lw <= 8000.0f) st.loadW = lw;
     if (!st.bmsConnected) {
       int16_t bw = (int16_t)r[4];
       if (std::abs(bw) <= 8000) st.batW = (float)bw;
@@ -495,17 +503,19 @@ void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t coun
       st.invTempC = (std::abs(rawT) >= 150) ? ((float)rawT * 0.1f) : (float)rawT;
     }
   } else if (startReg == 0x1000 && count >= 8) {
-    int16_t gw = (int16_t)r[1];
-    if (std::abs(gw) <= 8000) st.gridW = (float)gw;
-    if (r[2] <= 8000) st.loadW = (float)r[2];
+    float gw = (float)((int16_t)r[1]) * gScl;
+    if (std::fabs(gw) <= 8000.0f) st.gridW = gw;
+    float lw = (float)r[2] * lScl;
+    if (lw <= 8000.0f) st.loadW = lw;
     if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
     if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
     int16_t rawT = (int16_t)r[7];
     if (rawT > -200 && rawT < 1200) st.invTempC = (float)rawT * 0.1f;
   } else if (startReg == 0x0000 && count >= 8) {
-    int16_t gw = (int16_t)r[1];
-    if (std::abs(gw) <= 8000) st.gridW = (float)gw;
-    if (r[2] <= 8000) st.loadW = (float)r[2];
+    float gw = (float)((int16_t)r[1]) * gScl;
+    if (std::fabs(gw) <= 8000.0f) st.gridW = gw;
+    float lw = (float)r[2] * lScl;
+    if (lw <= 8000.0f) st.loadW = lw;
     if (!st.bmsConnected) st.batW = (float)((int16_t)r[4]);
     if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
     if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
@@ -569,6 +579,8 @@ void loadChargeSettingsFromFlash() {
   st.pvScale       = clampF(prefs.getFloat("pv_scl", 0.03f), 0.01f, 10.0f);
   st.pvOffsetW     = clampF(prefs.getFloat("pv_off", 0.0f), -500.0f, 500.0f);
   st.pvLowCutW     = clampF(prefs.getFloat("pv_cut", 25.0f), 0.0f, 500.0f);
+  st.gridScale     = clampF(prefs.getFloat("grd_scl", 0.1f), 0.01f, 10.0f);
+  st.loadScale     = clampF(prefs.getFloat("lod_scl", 0.1f), 0.01f, 10.0f);
 
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
@@ -603,6 +615,8 @@ void saveChargeSettingsToFlash() {
   prefs.putFloat("pv_scl", st.pvScale);
   prefs.putFloat("pv_off", st.pvOffsetW);
   prefs.putFloat("pv_cut", st.pvLowCutW);
+  prefs.putFloat("grd_scl", st.gridScale);
+  prefs.putFloat("lod_scl", st.loadScale);
   prefs.putFloat("chg_v", st.chargeVoltV);
   prefs.putInt("chg_ah", st.chargeAh);
   prefs.putInt("grid_chg_w", st.gridChargeMaxW);
@@ -923,7 +937,7 @@ void sendMainPageStream() {
   int activeDisW = getActiveDischargePowerW();
 
   struct tm ti;
-  char clockBuf[16] = "17:48:00";
+  char clockBuf[16] = "18:40:00";
   if (getLocalTime(&ti, 10)) {
     snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
   }
@@ -980,11 +994,13 @@ void sendMainPageStream() {
   server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Dò thanh ghi PV (0x1300)</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Raw 0x1300 (R0..R15):</b><br>" + st.raw1300Dump + "</div><div class='scan-box'><b>Quét 9600bps:</b> " + st.rs485ScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Quét lại RS485 (9600bps) ngay</button></form><div class='sub'>" + bmsInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
 
   server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Thanh ghi PV & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Ah sạc đã lưu: <b>" + String(st.chargeAh) + " Ah</b></div>");
-  server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV từ block 0x1300</span>");
+  server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV, Lưới & Tải từ block 0x1300</span>");
   server.sendContent("<div class='row'><span>Chỉ số thanh ghi PV (0 - 15)</span><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "'></div>");
   server.sendContent("<div class='row'><span>Hệ số nhân PV (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='pv_scl' value='" + String(st.pvScale, 2) + "'></div>");
   server.sendContent("<div class='row'><span>Bù lệch PV (W, có thể âm)</span><input type='text' inputmode='decimal' name='pv_off' value='" + String(st.pvOffsetW, 0) + "'></div>");
   server.sendContent("<div class='row'><span>Ngưỡng lọc nền PV tối (W)</span><input type='text' inputmode='decimal' name='pv_cut' value='" + String(st.pvLowCutW, 0) + "'></div>");
+  server.sendContent("<div class='row'><span>Hệ số nhân Lưới (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='grd_scl' value='" + String(st.gridScale, 2) + "'></div>");
+  server.sendContent("<div class='row'><span>Hệ số nhân Tải (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='lod_scl' value='" + String(st.loadScale, 2) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div><div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>");
@@ -1025,6 +1041,8 @@ void setupWeb() {
     if (server.hasArg("pv_scl"))     st.pvScale      = clampF(parseDecimalFlexible(server.arg("pv_scl"), st.pvScale), 0.01f, 10.0f);
     if (server.hasArg("pv_off"))     st.pvOffsetW    = clampF(parseDecimalFlexible(server.arg("pv_off"), st.pvOffsetW), -500.0f, 500.0f);
     if (server.hasArg("pv_cut"))     st.pvLowCutW    = clampF(parseDecimalFlexible(server.arg("pv_cut"), st.pvLowCutW), 0.0f, 500.0f);
+    if (server.hasArg("grd_scl"))    st.gridScale    = clampF(parseDecimalFlexible(server.arg("grd_scl"), st.gridScale), 0.01f, 10.0f);
+    if (server.hasArg("lod_scl"))    st.loadScale    = clampF(parseDecimalFlexible(server.arg("lod_scl"), st.loadScale), 0.01f, 10.0f);
     if (server.hasArg("chg_v"))      st.chargeVoltV  = parseDecimalFlexible(server.arg("chg_v"), st.chargeVoltV);
     if (server.hasArg("chg_ah"))     st.chargeAh     = server.arg("chg_ah").toInt();
     if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
