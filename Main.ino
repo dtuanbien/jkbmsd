@@ -115,22 +115,22 @@ struct SystemState {
   float remainCapWh  = 0.0f;
   float remainCapAh  = 0.0f;
 
-  float chargeVoltV    = 28.0f;
+  float chargeVoltV    = 28.4f;
   int   chargeAh       = 70;
-  int   gridChargeMaxW = 1000;
+  int   gridChargeMaxW = 0;
 
   bool  dis1Enabled = true;
   int   dis1StartHour = 7;
   int   dis1EndHour = 16;
-  int   dis1PowerW = 5;
+  int   dis1PowerW = 0;
 
   bool  dis2Enabled = true;
   int   dis2StartHour = 16;
   int   dis2EndHour = 7;
   int   dis2PowerW = 1700;
 
-  int   invDischargeMaxW = 2000;
-  float invDischargeCutV = 25.2f;
+  int   invDischargeMaxW = 1700;
+  float invDischargeCutV = 24.8f;
   int   gridExportLimitW = 0;
 
   float bmsMaxChargeA = 100.0f;
@@ -159,6 +159,7 @@ struct SystemState {
 SystemState st;
 unsigned long lastPoll = 0;
 unsigned long lastEnergyTick = 0;
+String lastDisCmdStatus = "Chưa gửi lệnh xả";
 
 void updateBatteryCapacityCalc() {
   float refV = (st.batV > 10.0f) ? st.batV : 25.6f;
@@ -605,9 +606,9 @@ void loadChargeSettingsFromFlash() {
   st.loadScale     = clampF(prefs.getFloat("lod_scl", 0.1f), 0.01f, 10.0f);
   st.loadEstScale  = clampF(prefs.getFloat("lod_escl", 0.905f), 0.5f, 1.5f);
 
-  st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
+  st.chargeVoltV    = prefs.getFloat("chg_v", 28.4f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
-  st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
+  st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 0), 0, 4000);
   st.invertBatSign  = true;
   st.gridBuyKwhToday = prefs.getFloat("buy_kwh", 0.0f);
   st.loadKwhToday    = prefs.getFloat("load_kwh", 0.0f);
@@ -615,15 +616,15 @@ void loadChargeSettingsFromFlash() {
   st.dis1Enabled    = prefs.getBool("d1_en", true);
   st.dis1StartHour  = clampI((int)prefs.getInt("d1_s", 7), 0, 23);
   st.dis1EndHour    = clampI((int)prefs.getInt("d1_e", 16), 0, 23);
-  st.dis1PowerW     = clampI((int)prefs.getInt("d1_w", 5), 0, 4000);
+  st.dis1PowerW     = clampI((int)prefs.getInt("d1_w", 0), 0, 4000);
 
   st.dis2Enabled    = prefs.getBool("d2_en", true);
   st.dis2StartHour  = clampI((int)prefs.getInt("d2_s", 16), 0, 23);
   st.dis2EndHour    = clampI((int)prefs.getInt("d2_e", 7), 0, 23);
   st.dis2PowerW     = clampI((int)prefs.getInt("d2_w", 1700), 0, 4000);
 
-  st.invDischargeMaxW = clampI((int)prefs.getInt("dis_max_w", 2000), 0, 4000);
-  st.invDischargeCutV = clampF(prefs.getFloat("dis_cut_v", 25.2f), 18.0f, 28.5f);
+  st.invDischargeMaxW = clampI((int)prefs.getInt("dis_max_w", 1700), 0, 4000);
+  st.invDischargeCutV = clampF(prefs.getFloat("dis_cut_v", 24.8f), 18.0f, 28.5f);
   st.gridExportLimitW = clampI((int)prefs.getInt("exp_w", 0), 0, 4000);
   st.bmsMaxChargeA    = clampF(prefs.getFloat("bms_ca", 100.0f), 0.0f, 200.0f);
   st.bmsMaxDischargeA = clampF(prefs.getFloat("bms_da", 100.0f), 0.0f, 200.0f);
@@ -693,7 +694,16 @@ void applySenergyChargeSettings(bool forceSend = false) {
 }
 
 void applySenergyDischargeSchedules(bool forceSend = false) {
-  if (!forceSend && !st.rs485Connected) return;
+  st.invDischargeMaxW = clampI(st.invDischargeMaxW, 0, 4000);
+  st.dis1PowerW       = clampI(st.dis1PowerW, 0, 4000);
+  st.dis2PowerW       = clampI(st.dis2PowerW, 0, 4000);
+  int activeW         = clampI(getActiveDischargePowerW(), 0, 4000);
+
+  if (!forceSend && !st.rs485Connected) {
+    lastDisCmdStatus = "Đã lưu Flash (mục tiêu " + String(activeW) + "W, chờ RS485)";
+    return;
+  }
+
   const uint16_t REG_DISCHG_MAX_W   = 0x0101;
   const uint16_t REG_DISCHG_CUT_X10 = 0x0103;
   const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
@@ -710,12 +720,7 @@ void applySenergyDischargeSchedules(bool forceSend = false) {
 
   const uint16_t REG_CUR_DIS_PWR_W  = 0x0118;
 
-  st.invDischargeMaxW = clampI(st.invDischargeMaxW, 0, 4000);
-  st.dis1PowerW       = clampI(st.dis1PowerW, 0, 4000);
-  st.dis2PowerW       = clampI(st.dis2PowerW, 0, 4000);
-  int activeW         = clampI(getActiveDischargePowerW(), 0, 4000);
-
-  writeSingleReg(st.senergyId, REG_DISCHG_MAX_W,   (uint16_t)st.invDischargeMaxW);
+  bool okMax = writeSingleReg(st.senergyId, REG_DISCHG_MAX_W,   (uint16_t)st.invDischargeMaxW);
   writeSingleReg(st.senergyId, REG_DISCHG_CUT_X10, (uint16_t)(clampF(st.invDischargeCutV, 18.0f, 28.5f) * 10.0f));
   writeSingleReg(st.senergyId, REG_EXPORT_LIMIT_W, (uint16_t)clampI(st.gridExportLimitW, 0, 4000));
 
@@ -729,8 +734,11 @@ void applySenergyDischargeSchedules(bool forceSend = false) {
   writeSingleReg(st.senergyId, REG_DIS2_END_H,   (uint16_t)clampI(st.dis2EndHour, 0, 23));
   writeSingleReg(st.senergyId, REG_DIS2_PWR_W,   (uint16_t)st.dis2PowerW);
 
-  writeSingleReg(st.senergyId, REG_CUR_DIS_PWR_W,  (uint16_t)activeW);
+  bool okCur = writeSingleReg(st.senergyId, REG_CUR_DIS_PWR_W,  (uint16_t)activeW);
   readConfigRegsDump();
+
+  lastDisCmdStatus = String((okMax && okCur) ? "Đã gửi RS485" : "Gửi RS485 chưa phản hồi") +
+                     " | Mục tiêu: " + String(activeW) + "W | Max On-Grid: " + String(st.invDischargeMaxW) + "W";
 }
 
 void pollSenergy() {
@@ -1022,7 +1030,7 @@ void sendMainPageStream() {
 
   server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Dò thanh ghi PV (0x1300)</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Raw 0x1300 (R0..R15):</b><br>" + st.raw1300Dump + "</div><div class='scan-box'><b>Cfg 0x0100:</b><br>" + st.cfg0100Dump + "</div><div class='scan-box'><b>Quét 9600bps:</b> " + st.rs485ScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Quét lại RS485 (9600bps) ngay</button></form><div class='sub'>" + bmsInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
 
-  server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Thanh ghi PV & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Lịch 1: <b>" + String(st.dis1PowerW) + " W</b> | Lịch 2: <b>" + String(st.dis2PowerW) + " W</b></div>");
+  server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Thanh ghi PV & Lịch xả</b>");
   server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV, Lưới & Tải từ block 0x1300</span>");
   server.sendContent("<div class='row'><span>Chỉ số thanh ghi PV (0 - 15)</span><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "'></div>");
   server.sendContent("<div class='row'><span>Hệ số nhân PV (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='pv_scl' value='" + String(st.pvScale, 2) + "'></div>");
@@ -1035,9 +1043,12 @@ void sendMainPageStream() {
   server.sendContent("<div class='row'><span>Áp sạc (24.0 - 30.0 V)</span><input type='text' inputmode='decimal' name='chg_v' value='" + String(st.chargeVoltV, 1) + "'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><input type='number' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "'></div>");
   server.sendContent("<div class='row'><span>CS sạc hòa lưới (0 - 4000W)</span><input type='number' min='0' max='4000' step='50' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "'></div>");
-  server.sendContent("<span class='sec-title'>Lịch xả 1 (Ưu tiên MLMT / Ngày)</span><div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " + String(st.dis1Enabled ? "checked" : "") + "></div><div class='row'><span>Giờ xả 1 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d1_s' value='" + String(st.dis1StartHour) + "' style='width:52px'> <input type='number' min='0' max='23' name='d1_e' value='" + String(st.dis1EndHour) + "' style='width:52px'></div></div><div class='row'><span>Công suất xả 1 (0 - 4000W)</span><input type='number' min='0' max='4000' step='1' name='d1_w' value='" + String(st.dis1PowerW) + "'></div>");
-  server.sendContent("<span class='sec-title'>Lịch xả 2 (Chạy tải tối / Qua đêm)</span><div class='row'><span>Bật lịch xả 2</span><input type='checkbox' name='d2_en' value='1' " + String(st.dis2Enabled ? "checked" : "") + "></div><div class='row'><span>Giờ xả 2 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:52px'> <input type='number' min='0' max='23' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:52px'></div></div><div class='row'><span>Công suất xả 2 (0 - 4000W)</span><input type='number' min='0' max='4000' step='1' name='d2_w' value='" + String(st.dis2PowerW) + "'></div>");
-  server.sendContent("<span class='sec-title'>Ngưỡng & giới hạn chung</span><div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div><div class='row'><span>CS xả tối đa (0 - 4000W)</span><input type='number' min='0' max='4000' step='1' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div><div class='row'><span>Điện áp dừng xả (V)</span><input type='text' inputmode='decimal' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div><div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div><div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div><div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " + String(st.invertBatSign ? "checked" : "") + "></div><button class='act' type='submit'>Lưu & Gửi xuống thiết bị</button></form>");
+  server.sendContent("<span class='sec-title'>Điều khiển xả & tiết kiệm lưu trữ khi đi xa</span>");
+  server.sendContent("<div class='sub'>Mức xả mục tiêu theo giờ: <b>" + String(activeDisW) + " W</b> | " + lastDisCmdStatus + "</div>");
+  server.sendContent("<div class='row'><span>CS xả tối đa On-Grid (0 - 4000W)</span><input type='number' min='0' max='4000' step='10' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div>");
+  server.sendContent("<span class='sec-title'>Lịch xả 1 (7h - 16h: đặt 0W không lấy lưu trữ)</span><div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " + String(st.dis1Enabled ? "checked" : "") + "></div><div class='row'><span>Giờ xả 1 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d1_s' value='" + String(st.dis1StartHour) + "' style='width:52px'> <input type='number' min='0' max='23' name='d1_e' value='" + String(st.dis1EndHour) + "' style='width:52px'></div></div><div class='row'><span>Công suất xả 1 (0 - 4000W)</span><input type='number' min='0' max='4000' step='1' name='d1_w' value='" + String(st.dis1PowerW) + "'></div>");
+  server.sendContent("<span class='sec-title'>Lịch xả 2 (16h - 7h: xả tối đa On-Grid)</span><div class='row'><span>Bật lịch xả 2</span><input type='checkbox' name='d2_en' value='1' " + String(st.dis2Enabled ? "checked" : "") + "></div><div class='row'><span>Giờ xả 2 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:52px'> <input type='number' min='0' max='23' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:52px'></div></div><div class='row'><span>Công suất xả 2 (0 - 4000W)</span><input type='number' min='0' max='4000' step='1' name='d2_w' value='" + String(st.dis2PowerW) + "'></div>");
+  server.sendContent("<span class='sec-title'>Ngưỡng & giới hạn chung</span><div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div><div class='row'><span>Điện áp dừng xả (V)</span><input type='text' inputmode='decimal' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div><div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div><div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div><div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " + String(st.invertBatSign ? "checked" : "") + "></div><button class='act' type='submit'>Lưu & Gửi xuống thiết bị</button></form>");
 
   server.sendContent("<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Cập nhật OTA (.bin) qua trình duyệt</b><input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'><button class='act' type='submit'>Nạp OTA</button></form>");
   server.sendContent("<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');var cur=document.querySelector('.flow-panel');var nxt=d.querySelector('.flow-panel');if(cur&&nxt)cur.innerHTML=nxt.innerHTML;var m1=document.querySelector('.bms-card');var m2=d.querySelector('.bms-card');if(m1&&m2)m1.innerHTML=m2.innerHTML;var box1=document.querySelectorAll('.box')[0];var box2=d.querySelectorAll('.box')[0];if(box1&&box2)box1.innerHTML=box2.innerHTML;}).catch(function(){});},2000);</script></body></html>");
