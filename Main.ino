@@ -924,7 +924,7 @@ void sendMainPageStream() {
   int activeDisW = getActiveDischargePowerW();
 
   struct tm ti;
-  char clockBuf[16] = "17:28:00";
+  char clockBuf[16] = "17:34:00";
   if (getLocalTime(&ti, 10)) {
     snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
   }
@@ -1109,4 +1109,20 @@ void setup() {
   if (!st.rs485Connected) {
     scanRs485IdAndRegs();
   }
-  applySenergyChargeSettings(true
+  applySenergyChargeSettings(true);
+  applySenergyDischargeSchedules(true);
+  lastPoll = millis();
+}
+
+void loop() {
+  server.handleClient();
+
+  unsigned long now = millis();
+  if (now - lastPoll >= POLL_MS) {
+    lastPoll = now;
+    pollJKBMS();
+    pollSenergy();
+    st.staConnected = (WiFi.status() == WL_CONNECTED);
+    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  }
+}
