@@ -62,8 +62,8 @@ struct SystemState {
   float pvW = 0.0f;
   float pvV = 0.0f;
   float pvA = 0.0f;
-  int   pvRegIdx = 7;
-  float pvScale = 0.1f;
+  int   pvRegIdx = 11;
+  float pvScale = 0.05f;
 
   float gridW = 0.0f;
   float gridV = 238.0f;
@@ -409,7 +409,23 @@ void saveRs485BusConfigToFlash() {
   prefs.end();
 }
 
+void refreshLoadEstimateIfNeeded() {
+  if (st.loadW <= 0.5f) {
+    float batDisW = (st.batW < 0.0f) ? std::fabs(st.batW) : 0.0f;
+    float gridImpW = (st.gridW > 0.0f) ? st.gridW : 0.0f;
+    float estLoad = st.pvW + batDisW + gridImpW;
+    if (estLoad > 1.0f && estLoad <= 8000.0f) {
+      st.loadW = estLoad;
+    }
+  }
+  if (st.gridV > 50.0f) {
+    st.gridA = std::fabs(st.gridW) / st.gridV;
+    st.loadA = st.loadW / st.gridV;
+  }
+}
+
 void updateEnergyCounters() {
+  refreshLoadEstimateIfNeeded();
   unsigned long now = millis();
   if (lastEnergyTick == 0) {
     lastEnergyTick = now;
@@ -421,10 +437,6 @@ void updateEnergyCounters() {
 
   if (st.gridW > 0.0f) st.gridBuyKwhToday += (st.gridW / 1000.0f) * dtHours;
   if (st.loadW > 0.0f) st.loadKwhToday += (st.loadW / 1000.0f) * dtHours;
-  if (st.gridV > 50.0f) {
-    st.gridA = std::fabs(st.gridW) / st.gridV;
-    st.loadA = st.loadW / st.gridV;
-  }
 }
 
 void formatRaw1300Dump(const uint16_t* r, uint16_t count) {
@@ -444,7 +456,7 @@ void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t coun
   if (startReg == 0x1300 && count >= 10) {
     formatRaw1300Dump(r, count);
     int pIdx = clampI(st.pvRegIdx, 0, (int)count - 1);
-    float scl = (st.pvScale > 0.01f) ? st.pvScale : 0.1f;
+    float scl = (st.pvScale >= 0.01f) ? st.pvScale : 0.05f;
     float pvCandidate = (float)r[pIdx] * scl;
     if (pvCandidate >= 0.0f && pvCandidate <= 8000.0f) {
       st.pvW = pvCandidate;
@@ -483,6 +495,7 @@ void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t coun
   }
 
   st.pvA = (st.pvV > 10.0f) ? (st.pvW / st.pvV) : 0.0f;
+  refreshLoadEstimateIfNeeded();
 }
 
 void scanRs485IdAndRegs() {
@@ -533,9 +546,9 @@ void loadChargeSettingsFromFlash() {
   prefs.begin("senergy_cfg", true);
   st.rs485Baud     = DEFAULT_RS485_BAUD;
   st.senergyId     = DEFAULT_SENERGY_ID;
-  st.pvRegIdx      = clampI((int)prefs.getInt("pv_idx", 7), 0, 15);
-  st.pvScale       = prefs.getFloat("pv_scl", 0.1f);
-  if (st.pvScale <= 0.001f || st.pvScale > 10.0f) st.pvScale = 0.1f;
+  st.pvRegIdx      = clampI((int)prefs.getInt("pv_idx", 11), 0, 15);
+  st.pvScale       = prefs.getFloat("pv_scl", 0.05f);
+  if (st.pvScale < 0.01f || st.pvScale > 10.0f) st.pvScale = 0.05f;
 
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
@@ -884,10 +897,11 @@ void sendWebCss() {
 
 void sendMainPageStream() {
   updateBatteryCapacityCalc();
+  refreshLoadEstimateIfNeeded();
   int activeDisW = getActiveDischargePowerW();
 
   struct tm ti;
-  char clockBuf[16] = "16:15:00";
+  char clockBuf[16] = "16:57:00";
   if (getLocalTime(&ti, 10)) {
     snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
   }
@@ -934,7 +948,7 @@ void sendMainPageStream() {
   server.sendContent("<div class='h-wire grid'></div>");
   server.sendContent("<div class='inv-core'><div class='n-lbl' style='color:#86efac;font-weight:800'>SENERGY 4KW</div><div class='inv-ico'><div class='inv-scr'></div><div class='inv-dot'></div></div><div class='inv-temp'>" + String(st.invTempC, 1) + " °C</div><div class='inv-badge'>" + centerBadgeTxt + "</div></div>");
   server.sendContent("<div class='h-wire load'></div>");
-  server.sendContent("<div class='side-col'><div class='node-load'><div class='n-val' style='color:#fbbf24'>" + String(st.loadW, 0) + " W</div><div class='n-lbl'>Công suất sử dụng</div><div class='n-sub'>" + String(st.loadA, 1) + " A</div></div><div class='node-load'><div class='n-val' style='color:#fde68a'>" + String(st.loadKwhToday, 2) + " kWh</div><div class='n-lbl'>Tiêu thụ hôm nay</div></div></div>");
+  server.sendContent("<div class='side-col'><div class='node-load'><div class='n-val' style='color:#fbbf24'>" + String(st.loadW, 0) + " W</div><div class='n-lbl'>Công suất đang tiêu thụ</div><div class='n-sub'>" + String(st.loadA, 1) + " A</div></div><div class='node-load'><div class='n-val' style='color:#fde68a'>" + String(st.loadKwhToday, 2) + " kWh</div><div class='n-lbl'>Tiêu thụ hôm nay</div></div></div>");
   server.sendContent("</div>");
 
   server.sendContent("<div class='v-line bat'></div><div class='bat-flow'><div class='bat-pwr-top'>🔋 " + String(st.batW, 0) + " W</div><div class='bat-cols'><div><div class='bat-c-lg'>" + String(st.batV, 2) + " V</div><div class='n-lbl'>Điện áp</div><div class='bat-c-grn' style='margin-top:4px'>" + String(st.batA, 2) + " A</div><div class='n-lbl'>Dòng điện</div><div class='sub' style='margin-top:6px'><b>" + String(st.totalCapWh / 1000.0f, 1) + " kWh · " + String(st.batNominalAh, 0) + " Ah</b><div class='n-lbl'>Tổng dung lượng</div></div></div><div class='bat-cell-ico'>⚡</div><div style='text-align:right'><div class='bat-c-grn'>" + String(st.soc) + " %</div><div class='n-lbl'>Dung lượng</div><div class='bat-c-amb'>" + String(st.packTempC, 1) + " °C</div><div class='n-lbl'>Nhiệt độ</div><div class='sub' style='margin-top:6px'><b>" + String(st.remainCapWh / 1000.0f, 1) + " kWh · " + String(st.remainCapAh, 0) + " Ah</b><div class='n-lbl'>Còn lại / Dự kiến</div></div></div></div></div>");
@@ -949,7 +963,7 @@ void sendMainPageStream() {
 
   // Khối thiết lập sạc, 2 lịch xả & thanh ghi PV
   server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Thanh ghi PV & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Ah sạc đã lưu: <b>" + String(st.chargeAh) + " Ah</b></div>");
-  server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV từ block 0x1300</span><div class='row'><span>Chỉ số thanh ghi PV (0 - 15)</span><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "'></div><div class='row'><span>Hệ số nhân PV (Mặc định 0.1)</span><input type='number' step='0.05' min='0.05' max='10' name='pv_scl' value='" + String(st.pvScale, 2) + "'></div>");
+  server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV từ block 0x1300</span><div class='row'><span>Chỉ số thanh ghi PV (0 - 15)</span><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "'></div><div class='row'><span>Hệ số nhân PV (0.01 - 10.00)</span><input type='number' step='0.01' min='0.01' max='10' name='pv_scl' value='" + String(st.pvScale, 2) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div><div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>");
@@ -987,7 +1001,7 @@ void setupWeb() {
 
   server.on("/save", HTTP_POST, []() {
     if (server.hasArg("pv_idx"))     st.pvRegIdx     = clampI(server.arg("pv_idx").toInt(), 0, 15);
-    if (server.hasArg("pv_scl"))     st.pvScale      = clampF(server.arg("pv_scl").toFloat(), 0.05f, 10.0f);
+    if (server.hasArg("pv_scl"))     st.pvScale      = clampF(server.arg("pv_scl").toFloat(), 0.01f, 10.0f);
     if (server.hasArg("chg_v"))      st.chargeVoltV  = server.arg("chg_v").toFloat();
     if (server.hasArg("chg_ah"))     st.chargeAh     = server.arg("chg_ah").toInt();
     if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
