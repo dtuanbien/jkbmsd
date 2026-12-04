@@ -427,7 +427,6 @@ void saveRs485BusConfigToFlash() {
   prefs.putFloat("lod_escl", st.loadEstScale);
   prefs.end();
 }
-
 void refreshLoadEstimateIfNeeded() {
   if (st.loadW <= 0.5f) {
     float batDisW = (st.batW < 0.0f) ? std::fabs(st.batW) : 0.0f;
@@ -935,7 +934,6 @@ void sendWebCss() {
   server.sendContent("a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}");
   server.sendContent("a.sec{background:#334155}button.scan-btn{background:#0d9488}</style>");
 }
-
 void sendMainPageStream() {
   updateBatteryCapacityCalc();
   refreshLoadEstimateIfNeeded();
@@ -1008,7 +1006,6 @@ void sendMainPageStream() {
   server.sendContent("<div class='row'><span>Hệ số nhân Tải R2 (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='lod_scl' value='" + String(st.loadScale, 3) + "'></div>");
   server.sendContent("<div class='row'><span>Hệ số ước lượng Tải (0.50 - 1.50)</span><input type='text' inputmode='decimal' name='lod_escl' value='" + String(st.loadEstScale, 3) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
-}
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div><div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>");
   server.sendContent("<div class='row'><span>CS sạc hòa lưới (0 - 4000W)</span><b id='gridChgW_txt'>" + String(st.gridChargeMaxW) + " W</b></div><div class='row'><input id='gridChgW_rng' type='range' min='0' max='4000' step='50' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "' oninput='document.getElementById(\"gridChgW_txt\").innerText=this.value+\" W\"'></div>");
