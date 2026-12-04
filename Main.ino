@@ -1,5 +1,5 @@
 // ==========================================
-// 1. CẤU HÌNH WIFI & CAN (JK-BMS + SENERGY 4KW)
+// 1. CẤU HÌNH WIFI (JK-BMS + SENERGY 4KW RS485)
 // ==========================================
 #include <cmath>
 #include <WiFi.h>
@@ -7,7 +7,6 @@
 #include <WebServer.h>
 #include <Update.h>
 #include <HardwareSerial.h>
-#include "driver/twai.h"
 
 const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
 const char* DEFAULT_WIFI_PASS = "76767676";
@@ -18,26 +17,20 @@ const char* AP_PASS = "12345678";
 const char* TARGET_BMS_MAC = "c8:47:8c:10:79:7a";
 
 const unsigned long POLL_MS = 3000;
-const unsigned long CAN_MS  = 1000;
 
 // ==========================================
-// 2. CHÂN GIAO TIẾP PHẦN CỨNG
+// 2. CHÂN GIAO TIẾP PHẦN CỨNG (CHỈ RS485 + UART BMS)
 // ==========================================
-// Senergy RJ45: Pin 1 = RS485_A3, Pin 2 = RS485_B3, Pin 3 = GND_S
-//               Pin 4,8 = CAN_H, Pin 5,7 = CAN_L
+// Senergy RS485: RX = GPIO 27, TX = GPIO 26 (9600 bps, ID = 1)
 #define RS485_RX_PIN 27
 #define RS485_TX_PIN 26
 #define RS485_BAUD   9600
 #define SENERGY_ID   1
 
+// JK-BMS UART: RX = GPIO 16, TX = GPIO 17 (115200 bps)
 #define BMS_RX_PIN   16
 #define BMS_TX_PIN   17
 #define BMS_BAUD     115200
-
-// Module CAN 3.3V (SN65HVD230): 3.3V->3V3, GND->GND (+GND_S), TX->GPIO5, RX->GPIO4
-#define CAN_TX_PIN    GPIO_NUM_5
-#define CAN_RX_PIN    GPIO_NUM_4
-#define CAN_BAUD_KBPS 250   // Đổi thành 500 nếu Senergy đặt 500kbps
 
 // Thanh ghi Modbus Senergy 4kW
 #define REG_CHARGE_VOLT_X10 0x0105 // 28.0V -> ghi 280 (0.1V)
@@ -132,22 +125,13 @@ struct SystemState {
   uint8_t bmsMissCount = 0;
   bool   rs485Connected = false;
   String rs485Diag = "Chưa quét";
-  bool   canReady = false;
-  bool   canTxOk = false;
-  String canStateLabel = "CHƯA KHỞI TẠO";
   uint32_t rs485OkCount = 0;
+  uint32_t rs485TxCount = 0;
   uint8_t  rs485FailStreak = 0;
-  uint32_t canTxCount = 0;
-  uint32_t canRxCount = 0;
-  uint32_t canErrCount = 0;
-  uint32_t canTxErrCnt = 0;
-  uint32_t lastCanRxId = 0;
-  uint8_t  canBurstStep = 0;
 };
 
 SystemState st;
 unsigned long lastPoll = 0;
-unsigned long lastCan  = 0;
 unsigned long lastEnergyTick = 0;
 
 void updateBatteryCapacityCalc() {
@@ -310,160 +294,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. GIAO TIẾP CAN (TWAI) MƯỢT & ỔN ĐỊNH CHO SENERGY
-// ==========================================
-bool initCanBus() {
-  twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_NORMAL);
-  g_cfg.tx_queue_len = 32;
-  g_cfg.rx_queue_len = 32;
-
-  twai_timing_config_t t_cfg;
-  if (CAN_BAUD_KBPS == 250) {
-    twai_timing_config_t tmp = TWAI_TIMING_CONFIG_250KBITS();
-    t_cfg = tmp;
-  } else {
-    twai_timing_config_t tmp = TWAI_TIMING_CONFIG_500KBITS();
-    t_cfg = tmp;
-  }
-
-  twai_filter_config_t f_cfg = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-  if (twai_driver_install(&g_cfg, &t_cfg, &f_cfg) != ESP_OK) {
-    st.canStateLabel = "LỖI DRIVER";
-    return false;
-  }
-  if (twai_start() != ESP_OK) {
-    st.canStateLabel = "LỖI START";
-    return false;
-  }
-  st.canStateLabel = "SẴN SÀNG";
-  return true;
-}
-
-void recoverCanIfNeeded() {
-  twai_status_info_t info;
-  if (twai_get_status_info(&info) != ESP_OK) return;
-
-  st.canTxErrCnt = info.tx_error_counter;
-
-  if (info.state == TWAI_STATE_BUS_OFF) {
-    st.canErrCount++;
-    st.canStateLabel = "BUS-OFF (ĐANG HỒI PHỤC)";
-    twai_initiate_recovery();
-    delay(10);
-  }
-  if (info.state == TWAI_STATE_STOPPED) {
-    twai_start();
-  }
-}
-
-void pollCanRx() {
-  twai_message_t rx;
-  int drained = 0;
-  while (drained < 16 && twai_receive(&rx, 0) == ESP_OK) {
-    st.canRxCount++;
-    st.lastCanRxId = rx.identifier;
-    st.canTxOk = true;
-    drained++;
-  }
-}
-
-void sendCanFrames() {
-  if (!st.canReady) {
-    st.canTxOk = false;
-    st.canStateLabel = "LỖI KHỞI TẠO";
-    return;
-  }
-  recoverCanIfNeeded();
-
-  float targetChgV = (st.chargeVoltV > 20.0f) ? st.chargeVoltV : st.bmsPackOvpV;
-  float rawChgA    = st.bmsConnected ? minF((float)st.chargeAh, st.bmsReadChgMaxA) : (float)st.chargeAh;
-  float rawDisA    = st.bmsConnected ? minF(st.bmsMaxDischargeA, st.bmsReadDisMaxA) : st.bmsMaxDischargeA;
-
-  float safeChgA = clampF(rawChgA, 5.0f, 200.0f);
-  float safeDisA = clampF(rawDisA, 5.0f, 200.0f);
-
-  uint16_t chgV10 = (uint16_t)std::lround(clampF(targetChgV, 24.0f, 30.0f) * 10.0f);
-  int16_t  chgA10 = (int16_t)std::lround(safeChgA * 10.0f);
-  int16_t  disA10 = (int16_t)std::lround(safeDisA * 10.0f);
-
-  twai_message_t m351 = {};
-  m351.identifier = 0x351;
-  m351.data_length_code = 6;
-  m351.data[0] = chgV10 & 0xFF;
-  m351.data[1] = (chgV10 >> 8) & 0xFF;
-  m351.data[2] = chgA10 & 0xFF;
-  m351.data[3] = (chgA10 >> 8) & 0xFF;
-  m351.data[4] = disA10 & 0xFF;
-  m351.data[5] = (disA10 >> 8) & 0xFF;
-
-  uint16_t socVal = (uint16_t)clampI(st.soc, 1, 100);
-  uint16_t sohVal = 100;
-  twai_message_t m355 = {};
-  m355.identifier = 0x355;
-  m355.data_length_code = 4;
-  m355.data[0] = socVal & 0xFF;
-  m355.data[1] = (socVal >> 8) & 0xFF;
-  m355.data[2] = sohVal & 0xFF;
-  m355.data[3] = (sohVal >> 8) & 0xFF;
-
-  float useV = (st.batV > 10.0f) ? st.batV : 25.6f;
-  int16_t v100 = (int16_t)std::lround(useV * 100.0f);
-  int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
-  int16_t t10  = (int16_t)std::lround(st.packTempC * 10.0f);
-
-  twai_message_t m356 = {};
-  m356.identifier = 0x356;
-  m356.data_length_code = 6;
-  m356.data[0] = v100 & 0xFF;
-  m356.data[1] = (v100 >> 8) & 0xFF;
-  m356.data[2] = a10 & 0xFF;
-  m356.data[3] = (a10 >> 8) & 0xFF;
-  m356.data[4] = t10 & 0xFF;
-  m356.data[5] = (t10 >> 8) & 0xFF;
-
-  twai_message_t m359 = {};
-  m359.identifier = 0x359;
-  m359.data_length_code = 8;
-  m359.data[4] = 0xC0;
-
-  twai_message_t m35e = {};
-  m35e.identifier = 0x35E;
-  m35e.data_length_code = 8;
-  m35e.data[0] = 'P';
-  m35e.data[1] = 'Y';
-  m35e.data[2] = 'L';
-  m35e.data[3] = 'O';
-  m35e.data[4] = 'N';
-  m35e.data[5] = ' ';
-  m35e.data[6] = ' ';
-  m35e.data[7] = ' ';
-
-  st.canBurstStep = (uint8_t)((st.canBurstStep + 1) % 5);
-  int countToSend = (st.canTxErrCnt > 96) ? 2 : ((st.canBurstStep == 0) ? 5 : 3);
-  twai_message_t* frames[5] = {&m351, &m355, &m356, &m359, &m35e};
-
-  int sentOk = 0;
-  for (int idx = 0; idx < countToSend; idx++) {
-    if (twai_transmit(frames[idx], pdMS_TO_TICKS(10)) == ESP_OK) {
-      sentOk++;
-    }
-    delay(8);
-    pollCanRx();
-  }
-
-  bool busAcked = (st.canRxCount > 0) || (st.canTxErrCnt < 96 && sentOk == countToSend);
-  st.canTxOk = busAcked;
-  if (sentOk == countToSend) {
-    st.canTxCount++;
-    st.canStateLabel = (st.canTxErrCnt > 96) ? "THIẾU ACK BUS (LỖI D8)" : "ĐANG PHÁT MƯỢT";
-  } else {
-    st.canErrCount++;
-    st.canStateLabel = "PHÁT " + String(sentOk) + "/" + String(countToSend) + " KHUNG";
-  }
-}
-
-// ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW
+// 5. MODBUS RTU RS485 CHO SENERGY 4KW
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -490,6 +321,7 @@ int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 
   Serial485.write(frame, 8);
   Serial485.flush();
+  st.rs485TxCount++;
 
   size_t need = 5 + count * 2;
   uint8_t resp[160];
@@ -540,6 +372,7 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
 
     Serial485.write(frame, 8);
     Serial485.flush();
+    st.rs485TxCount++;
 
     uint8_t resp[8];
     size_t idx = 0;
@@ -738,7 +571,7 @@ void pollSenergy() {
 }
 
 // ==========================================
-// 7. GIAO TIẾP UART JK-BMS & GỬI DÒNG
+// 6. GIAO TIẾP UART JK-BMS & GỬI DÒNG
 // ==========================================
 void sendJKFrameWithCrc(uint8_t* frame, size_t lenWithoutCrc) {
   uint32_t sum = 0;
@@ -816,7 +649,7 @@ void pollJKBMS() {
 }
 
 // ==========================================
-// 8. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
+// 7. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
 // ==========================================
 void loadSavedWifi() {
   prefs.begin("solar_wifi", true);
@@ -855,7 +688,7 @@ void initWifiWithFallback() {
 }
 
 // ==========================================
-// 9. WEB GIÁM SÁT & ĐIỀU KHIỂN
+// 8. WEB GIÁM SÁT & ĐIỀU KHIỂN (RS485 + BMS)
 // ==========================================
 void sendWebCss(const String& centerBadgeBg) {
   server.sendContent("<style>*{box-sizing:border-box}body{font-family:sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:12px}");
@@ -876,8 +709,7 @@ void sendWebCss(const String& centerBadgeBg) {
   server.sendContent(".pill{display:inline-block;background:#064e3b;color:#6ee7b7;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;margin-top:4px}.cells{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}");
   server.sendContent(".c{background:#070d1a;border:1px solid #1e2d4a;border-radius:8px;padding:6px;text-align:center;font-size:11px}.c b{display:block;color:#38bdf8;font-size:13px;margin-top:2px}");
   server.sendContent(".box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:11px;margin-bottom:10px}.lbl{font-size:12px;color:#94a3b8}.sub{font-size:12px;color:#cbd5e1;margin-top:3px}");
-  server.sendContent(".can-box{background:#081426;border:1px solid #0284c7;border-radius:10px;padding:8px 10px;margin:6px 0;font-size:12px;color:#7dd3fc;font-weight:700}");
-  server.sendContent(".txerr-grid{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px;margin:8px 0}.txerr-item{background:#070d1a;border:1px solid #24365c;border-radius:8px;padding:7px;text-align:center}.txerr-item b{display:block;font-size:14px;color:#38bdf8;margin-top:2px}.txerr-item.err b{color:#f87171}");
+  server.sendContent(".rs-box{background:#081426;border:1px solid #0284c7;border-radius:10px;padding:8px 10px;margin:6px 0;font-size:12px;color:#7dd3fc;font-weight:700}");
   server.sendContent(".row{display:flex;justify-content:space-between;align-items:center;margin:7px 0;gap:8px}.sec-title{display:block;color:#38bdf8;margin:10px 0 4px 0;font-weight:700}");
   server.sendContent("input[type='number']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}input[type='range']{flex:1;accent-color:#38bdf8}input[type='checkbox']{width:18px;height:18px}");
   server.sendContent("a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}a.sec{background:#334155}</style>");
@@ -899,13 +731,9 @@ void sendMainPageStream() {
   }
 
   String centerBadgeTxt = st.rs485Connected
-    ? ("RS485 OK | TX:" + String(st.canTxCount) + " RX:" + String(st.canRxCount) + " ERR:" + String(st.canErrCount))
-    : (st.canTxOk ? ("CAN " + String(CAN_BAUD_KBPS) + "K | TX:" + String(st.canTxCount) + " RX:" + String(st.canRxCount) + " ERR:" + String(st.canErrCount))
-                  : ("CAN D8 / LỖI | TX:" + String(st.canTxCount) + " RX:" + String(st.canRxCount) + " ERR:" + String(st.canErrCount)));
-  String centerBadgeBg = st.rs485Connected ? "#16a34a" : (st.canTxOk ? "#0284c7" : "#dc2626");
-
-  char rxIdHex[16];
-  snprintf(rxIdHex, sizeof(rxIdHex), "0x%03lX", (unsigned long)st.lastCanRxId);
+    ? ("RS485 OK (" + String(st.rs485OkCount) + ")")
+    : ("RS485 CHỜ (" + String(st.rs485OkCount) + ")");
+  String centerBadgeBg = st.rs485Connected ? "#16a34a" : "#d97706";
 
   String netInfo = st.staConnected
     ? ("Wi-Fi: " + st.wifiSsid + " (" + st.activeIp + ")")
@@ -913,10 +741,7 @@ void sendMainPageStream() {
   String bmsInfo = st.bmsConnected
     ? ("JK-BMS UART: Sạc " + String((st.bmsMosChgOn || st.batA > 0.2f) ? "SẴN SÀNG" : "NGẮT") + " | Xả " + String((st.bmsMosDisOn || st.batA < -0.2f) ? "SẴN SÀNG" : "NGẮT"))
     : "JK-BMS UART: Chờ dữ liệu (GPIO 16/17)";
-  String canInfo = "CAN Pylon (" + String(CAN_BAUD_KBPS) + "kbps): " + st.canStateLabel +
-    " | TX: " + String(st.canTxCount) + " | RX: " + String(st.canRxCount) + " (" + String(rxIdHex) +
-    ") | ERR: " + String(st.canErrCount) + " | TEC: " + String(st.canTxErrCnt);
-  String rs485Info = "RS485 (OK:" + String(st.rs485OkCount) + "): " + st.rs485Diag;
+  String rs485Info = "RS485 Modbus RTU (9600bps, GPIO 26/27): " + st.rs485Diag + " | Gửi: " + String(st.rs485TxCount) + " | OK: " + String(st.rs485OkCount);
 
   String batStateTxt = (st.batA > 0.1f)
     ? ("Đang sạc +" + String(st.batA, 2) + "A")
@@ -940,7 +765,7 @@ void sendMainPageStream() {
   int socDeg = clampI(st.soc, 0, 100) * 360 / 100;
   server.sendContent("<div class='bms-card'><div class='bms-head'><b>BMS PIN LƯU TRỮ (8S 280Ah)</b><span class='lbl'>" + String(st.bmsConnected ? "1 khối" : "Chờ UART") + "</span></div><div class='lbl' style='text-align:center'>JK-BMS</div><div class='ring-wrap'><div class='ring' style='background:conic-gradient(#22c55e " + String(socDeg) + "deg,#1e293b 0deg)'><div class='ring-inner'><b style='font-size:17px'>" + String(st.soc) + "%</b><span class='v-sm'>SOC</span></div></div></div><div style='text-align:center'><span class='pill'>" + batStateTxt + "</span><div class='sub'>Lệch cell " + String(st.cellDeltaMv, 0) + " mV | Ngưỡng cắt sạc: " + String(st.bmsPackOvpV, 2) + "V</div></div><div class='cells'>" + cells + "</div></div>");
 
-  server.sendContent("<div class='box'><div class='lbl'>Trạng thái CAN, RS485, BMS & Mạng</div><div class='can-box'>" + canInfo + "</div><div class='txerr-grid'><div class='txerr-item'><span class='v-sm'>TX</span><b>" + String(st.canTxCount) + "</b></div><div class='txerr-item'><span class='v-sm'>RX</span><b>" + String(st.canRxCount) + "</b></div><div class='txerr-item err'><span class='v-sm'>ERR</span><b>" + String(st.canErrCount) + "</b></div><div class='txerr-item err'><span class='v-sm'>TEC</span><b>" + String(st.canTxErrCnt) + "</b></div></div><div class='sub'>" + rs485Info + "</div><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + netInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
+  server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Mạng</div><div class='rs-box'>" + rs485Info + "</div><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + netInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
 
   server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Ah sạc đã lưu: <b>" + String(st.chargeAh) + " Ah</b></div><span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
@@ -1055,8 +880,6 @@ void setup() {
   Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
   SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
 
-  st.canReady = initCanBus();
-
   loadChargeSettingsFromFlash();
   saveChargeSettingsToFlash();
   initWifiWithFallback();
@@ -1067,18 +890,12 @@ void setup() {
   applySenergyChargeSettings(true);
   applySenergyDischargeSchedules(true);
   lastPoll = millis();
-  lastCan  = millis();
 }
 
 void loop() {
   server.handleClient();
-  pollCanRx();
 
   unsigned long now = millis();
-  if (now - lastCan >= CAN_MS) {
-    lastCan = now;
-    sendCanFrames();
-  }
   if (now - lastPoll >= POLL_MS) {
     lastPoll = now;
     pollJKBMS();
