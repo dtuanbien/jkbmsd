@@ -1038,6 +1038,92 @@ void setup() {
   saveChargeSettingsToFlash();
   initWifiWithFallback();
   setupWeb();
+void setupWeb() {
+  server.on("/", HTTP_GET, []() {
+    sendMainPageStream();
+  });
+
+  server.on("/scan-rs485", HTTP_POST, []() {
+    scanRs485IdAndRegs();
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+
+  server.on("/save", HTTP_POST, []() {
+    if (server.hasArg("pv_idx"))     st.pvRegIdx     = clampI(server.arg("pv_idx").toInt(), 0, 15);
+    if (server.hasArg("pv_scl"))     st.pvScale      = clampF(parseDecimalFlexible(server.arg("pv_scl"), st.pvScale), 0.01f, 10.0f);
+    if (server.hasArg("pv_off"))     st.pvOffsetW    = clampF(parseDecimalFlexible(server.arg("pv_off"), st.pvOffsetW), -500.0f, 500.0f);
+    if (server.hasArg("pv_cut"))     st.pvLowCutW    = clampF(parseDecimalFlexible(server.arg("pv_cut"), st.pvLowCutW), 0.0f, 500.0f);
+    if (server.hasArg("grd_scl"))    st.gridScale    = clampF(parseDecimalFlexible(server.arg("grd_scl"), st.gridScale), 0.01f, 10.0f);
+    if (server.hasArg("lod_scl"))    st.loadScale    = clampF(parseDecimalFlexible(server.arg("lod_scl"), st.loadScale), 0.01f, 10.0f);
+    if (server.hasArg("lod_escl"))   st.loadEstScale = clampF(parseDecimalFlexible(server.arg("lod_escl"), st.loadEstScale), 0.5f, 1.5f);
+    if (server.hasArg("chg_v"))      st.chargeVoltV  = parseDecimalFlexible(server.arg("chg_v"), st.chargeVoltV);
+    if (server.hasArg("chg_ah"))     st.chargeAh     = server.arg("chg_ah").toInt();
+    if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
+    st.invertBatSign = server.hasArg("inv_sign");
+
+    st.dis1Enabled = server.hasArg("d1_en");
+    if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
+    if (server.hasArg("d1_e")) st.dis1EndHour   = server.arg("d1_e").toInt();
+    if (server.hasArg("d1_w")) st.dis1PowerW    = server.arg("d1_w").toInt();
+
+    st.dis2Enabled = server.hasArg("d2_en");
+    if (server.hasArg("d2_s")) st.dis2StartHour = server.arg("d2_s").toInt();
+    if (server.hasArg("d2_e")) st.dis2EndHour   = server.arg("d2_e").toInt();
+    if (server.hasArg("d2_w")) st.dis2PowerW    = server.arg("d2_w").toInt();
+
+    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = server.arg("dis_max_w").toInt();
+    if (server.hasArg("dis_cut_v")) st.invDischargeCutV = parseDecimalFlexible(server.arg("dis_cut_v"), st.invDischargeCutV);
+    if (server.hasArg("exp_w"))     st.gridExportLimitW = server.arg("exp_w").toInt();
+    if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = parseDecimalFlexible(server.arg("bms_ca"), st.bmsMaxChargeA);
+    if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = parseDecimalFlexible(server.arg("bms_da"), st.bmsMaxDischargeA);
+
+    saveChargeSettingsToFlash();
+    saveEnergyStatsToFlash();
+    applySenergyChargeSettings(true);
+    applySenergyDischargeSchedules(true);
+    applyJKBmsCurrentLimits();
+
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+
+  server.on("/wifi", HTTP_GET, []() {
+    server.send(200, "text/html; charset=utf-8", renderWifiPage());
+  });
+
+  server.on("/wifi-save", HTTP_POST, []() {
+    String newSsid = server.arg("ssid");
+    String newPass = server.arg("pass");
+    newSsid.trim();
+    if (newSsid.length() > 0) {
+      saveWifiToFlash(newSsid, newPass);
+      server.send(200, "text/html; charset=utf-8",
+        "<h3>Đã lưu Wi-Fi mới! ESP32 đang khởi động lại...</h3><p>Hãy đợi 10-15 giây rồi kiểm tra kết nối.</p>");
+      delay(1000);
+      ESP.restart();
+    } else {
+      server.send(400, "text/plain; charset=utf-8", "Tên Wi-Fi không được để trống.");
+    }
+  });
+
+  server.on("/update", HTTP_POST, []() {
+    server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Lỗi" : "OTA Thành công, đang khởi động lại...");
+    delay(1000);
+    ESP.restart();
+  }, []() {
+    HTTPUpload& up = server.upload();
+    if (up.status == UPLOAD_FILE_START) {
+      Update.begin(UPDATE_SIZE_UNKNOWN);
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+      Update.write(up.buf, up.currentSize);
+    } else if (up.status == UPLOAD_FILE_END) {
+      Update.end(true);
+    }
+  });
+
+  server.begin();
+}
 
   pollJKBMS();
   pollSenergy();
