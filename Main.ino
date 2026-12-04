@@ -1007,3 +1007,35 @@ void sendMainPageStream() {
   server.sendContent("<div class='row'><span>Hệ số ước lượng Tải (0.50 - 1.50)</span><input type='text' inputmode='decimal' name='lod_escl' value='" + String(st.loadEstScale, 3) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
 }
+void setup() {
+  Serial.begin(115200);
+  loadChargeSettingsFromFlash();
+  Serial485.begin(DEFAULT_RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+
+  saveChargeSettingsToFlash();
+  initWifiWithFallback();
+  setupWeb();
+
+  pollJKBMS();
+  pollSenergy();
+  if (!st.rs485Connected) {
+    scanRs485IdAndRegs();
+  }
+  applySenergyChargeSettings(true);
+  applySenergyDischargeSchedules(true);
+  lastPoll = millis();
+}
+
+void loop() {
+  server.handleClient();
+
+  unsigned long now = millis();
+  if (now - lastPoll >= POLL_MS) {
+    lastPoll = now;
+    pollJKBMS();
+    pollSenergy();
+    st.staConnected = (WiFi.status() == WL_CONNECTED);
+    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  }
+}
