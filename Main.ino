@@ -16,7 +16,7 @@ const char* AP_PASS = "12345678";
 
 const char* TARGET_BMS_MAC = "c8:47:8c:10:79:7a";
 
-const unsigned long POLL_MS = 3000;
+const unsigned long POLL_MS = 2000;
 
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG (CHỈ RS485 + UART BMS)
@@ -55,6 +55,15 @@ static inline float minF(float a, float b) { return (a < b) ? a : b; }
 static inline float maxF(float a, float b) { return (a > b) ? a : b; }
 static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(hi, v)); }
 
+float parseDecimalFlexible(String raw, float fallbackVal) {
+  raw.trim();
+  raw.replace(",", ".");
+  if (raw.length() == 0) return fallbackVal;
+  float v = raw.toFloat();
+  if (!std::isfinite(v)) return fallbackVal;
+  return v;
+}
+
 // ==========================================
 // 3. DỮ LIỆU ĐO ĐẠC, SẠC & 2 LỊCH XẢ (8S 280AH)
 // ==========================================
@@ -63,7 +72,9 @@ struct SystemState {
   float pvV = 0.0f;
   float pvA = 0.0f;
   int   pvRegIdx = 11;
-  float pvScale = 0.05f;
+  float pvScale = 0.03f;
+  float pvOffsetW = 0.0f;
+  float pvLowCutW = 25.0f;
 
   float gridW = 0.0f;
   float gridV = 238.0f;
@@ -318,7 +329,7 @@ uint16_t modbusCRC(const uint8_t* p, size_t len) {
   return crc;
 }
 
-int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out, unsigned long timeoutMs = 350) {
+int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out, unsigned long timeoutMs = 240) {
   while (Serial485.available()) Serial485.read();
   uint8_t frame[8] = {
     id, 0x03,
@@ -358,12 +369,12 @@ int readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out, unsign
   return 0;
 }
 
-bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out, int* lastCode, unsigned long timeoutMs = 450) {
+bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out, int* lastCode, unsigned long timeoutMs = 260) {
   for (int attempt = 0; attempt < 2; attempt++) {
     int rc = readRegsOnce(id, reg, count, out, timeoutMs);
     if (lastCode) *lastCode = rc;
     if (rc == 0) return true;
-    delay(30);
+    delay(20);
   }
   return false;
 }
@@ -388,14 +399,14 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
     uint8_t resp[8];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < 8 && (millis() - t0) < 400) {
+    while (idx < 8 && (millis() - t0) < 350) {
       if (Serial485.available()) {
         resp[idx++] = Serial485.read();
         t0 = millis();
       }
     }
     if (idx == 8 && resp[0] == id && resp[1] == 0x06) return true;
-    delay(30);
+    delay(25);
   }
   return false;
 }
@@ -406,6 +417,8 @@ void saveRs485BusConfigToFlash() {
   prefs.putInt("rs_id", (int)st.senergyId);
   prefs.putInt("pv_idx", st.pvRegIdx);
   prefs.putFloat("pv_scl", st.pvScale);
+  prefs.putFloat("pv_off", st.pvOffsetW);
+  prefs.putFloat("pv_cut", st.pvLowCutW);
   prefs.end();
 }
 
@@ -452,15 +465,22 @@ void formatRaw1300Dump(const uint16_t* r, uint16_t count) {
   st.raw1300Dump = s;
 }
 
+float computePvPowerFromRaw(uint16_t rawVal) {
+  float scl = clampF(st.pvScale, 0.01f, 10.0f);
+  float val = ((float)rawVal * scl) + st.pvOffsetW;
+  if (val < 0.0f) val = 0.0f;
+  if (st.pvLowCutW > 0.0f && val < st.pvLowCutW) {
+    val = val * 0.25f;
+    if (val < 2.0f) val = 0.0f;
+  }
+  return clampF(val, 0.0f, 8000.0f);
+}
+
 void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t count) {
   if (startReg == 0x1300 && count >= 10) {
     formatRaw1300Dump(r, count);
     int pIdx = clampI(st.pvRegIdx, 0, (int)count - 1);
-    float scl = (st.pvScale >= 0.01f) ? st.pvScale : 0.05f;
-    float pvCandidate = (float)r[pIdx] * scl;
-    if (pvCandidate >= 0.0f && pvCandidate <= 8000.0f) {
-      st.pvW = pvCandidate;
-    }
+    st.pvW = computePvPowerFromRaw(r[pIdx]);
 
     int16_t gw = (int16_t)r[1];
     if (std::abs(gw) <= 8000) st.gridW = (float)gw;
@@ -510,7 +530,7 @@ void scanRs485IdAndRegs() {
     for (size_t rIdx = 0; rIdx < NUM_SCAN_REGS; rIdx++) {
       uint16_t reg = SCAN_REGS[rIdx];
       uint16_t cnt = (reg == 0x1300) ? 16 : ((reg == 0x0000) ? 10 : 8);
-      if (readRegsOnce(id, reg, cnt, r, 260) == 0) {
+      if (readRegsOnce(id, reg, cnt, r, 220) == 0) {
         char item[48];
         snprintf(item, sizeof(item), "9600bps ID=%u @0x%04X", id, reg);
         if (hits.length() > 0) hits += " | ";
@@ -547,8 +567,9 @@ void loadChargeSettingsFromFlash() {
   st.rs485Baud     = DEFAULT_RS485_BAUD;
   st.senergyId     = DEFAULT_SENERGY_ID;
   st.pvRegIdx      = clampI((int)prefs.getInt("pv_idx", 11), 0, 15);
-  st.pvScale       = prefs.getFloat("pv_scl", 0.05f);
-  if (st.pvScale < 0.01f || st.pvScale > 10.0f) st.pvScale = 0.05f;
+  st.pvScale       = clampF(prefs.getFloat("pv_scl", 0.03f), 0.01f, 10.0f);
+  st.pvOffsetW     = clampF(prefs.getFloat("pv_off", 0.0f), -500.0f, 500.0f);
+  st.pvLowCutW     = clampF(prefs.getFloat("pv_cut", 25.0f), 0.0f, 500.0f);
 
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
@@ -581,6 +602,8 @@ void saveChargeSettingsToFlash() {
   prefs.putInt("rs_id", (int)DEFAULT_SENERGY_ID);
   prefs.putInt("pv_idx", st.pvRegIdx);
   prefs.putFloat("pv_scl", st.pvScale);
+  prefs.putFloat("pv_off", st.pvOffsetW);
+  prefs.putFloat("pv_cut", st.pvLowCutW);
   prefs.putFloat("chg_v", st.chargeVoltV);
   prefs.putInt("chg_ah", st.chargeAh);
   prefs.putInt("grid_chg_w", st.gridChargeMaxW);
@@ -738,7 +761,7 @@ void applyJKBmsCurrentLimits() {
     0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00
   };
   sendJKFrameWithCrc(cmdChg, 19);
-  delay(30);
+  delay(25);
 
   uint8_t cmdDis[21] = {
     0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
@@ -761,7 +784,7 @@ bool readJKOnce(uint8_t* buf, size_t cap, size_t* outLen) {
 
   size_t len = 0;
   unsigned long t0 = millis();
-  while (len < cap && (millis() - t0) < 260) {
+  while (len < cap && (millis() - t0) < 220) {
     if (SerialBMS.available()) {
       buf[len++] = SerialBMS.read();
       t0 = millis();
@@ -776,7 +799,7 @@ void pollJKBMS() {
   size_t len = 0;
   bool ok = readJKOnce(buf, sizeof(buf), &len);
   if (!ok) {
-    delay(25);
+    delay(20);
     ok = readJKOnce(buf, sizeof(buf), &len);
   }
   if (ok) {
@@ -889,7 +912,7 @@ void sendWebCss() {
   server.sendContent(".scan-box{background:#111827;border:1px dashed #475569;border-radius:8px;padding:8px 10px;margin:6px 0;font-size:11px;color:#e2e8f0;word-break:break-word;font-family:monospace}");
   server.sendContent(".row{display:flex;justify-content:space-between;align-items:center;margin:7px 0;gap:8px}");
   server.sendContent(".sec-title{display:block;color:#38bdf8;margin:10px 0 4px 0;font-weight:700}");
-  server.sendContent("input[type='number']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}");
+  server.sendContent("input[type='number'],input[type='text']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}");
   server.sendContent("input[type='range']{flex:1;accent-color:#38bdf8}input[type='checkbox']{width:18px;height:18px}");
   server.sendContent("a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}");
   server.sendContent("a.sec{background:#334155}button.scan-btn{background:#0d9488}</style>");
@@ -901,7 +924,7 @@ void sendMainPageStream() {
   int activeDisW = getActiveDischargePowerW();
 
   struct tm ti;
-  char clockBuf[16] = "16:57:00";
+  char clockBuf[16] = "17:28:00";
   if (getLocalTime(&ti, 10)) {
     snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
   }
@@ -934,10 +957,8 @@ void sendMainPageStream() {
   sendWebCss();
   server.sendContent("</head><body>");
 
-  // Header
   server.sendContent("<div class='hdr'><div class='hdr-top'><div class='brand'><span class='tag-lux'>LUX</span><span>ĐIỆN NLMT HỆ CÒ</span></div><div class='pill-live'>● Trực tiếp</div></div><div class='hdr-sub'><span class='pill-hw'>HW SENERGY-4K-RS485</span><span>" + netInfo + "</span></div></div>");
 
-  // Sơ đồ luồng công suất kiểu ngang (không UPS, không nút Sạc AC)
   server.sendContent("<div class='flow-panel'>");
   server.sendContent("<div class='flow-top-bar'><div class='clk-pill'>● " + String(clockBuf) + "</div></div>");
 
@@ -954,16 +975,17 @@ void sendMainPageStream() {
   server.sendContent("<div class='v-line bat'></div><div class='bat-flow'><div class='bat-pwr-top'>🔋 " + String(st.batW, 0) + " W</div><div class='bat-cols'><div><div class='bat-c-lg'>" + String(st.batV, 2) + " V</div><div class='n-lbl'>Điện áp</div><div class='bat-c-grn' style='margin-top:4px'>" + String(st.batA, 2) + " A</div><div class='n-lbl'>Dòng điện</div><div class='sub' style='margin-top:6px'><b>" + String(st.totalCapWh / 1000.0f, 1) + " kWh · " + String(st.batNominalAh, 0) + " Ah</b><div class='n-lbl'>Tổng dung lượng</div></div></div><div class='bat-cell-ico'>⚡</div><div style='text-align:right'><div class='bat-c-grn'>" + String(st.soc) + " %</div><div class='n-lbl'>Dung lượng</div><div class='bat-c-amb'>" + String(st.packTempC, 1) + " °C</div><div class='n-lbl'>Nhiệt độ</div><div class='sub' style='margin-top:6px'><b>" + String(st.remainCapWh / 1000.0f, 1) + " kWh · " + String(st.remainCapAh, 0) + " Ah</b><div class='n-lbl'>Còn lại / Dự kiến</div></div></div></div></div>");
   server.sendContent("</div>");
 
-  // Khối BMS Pin lưu trữ
   int socDeg = clampI(st.soc, 0, 100) * 360 / 100;
   server.sendContent("<div class='bms-card'><div class='bms-head'><b>BMS PIN LƯU TRỮ (8S 280Ah)</b><span class='lbl'>" + String(st.bmsConnected ? "1 khối" : "Chờ UART") + "</span></div><div class='lbl' style='text-align:center'>Pin 280Ah (RS485 / UART)</div><div class='ring-wrap'><div class='ring' style='background:conic-gradient(#22c55e " + String(socDeg) + "deg,#1e293b 0deg)'><div class='ring-inner'><b style='font-size:17px'>" + String(st.soc) + "%</b><span class='n-lbl'>SOC</span></div></div></div><div style='text-align:center'><span class='pill'>" + batStateTxt + "</span><div class='sub'>Lệch cell " + String(st.cellDeltaMv, 0) + " mV | Ngưỡng cắt sạc: " + String(st.bmsPackOvpV, 2) + "V</div></div><div class='cells'>" + cells + "</div></div>");
 
-  // Khối trạng thái & dò thanh ghi 0x1300
   server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Dò thanh ghi PV (0x1300)</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Raw 0x1300 (R0..R15):</b><br>" + st.raw1300Dump + "</div><div class='scan-box'><b>Quét 9600bps:</b> " + st.rs485ScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Quét lại RS485 (9600bps) ngay</button></form><div class='sub'>" + bmsInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
 
-  // Khối thiết lập sạc, 2 lịch xả & thanh ghi PV
   server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Thanh ghi PV & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Ah sạc đã lưu: <b>" + String(st.chargeAh) + " Ah</b></div>");
-  server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV từ block 0x1300</span><div class='row'><span>Chỉ số thanh ghi PV (0 - 15)</span><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "'></div><div class='row'><span>Hệ số nhân PV (0.01 - 10.00)</span><input type='number' step='0.01' min='0.01' max='10' name='pv_scl' value='" + String(st.pvScale, 2) + "'></div>");
+  server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV từ block 0x1300</span>");
+  server.sendContent("<div class='row'><span>Chỉ số thanh ghi PV (0 - 15)</span><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "'></div>");
+  server.sendContent("<div class='row'><span>Hệ số nhân PV (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='pv_scl' value='" + String(st.pvScale, 2) + "'></div>");
+  server.sendContent("<div class='row'><span>Bù lệch PV (W, có thể âm)</span><input type='text' inputmode='decimal' name='pv_off' value='" + String(st.pvOffsetW, 0) + "'></div>");
+  server.sendContent("<div class='row'><span>Ngưỡng lọc nền PV tối (W)</span><input type='text' inputmode='decimal' name='pv_cut' value='" + String(st.pvLowCutW, 0) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div><div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>");
@@ -1001,8 +1023,10 @@ void setupWeb() {
 
   server.on("/save", HTTP_POST, []() {
     if (server.hasArg("pv_idx"))     st.pvRegIdx     = clampI(server.arg("pv_idx").toInt(), 0, 15);
-    if (server.hasArg("pv_scl"))     st.pvScale      = clampF(server.arg("pv_scl").toFloat(), 0.01f, 10.0f);
-    if (server.hasArg("chg_v"))      st.chargeVoltV  = server.arg("chg_v").toFloat();
+    if (server.hasArg("pv_scl"))     st.pvScale      = clampF(parseDecimalFlexible(server.arg("pv_scl"), st.pvScale), 0.01f, 10.0f);
+    if (server.hasArg("pv_off"))     st.pvOffsetW    = clampF(parseDecimalFlexible(server.arg("pv_off"), st.pvOffsetW), -500.0f, 500.0f);
+    if (server.hasArg("pv_cut"))     st.pvLowCutW    = clampF(parseDecimalFlexible(server.arg("pv_cut"), st.pvLowCutW), 0.0f, 500.0f);
+    if (server.hasArg("chg_v"))      st.chargeVoltV  = parseDecimalFlexible(server.arg("chg_v"), st.chargeVoltV);
     if (server.hasArg("chg_ah"))     st.chargeAh     = server.arg("chg_ah").toInt();
     if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
     st.invertBatSign = server.hasArg("inv_sign");
@@ -1018,10 +1042,10 @@ void setupWeb() {
     if (server.hasArg("d2_w")) st.dis2PowerW    = server.arg("d2_w").toInt();
 
     if (server.hasArg("dis_max_w")) st.invDischargeMaxW = server.arg("dis_max_w").toInt();
-    if (server.hasArg("dis_cut_v")) st.invDischargeCutV = server.arg("dis_cut_v").toFloat();
+    if (server.hasArg("dis_cut_v")) st.invDischargeCutV = parseDecimalFlexible(server.arg("dis_cut_v"), st.invDischargeCutV);
     if (server.hasArg("exp_w"))     st.gridExportLimitW = server.arg("exp_w").toInt();
-    if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = server.arg("bms_ca").toFloat();
-    if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = server.arg("bms_da").toFloat();
+    if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = parseDecimalFlexible(server.arg("bms_ca"), st.bmsMaxChargeA);
+    if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = parseDecimalFlexible(server.arg("bms_da"), st.bmsMaxDischargeA);
 
     saveChargeSettingsToFlash();
     saveEnergyStatsToFlash();
@@ -1085,20 +1109,4 @@ void setup() {
   if (!st.rs485Connected) {
     scanRs485IdAndRegs();
   }
-  applySenergyChargeSettings(true);
-  applySenergyDischargeSchedules(true);
-  lastPoll = millis();
-}
-
-void loop() {
-  server.handleClient();
-
-  unsigned long now = millis();
-  if (now - lastPoll >= POLL_MS) {
-    lastPoll = now;
-    pollJKBMS();
-    pollSenergy();
-    st.staConnected = (WiFi.status() == WL_CONNECTED);
-    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-  }
-}
+  applySenergyChargeSettings(true
