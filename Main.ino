@@ -1029,3 +1029,22 @@ void loop() {
     st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
   }
 }
+void setup() {
+  Serial.begin(115200);
+  loadChargeSettingsFromFlash();
+  Serial485.begin(DEFAULT_RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+
+  saveChargeSettingsToFlash();
+  initWifiWithFallback();
+  setupWeb();
+
+  pollJKBMS();
+  pollSenergy();
+  if (!st.rs485Connected) {
+    scanRs485IdAndRegs();
+  }
+  applySenergyChargeSettings(true);
+  applySenergyDischargeSchedules(true);
+  lastPoll = millis();
+}
