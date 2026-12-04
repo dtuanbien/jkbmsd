@@ -71,8 +71,8 @@ struct SystemState {
   float pvW = 0.0f;
   float pvV = 0.0f;
   float pvA = 0.0f;
-  int   pvRegIdx = 11;
-  float pvScale = 0.03f;
+  int   pvRegIdx = 9;
+  float pvScale = 0.01f;
   float pvOffsetW = 0.0f;
   float pvLowCutW = 25.0f;
 
@@ -84,7 +84,8 @@ struct SystemState {
   float gridBuyKwhToday = 0.0f;
 
   float loadW = 0.0f;
-  float loadScale = 0.088f;
+  float loadScale = 0.1f;
+  float loadEstScale = 0.905f;
   float loadA = 0.0f;
   float loadKwhToday = 0.0f;
 
@@ -423,6 +424,7 @@ void saveRs485BusConfigToFlash() {
   prefs.putFloat("pv_cut", st.pvLowCutW);
   prefs.putFloat("grd_scl", st.gridScale);
   prefs.putFloat("lod_scl", st.loadScale);
+  prefs.putFloat("lod_escl", st.loadEstScale);
   prefs.end();
 }
 
@@ -430,7 +432,8 @@ void refreshLoadEstimateIfNeeded() {
   if (st.loadW <= 0.5f) {
     float batDisW = (st.batW < 0.0f) ? std::fabs(st.batW) : 0.0f;
     float gridImpW = (st.gridW > 0.0f) ? st.gridW : 0.0f;
-    float estLoad = st.pvW + batDisW + gridImpW;
+    float estScl = clampF(st.loadEstScale, 0.5f, 1.5f);
+    float estLoad = (st.pvW + batDisW + gridImpW) * estScl;
     if (estLoad > 1.0f && estLoad <= 8000.0f) {
       st.loadW = estLoad;
     }
@@ -575,12 +578,13 @@ void loadChargeSettingsFromFlash() {
   prefs.begin("senergy_cfg", true);
   st.rs485Baud     = DEFAULT_RS485_BAUD;
   st.senergyId     = DEFAULT_SENERGY_ID;
-  st.pvRegIdx      = clampI((int)prefs.getInt("pv_idx", 11), 0, 15);
-  st.pvScale       = clampF(prefs.getFloat("pv_scl", 0.03f), 0.01f, 10.0f);
+  st.pvRegIdx      = clampI((int)prefs.getInt("pv_idx", 9), 0, 15);
+  st.pvScale       = clampF(prefs.getFloat("pv_scl", 0.01f), 0.01f, 10.0f);
   st.pvOffsetW     = clampF(prefs.getFloat("pv_off", 0.0f), -500.0f, 500.0f);
   st.pvLowCutW     = clampF(prefs.getFloat("pv_cut", 25.0f), 0.0f, 500.0f);
   st.gridScale     = clampF(prefs.getFloat("grd_scl", 0.1f), 0.01f, 10.0f);
-  st.loadScale     = clampF(prefs.getFloat("lod_scl", 0.088f), 0.01f, 10.0f);
+  st.loadScale     = clampF(prefs.getFloat("lod_scl", 0.1f), 0.01f, 10.0f);
+  st.loadEstScale  = clampF(prefs.getFloat("lod_escl", 0.905f), 0.5f, 1.5f);
 
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
@@ -617,6 +621,7 @@ void saveChargeSettingsToFlash() {
   prefs.putFloat("pv_cut", st.pvLowCutW);
   prefs.putFloat("grd_scl", st.gridScale);
   prefs.putFloat("lod_scl", st.loadScale);
+  prefs.putFloat("lod_escl", st.loadEstScale);
   prefs.putFloat("chg_v", st.chargeVoltV);
   prefs.putInt("chg_ah", st.chargeAh);
   prefs.putInt("grid_chg_w", st.gridChargeMaxW);
@@ -937,7 +942,7 @@ void sendMainPageStream() {
   int activeDisW = getActiveDischargePowerW();
 
   struct tm ti;
-  char clockBuf[16] = "18:50:00";
+  char clockBuf[16] = "19:00:00";
   if (getLocalTime(&ti, 10)) {
     snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
   }
@@ -1000,7 +1005,8 @@ void sendMainPageStream() {
   server.sendContent("<div class='row'><span>Bù lệch PV (W, có thể âm)</span><input type='text' inputmode='decimal' name='pv_off' value='" + String(st.pvOffsetW, 0) + "'></div>");
   server.sendContent("<div class='row'><span>Ngưỡng lọc nền PV tối (W)</span><input type='text' inputmode='decimal' name='pv_cut' value='" + String(st.pvLowCutW, 0) + "'></div>");
   server.sendContent("<div class='row'><span>Hệ số nhân Lưới (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='grd_scl' value='" + String(st.gridScale, 3) + "'></div>");
-  server.sendContent("<div class='row'><span>Hệ số nhân Tải (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='lod_scl' value='" + String(st.loadScale, 3) + "'></div>");
+  server.sendContent("<div class='row'><span>Hệ số nhân Tải R2 (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='lod_scl' value='" + String(st.loadScale, 3) + "'></div>");
+  server.sendContent("<div class='row'><span>Hệ số ước lượng Tải (0.50 - 1.50)</span><input type='text' inputmode='decimal' name='lod_escl' value='" + String(st.loadEstScale, 3) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
   server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div><div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>");
@@ -1043,6 +1049,7 @@ void setupWeb() {
     if (server.hasArg("pv_cut"))     st.pvLowCutW    = clampF(parseDecimalFlexible(server.arg("pv_cut"), st.pvLowCutW), 0.0f, 500.0f);
     if (server.hasArg("grd_scl"))    st.gridScale    = clampF(parseDecimalFlexible(server.arg("grd_scl"), st.gridScale), 0.01f, 10.0f);
     if (server.hasArg("lod_scl"))    st.loadScale    = clampF(parseDecimalFlexible(server.arg("lod_scl"), st.loadScale), 0.01f, 10.0f);
+    if (server.hasArg("lod_escl"))   st.loadEstScale = clampF(parseDecimalFlexible(server.arg("lod_escl"), st.loadEstScale), 0.5f, 1.5f);
     if (server.hasArg("chg_v"))      st.chargeVoltV  = parseDecimalFlexible(server.arg("chg_v"), st.chargeVoltV);
     if (server.hasArg("chg_ah"))     st.chargeAh     = server.arg("chg_ah").toInt();
     if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
@@ -1050,96 +1057,4 @@ void setupWeb() {
 
     st.dis1Enabled = server.hasArg("d1_en");
     if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
-    if (server.hasArg("d1_e")) st.dis1EndHour   = server.arg("d1_e").toInt();
-    if (server.hasArg("d1_w")) st.dis1PowerW    = server.arg("d1_w").toInt();
-
-    st.dis2Enabled = server.hasArg("d2_en");
-    if (server.hasArg("d2_s")) st.dis2StartHour = server.arg("d2_s").toInt();
-    if (server.hasArg("d2_e")) st.dis2EndHour   = server.arg("d2_e").toInt();
-    if (server.hasArg("d2_w")) st.dis2PowerW    = server.arg("d2_w").toInt();
-
-    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = server.arg("dis_max_w").toInt();
-    if (server.hasArg("dis_cut_v")) st.invDischargeCutV = parseDecimalFlexible(server.arg("dis_cut_v"), st.invDischargeCutV);
-    if (server.hasArg("exp_w"))     st.gridExportLimitW = server.arg("exp_w").toInt();
-    if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = parseDecimalFlexible(server.arg("bms_ca"), st.bmsMaxChargeA);
-    if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = parseDecimalFlexible(server.arg("bms_da"), st.bmsMaxDischargeA);
-
-    saveChargeSettingsToFlash();
-    saveEnergyStatsToFlash();
-    applySenergyChargeSettings(true);
-    applySenergyDischargeSchedules(true);
-    applyJKBmsCurrentLimits();
-
-    server.sendHeader("Location", "/");
-    server.send(303);
-  });
-
-  server.on("/wifi", HTTP_GET, []() {
-    server.send(200, "text/html; charset=utf-8", renderWifiPage());
-  });
-
-  server.on("/wifi-save", HTTP_POST, []() {
-    String newSsid = server.arg("ssid");
-    String newPass = server.arg("pass");
-    newSsid.trim();
-    if (newSsid.length() > 0) {
-      saveWifiToFlash(newSsid, newPass);
-      server.send(200, "text/html; charset=utf-8",
-        "<h3>Đã lưu Wi-Fi mới! ESP32 đang khởi động lại...</h3><p>Hãy đợi 10-15 giây rồi kiểm tra kết nối.</p>");
-      delay(1000);
-      ESP.restart();
-    } else {
-      server.send(400, "text/plain; charset=utf-8", "Tên Wi-Fi không được để trống.");
-    }
-  });
-
-  server.on("/update", HTTP_POST, []() {
-    server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Lỗi" : "OTA Thành công, đang khởi động lại...");
-    delay(1000);
-    ESP.restart();
-  }, []() {
-    HTTPUpload& up = server.upload();
-    if (up.status == UPLOAD_FILE_START) {
-      Update.begin(UPDATE_SIZE_UNKNOWN);
-    } else if (up.status == UPLOAD_FILE_WRITE) {
-      Update.write(up.buf, up.currentSize);
-    } else if (up.status == UPLOAD_FILE_END) {
-      Update.end(true);
-    }
-  });
-
-  server.begin();
-}
-
-void setup() {
-  Serial.begin(115200);
-  loadChargeSettingsFromFlash();
-  Serial485.begin(DEFAULT_RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
-
-  saveChargeSettingsToFlash();
-  initWifiWithFallback();
-  setupWeb();
-
-  pollJKBMS();
-  pollSenergy();
-  if (!st.rs485Connected) {
-    scanRs485IdAndRegs();
-  }
-  applySenergyChargeSettings(true);
-  applySenergyDischargeSchedules(true);
-  lastPoll = millis();
-}
-
-void loop() {
-  server.handleClient();
-
-  unsigned long now = millis();
-  if (now - lastPoll >= POLL_MS) {
-    lastPoll = now;
-    pollJKBMS();
-    pollSenergy();
-    st.staConnected = (WiFi.status() == WL_CONNECTED);
-    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-  }
-}
+    if (server.hasArg("d1_e")) st.dis1EndHour   = server.arg("
