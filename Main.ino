@@ -1008,4 +1008,3 @@ void sendMainPageStream() {
   server.sendContent("<div class='row'><span>Hệ số nhân Tải R2 (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='lod_scl' value='" + String(st.loadScale, 3) + "'></div>");
   server.sendContent("<div class='row'><span>Hệ số ước lượng Tải (0.50 - 1.50)</span><input type='text' inputmode='decimal' name='lod_escl' value='" + String(st.loadEstScale, 3) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
-  server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String
