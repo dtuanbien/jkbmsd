@@ -1,6 +1,13 @@
 // ==========================================
 // 1. CẤU HÌNH WIFI (JK-BMS + SENERGY 4KW RS485)
 // ==========================================
+#include <cmath>
+#include <WiFi.h>
+#include <Preferences.h>
+#include <WebServer.h>
+#include <Update.h>
+#include <HardwareSerial.h>
+
 String renderWifiPage() {
   String h = "<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Cài đặt Wi-Fi</title>";
   h += "<style>body{font-family:sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:12px}.box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:12px}";
