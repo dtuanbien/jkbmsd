@@ -42,11 +42,9 @@ HardwareSerial SerialBMS(2);
 WebServer server(80);
 Preferences prefs;
 
-const uint32_t SCAN_BAUDS[] = {9600, 4800, 19200};
-const size_t NUM_SCAN_BAUDS = sizeof(SCAN_BAUDS) / sizeof(SCAN_BAUDS[0]);
 const uint8_t SCAN_IDS[] = {1, 2, 3};
 const size_t NUM_SCAN_IDS = sizeof(SCAN_IDS) / sizeof(SCAN_IDS[0]);
-const uint16_t SCAN_REGS[] = {0x0000, 0x1000, 0x1300, 0x2000};
+const uint16_t SCAN_REGS[] = {0x1300, 0x1000, 0x0000, 0x2000};
 const size_t NUM_SCAN_REGS = sizeof(SCAN_REGS) / sizeof(SCAN_REGS[0]);
 
 static inline int minI(int a, int b) { return (a < b) ? a : b; }
@@ -141,15 +139,6 @@ struct SystemState {
 SystemState st;
 unsigned long lastPoll = 0;
 unsigned long lastEnergyTick = 0;
-
-void setRs485Serial(uint32_t baud) {
-  if (st.rs485Baud != baud || !Serial485) {
-    Serial485.end();
-    delay(15);
-    Serial485.begin(baud, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-    st.rs485Baud = baud;
-  }
-}
 
 void updateBatteryCapacityCalc() {
   float refV = (st.batV > 10.0f) ? st.batV : 25.6f;
@@ -311,7 +300,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. MODBUS RTU RS485 + TỰ DÒ BAUD & ID
+// 5. MODBUS RTU RS485 (KHÓA 9600BPS & ĐỌC 0x1300)
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -408,23 +397,9 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
 
 void saveRs485BusConfigToFlash() {
   prefs.begin("senergy_cfg", false);
-  prefs.putULong("rs_baud", st.rs485Baud);
+  prefs.putULong("rs_baud", DEFAULT_RS485_BAUD);
   prefs.putInt("rs_id", (int)st.senergyId);
   prefs.end();
-}
-
-void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t count) {
-  if (startReg == 0x0000 && count >= 8) {
-    st.pvW         = (float)r[0];
-    st.gridW       = (float)((int16_t)r[1]);
-    st.loadW       = (float)r[2];
-    st.backupLoadW = (float)r[3];
-    if (!st.bmsConnected) st.batW = (float)((int16_t)r[4]);
-    if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
-    if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
-    int16_t rawInvT = (int16_t)r[7];
-    if (rawInvT > -200 && rawInvT < 1200) st.invTempC = (float)rawInvT * 0.1f;
-  }
 }
 
 void updateEnergyCounters() {
@@ -445,58 +420,95 @@ void updateEnergyCounters() {
   }
 }
 
-void scanRs485BaudAndId() {
-  uint32_t prevBaud = st.rs485Baud;
-  uint8_t  prevId   = st.senergyId;
+void applyDecodedSenergyRegs(uint16_t startReg, const uint16_t* r, uint16_t count) {
+  if (startReg == 0x1300 && count >= 10) {
+    // Khối 0x1300 trên Senergy: ánh xạ công suất PV, Lưới, Tải, UPS, Điện áp/Tần số lưới & Nhiệt độ
+    if (r[0] <= 8000) st.pvW = (float)r[0];
+    int16_t gw = (int16_t)r[1];
+    if (std::abs(gw) <= 8000) st.gridW = (float)gw;
+    if (r[2] <= 8000) st.loadW = (float)r[2];
+    if (r[3] <= 8000) st.backupLoadW = (float)r[3];
+    if (!st.bmsConnected) {
+      int16_t bw = (int16_t)r[4];
+      if (std::abs(bw) <= 8000) st.batW = (float)bw;
+    }
+    if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
+    if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
+    int16_t rawT = (int16_t)r[7];
+    if (rawT > -200 && rawT < 1200) {
+      st.invTempC = (std::abs(rawT) >= 150) ? ((float)rawT * 0.1f) : (float)rawT;
+    }
+  } else if (startReg == 0x1000 && count >= 8) {
+    if (r[0] <= 8000) st.pvW = (float)r[0];
+    int16_t gw = (int16_t)r[1];
+    if (std::abs(gw) <= 8000) st.gridW = (float)gw;
+    if (r[2] <= 8000) st.loadW = (float)r[2];
+    if (r[3] <= 8000) st.backupLoadW = (float)r[3];
+    if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
+    if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
+    int16_t rawT = (int16_t)r[7];
+    if (rawT > -200 && rawT < 1200) st.invTempC = (float)rawT * 0.1f;
+  } else if (startReg == 0x0000 && count >= 8) {
+    st.pvW         = (float)r[0];
+    st.gridW       = (float)((int16_t)r[1]);
+    st.loadW       = (float)r[2];
+    st.backupLoadW = (float)r[3];
+    if (!st.bmsConnected) st.batW = (float)((int16_t)r[4]);
+    if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
+    if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
+    int16_t rawInvT = (int16_t)r[7];
+    if (rawInvT > -200 && rawInvT < 1200) st.invTempC = (float)rawInvT * 0.1f;
+  }
+}
+
+void scanRs485IdAndRegs() {
+  st.rs485Baud = DEFAULT_RS485_BAUD;
+  Serial485.updateBaudRate(DEFAULT_RS485_BAUD);
   uint16_t r[12] = {0};
   String hits = "";
-  bool foundAny = false;
+  bool foundId1 = false;
 
-  for (size_t bIdx = 0; bIdx < NUM_SCAN_BAUDS; bIdx++) {
-    uint32_t baud = SCAN_BAUDS[bIdx];
-    setRs485Serial(baud);
-    for (size_t iIdx = 0; iIdx < NUM_SCAN_IDS; iIdx++) {
-      uint8_t id = SCAN_IDS[iIdx];
-      for (size_t rIdx = 0; rIdx < NUM_SCAN_REGS; rIdx++) {
-        uint16_t reg = SCAN_REGS[rIdx];
-        uint16_t cnt = (reg == 0x0000) ? 10 : 8;
-        if (readRegsOnce(id, reg, cnt, r, 260) == 0) {
-          char item[48];
-          snprintf(item, sizeof(item), "%lubps ID=%u @0x%04X", (unsigned long)baud, id, reg);
-          if (hits.length() > 0) hits += " | ";
-          hits += String(item);
-          if (!foundAny) {
-            st.rs485Baud = baud;
-            st.senergyId = id;
-            st.rs485Connected = true;
-            st.rs485FailStreak = 0;
-            st.rs485OkCount++;
-            st.rs485Diag = "Tự dò OK: " + String(baud) + "bps, ID=" + String(id) + " @0x" + String(reg, HEX);
-            applyDecodedSenergyRegs(reg, r, cnt);
-            saveRs485BusConfigToFlash();
-            foundAny = true;
-          }
-          break;
+  for (size_t iIdx = 0; iIdx < NUM_SCAN_IDS; iIdx++) {
+    uint8_t id = SCAN_IDS[iIdx];
+    for (size_t rIdx = 0; rIdx < NUM_SCAN_REGS; rIdx++) {
+      uint16_t reg = SCAN_REGS[rIdx];
+      uint16_t cnt = (reg == 0x1300 || reg == 0x0000) ? 10 : 8;
+      if (readRegsOnce(id, reg, cnt, r, 260) == 0) {
+        char item[48];
+        snprintf(item, sizeof(item), "9600bps ID=%u @0x%04X", id, reg);
+        if (hits.length() > 0) hits += " | ";
+        hits += String(item);
+
+        if (id == DEFAULT_SENERGY_ID && !foundId1) {
+          st.senergyId = DEFAULT_SENERGY_ID;
+          st.rs485Connected = true;
+          st.rs485FailStreak = 0;
+          st.rs485OkCount++;
+          char diagBuf[64];
+          snprintf(diagBuf, sizeof(diagBuf), "OK @0x%04X (9600bps, ID=1)", reg);
+          st.rs485Diag = String(diagBuf);
+          applyDecodedSenergyRegs(reg, r, cnt);
+          saveRs485BusConfigToFlash();
+          foundId1 = true;
         }
-        yield();
+        break;
       }
+      yield();
     }
   }
 
-  if (foundAny) {
+  if (hits.length() > 0) {
     st.rs485ScanReport = "Khớp: " + hits;
     updateEnergyCounters();
   } else {
-    setRs485Serial(prevBaud);
-    st.senergyId = prevId;
-    st.rs485ScanReport = "Đã dò baud 9600/4800/19200 & ID 1/2/3: không có phản hồi hợp lệ";
+    st.rs485ScanReport = "Đã dò 9600bps & ID 1/2/3 @0x1300/0x1000/0x0000: chưa có phản hồi";
   }
 }
 
 void loadChargeSettingsFromFlash() {
   prefs.begin("senergy_cfg", true);
-  st.rs485Baud     = prefs.getULong("rs_baud", DEFAULT_RS485_BAUD);
-  st.senergyId     = (uint8_t)clampI((int)prefs.getInt("rs_id", DEFAULT_SENERGY_ID), 1, 247);
+  st.rs485Baud     = DEFAULT_RS485_BAUD;
+  st.senergyId     = DEFAULT_SENERGY_ID;
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
   st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
@@ -525,8 +537,8 @@ void loadChargeSettingsFromFlash() {
 
 void saveChargeSettingsToFlash() {
   prefs.begin("senergy_cfg", false);
-  prefs.putULong("rs_baud", st.rs485Baud);
-  prefs.putInt("rs_id", (int)st.senergyId);
+  prefs.putULong("rs_baud", DEFAULT_RS485_BAUD);
+  prefs.putInt("rs_id", (int)DEFAULT_SENERGY_ID);
   prefs.putFloat("chg_v", st.chargeVoltV);
   prefs.putInt("chg_ah", st.chargeAh);
   prefs.putInt("grid_chg_w", st.gridChargeMaxW);
@@ -618,28 +630,34 @@ void applySenergyDischargeSchedules(bool forceSend = false) {
 }
 
 void pollSenergy() {
-  setRs485Serial(st.rs485Baud);
+  st.rs485Baud = DEFAULT_RS485_BAUD;
+  st.senergyId = DEFAULT_SENERGY_ID;
+  Serial485.updateBaudRate(DEFAULT_RS485_BAUD);
+
   uint16_t r[12] = {0};
-  int rc0 = -1;
-  if (readRegs(st.senergyId, 0x0000, 10, r, &rc0)) {
+  int rc1300 = -1;
+  if (readRegs(DEFAULT_SENERGY_ID, 0x1300, 10, r, &rc1300)) {
     st.rs485Connected = true;
     st.rs485FailStreak = 0;
     st.rs485OkCount++;
-    st.rs485Diag = "OK tại 0x0000 (" + String(st.rs485Baud) + "bps, ID=" + String(st.senergyId) + ")";
-    applyDecodedSenergyRegs(0x0000, r, 10);
+    st.rs485Diag = "OK @0x1300 (9600bps, ID=1)";
+    applyDecodedSenergyRegs(0x1300, r, 10);
     updateEnergyCounters();
     return;
   }
 
-  for (size_t idx = 1; idx < NUM_SCAN_REGS; idx++) {
+  const uint16_t fallbackRegs[] = {0x1000, 0x0000, 0x2000};
+  for (size_t idx = 0; idx < 3; idx++) {
     int rcp = -1;
-    if (readRegs(st.senergyId, SCAN_REGS[idx], 8, r, &rcp)) {
+    uint16_t cnt = (fallbackRegs[idx] == 0x0000) ? 10 : 8;
+    if (readRegs(DEFAULT_SENERGY_ID, fallbackRegs[idx], cnt, r, &rcp)) {
       st.rs485Connected = true;
       st.rs485FailStreak = 0;
       st.rs485OkCount++;
       char buf[56];
-      snprintf(buf, sizeof(buf), "OK @0x%04X (%lubps, ID=%u)", SCAN_REGS[idx], (unsigned long)st.rs485Baud, st.senergyId);
+      snprintf(buf, sizeof(buf), "OK @0x%04X (9600bps, ID=1)", fallbackRegs[idx]);
       st.rs485Diag = String(buf);
+      applyDecodedSenergyRegs(fallbackRegs[idx], r, cnt);
       updateEnergyCounters();
       return;
     }
@@ -649,10 +667,10 @@ void pollSenergy() {
   if (st.rs485FailStreak >= 6) {
     st.rs485Connected = false;
   }
-  st.rs485Diag = "Tạm trễ (code=" + String(rc0) + ", lần:" + String(st.rs485FailStreak) + ")";
+  st.rs485Diag = "Tạm trễ (code=" + String(rc1300) + ", lần:" + String(st.rs485FailStreak) + ")";
 
-  if (st.rs485FailStreak == 2 || (st.rs485FailStreak % 12 == 0)) {
-    scanRs485BaudAndId();
+  if (st.rs485FailStreak == 3 || (st.rs485FailStreak % 15 == 0)) {
+    scanRs485IdAndRegs();
   }
 }
 
@@ -818,7 +836,7 @@ void sendMainPageStream() {
   }
 
   String centerBadgeTxt = st.rs485Connected
-    ? ("RS485 OK (" + String(st.rs485Baud) + " ID" + String(st.senergyId) + ")")
+    ? ("RS485 OK (" + String(DEFAULT_RS485_BAUD) + " ID" + String(DEFAULT_SENERGY_ID) + ")")
     : ("RS485 CHỜ (" + String(st.rs485OkCount) + ")");
   String centerBadgeBg = st.rs485Connected ? "#16a34a" : "#d97706";
 
@@ -828,7 +846,7 @@ void sendMainPageStream() {
   String bmsInfo = st.bmsConnected
     ? ("JK-BMS UART: Sạc " + String((st.bmsMosChgOn || st.batA > 0.2f) ? "SẴN SÀNG" : "NGẮT") + " | Xả " + String((st.bmsMosDisOn || st.batA < -0.2f) ? "SẴN SÀNG" : "NGẮT"))
     : "JK-BMS UART: Chờ dữ liệu (GPIO 16/17)";
-  String rs485Info = "RS485 (" + String(st.rs485Baud) + "bps, ID=" + String(st.senergyId) + ", GPIO 26/27): " + st.rs485Diag + " | Gửi: " + String(st.rs485TxCount) + " | OK: " + String(st.rs485OkCount);
+  String rs485Info = "RS485 (" + String(DEFAULT_RS485_BAUD) + "bps, ID=" + String(DEFAULT_SENERGY_ID) + ", GPIO 26/27): " + st.rs485Diag + " | Gửi: " + String(st.rs485TxCount) + " | OK: " + String(st.rs485OkCount);
 
   String batStateTxt = (st.batA > 0.1f)
     ? ("Đang sạc +" + String(st.batA, 2) + "A")
@@ -852,7 +870,7 @@ void sendMainPageStream() {
   int socDeg = clampI(st.soc, 0, 100) * 360 / 100;
   server.sendContent("<div class='bms-card'><div class='bms-head'><b>BMS PIN LƯU TRỮ (8S 280Ah)</b><span class='lbl'>" + String(st.bmsConnected ? "1 khối" : "Chờ UART") + "</span></div><div class='lbl' style='text-align:center'>JK-BMS</div><div class='ring-wrap'><div class='ring' style='background:conic-gradient(#22c55e " + String(socDeg) + "deg,#1e293b 0deg)'><div class='ring-inner'><b style='font-size:17px'>" + String(st.soc) + "%</b><span class='v-sm'>SOC</span></div></div></div><div style='text-align:center'><span class='pill'>" + batStateTxt + "</span><div class='sub'>Lệch cell " + String(st.cellDeltaMv, 0) + " mV | Ngưỡng cắt sạc: " + String(st.bmsPackOvpV, 2) + "V</div></div><div class='cells'>" + cells + "</div></div>");
 
-  server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Mạng</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Kết quả tự dò (9600/4800/19200 & ID 1/2/3):</b><br>" + st.rs485ScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Dò lại Baud & ID RS485 ngay</button></form><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + netInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
+  server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Mạng</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Kết quả quét 9600bps & ID 1/2/3 (@0x1300/0x1000/0x0000):</b><br>" + st.rs485ScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Quét lại RS485 (9600bps) ngay</button></form><div class='sub'>" + bmsInfo + "</div><div class='sub'>" + netInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
 
   server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b><div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b> | Ah sạc đã lưu: <b>" + String(st.chargeAh) + " Ah</b></div><span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
   server.sendContent("<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div><div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>");
@@ -884,7 +902,7 @@ void setupWeb() {
   });
 
   server.on("/scan-rs485", HTTP_POST, []() {
-    scanRs485BaudAndId();
+    scanRs485IdAndRegs();
     server.sendHeader("Location", "/");
     server.send(303);
   });
@@ -893,7 +911,7 @@ void setupWeb() {
     st.acChargeEnabled = !st.acChargeEnabled;
     saveChargeSettingsToFlash();
     if (st.rs485Connected) {
-      writeSingleReg(st.senergyId, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
+      writeSingleReg(DEFAULT_SENERGY_ID, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
     }
     server.sendHeader("Location", "/");
     server.send(303);
@@ -971,7 +989,7 @@ void setupWeb() {
 void setup() {
   Serial.begin(115200);
   loadChargeSettingsFromFlash();
-  Serial485.begin(st.rs485Baud, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  Serial485.begin(DEFAULT_RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
   SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
 
   saveChargeSettingsToFlash();
@@ -981,7 +999,7 @@ void setup() {
   pollJKBMS();
   pollSenergy();
   if (!st.rs485Connected) {
-    scanRs485BaudAndId();
+    scanRs485IdAndRegs();
   }
   applySenergyChargeSettings(true);
   applySenergyDischargeSchedules(true);
