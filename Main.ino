@@ -468,10 +468,9 @@ void formatRaw1300Dump(const uint16_t* r, uint16_t count) {
 float computePvPowerFromRaw(uint16_t rawVal) {
   float scl = clampF(st.pvScale, 0.01f, 10.0f);
   float val = ((float)rawVal * scl) + st.pvOffsetW;
-  if (val < 0.0f) val = 0.0f;
+  if (val < 0.0f) return 0.0f;
   if (st.pvLowCutW > 0.0f && val < st.pvLowCutW) {
-    val = val * 0.25f;
-    if (val < 2.0f) val = 0.0f;
+    return 0.0f;
   }
   return clampF(val, 0.0f, 8000.0f);
 }
@@ -924,7 +923,7 @@ void sendMainPageStream() {
   int activeDisW = getActiveDischargePowerW();
 
   struct tm ti;
-  char clockBuf[16] = "17:34:00";
+  char clockBuf[16] = "17:48:00";
   if (getLocalTime(&ti, 10)) {
     snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
   }
