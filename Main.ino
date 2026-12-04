@@ -8,111 +8,6 @@
 #include <Update.h>
 #include <HardwareSerial.h>
 
-String renderWifiPage() {
-  String h = "<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Cài đặt Wi-Fi</title>";
-  h += "<style>body{font-family:sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:12px}.box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:12px}";
-  h += "label{display:block;font-size:13px;color:#94a3b8;margin-top:10px}input{width:100%;box-sizing:border-box;padding:8px;margin-top:4px;border-radius:8px;border:1px solid #3b4d70;background:#070d1a;color:#fff}";
-  h += "button,a{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;box-sizing:border-box;margin-top:12px}a{background:#334155}</style></head><body><h3>Cài lại Wi-Fi nhà cho ESP32</h3>";
-  h += "<form class='box' method='POST' action='/wifi-save'><div style='font-size:13px;color:#38bdf8'>Wi-Fi nội bộ dự phòng: ESP32_SolarBMS (192.168.4.1)</div>";
-  h += "<label>Tên Wi-Fi mới (SSID)</label><input type='text' name='ssid' value='" + st.wifiSsid + "' required><label>Mật khẩu Wi-Fi mới</label><input type='text' name='pass' value='" + st.wifiPass + "'>";
-  h += "<button type='submit'>Lưu Wi-Fi & Khởi động lại</button><a href='/'>Quay lại trang giám sát</a></form></body></html>";
-  return h;
-}
-
-void setupWeb() {
-  server.on("/", HTTP_GET, []() {
-    sendMainPageStream();
-  });
-
-  server.on("/scan-rs485", HTTP_POST, []() {
-    scanRs485IdAndRegs();
-    server.sendHeader("Location", "/");
-    server.send(303);
-  });
-
-  server.on("/save", HTTP_POST, []() {
-    if (server.hasArg("pv_idx"))     st.pvRegIdx     = clampI(server.arg("pv_idx").toInt(), 0, 15);
-    if (server.hasArg("pv_scl"))     st.pvScale      = clampF(parseDecimalFlexible(server.arg("pv_scl"), st.pvScale), 0.01f, 10.0f);
-    if (server.hasArg("pv_off"))     st.pvOffsetW    = clampF(parseDecimalFlexible(server.arg("pv_off"), st.pvOffsetW), -500.0f, 500.0f);
-    if (server.hasArg("pv_cut"))     st.pvLowCutW    = clampF(parseDecimalFlexible(server.arg("pv_cut"), st.pvLowCutW), 0.0f, 500.0f);
-    if (server.hasArg("grd_scl"))    st.gridScale    = clampF(parseDecimalFlexible(server.arg("grd_scl"), st.gridScale), 0.01f, 10.0f);
-    if (server.hasArg("lod_scl"))    st.loadScale    = clampF(parseDecimalFlexible(server.arg("lod_scl"), st.loadScale), 0.01f, 10.0f);
-    if (server.hasArg("lod_escl"))   st.loadEstScale = clampF(parseDecimalFlexible(server.arg("lod_escl"), st.loadEstScale), 0.5f, 1.5f);
-    if (server.hasArg("chg_v"))      st.chargeVoltV  = parseDecimalFlexible(server.arg("chg_v"), st.chargeVoltV);
-    if (server.hasArg("chg_ah"))     st.chargeAh     = server.arg("chg_ah").toInt();
-    if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
-    st.invertBatSign = server.hasArg("inv_sign");
-
-    st.dis1Enabled = server.hasArg("d1_en");
-    if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
-    if (server.hasArg("d1_e")) st.dis1EndHour   = server.arg("d1_e").toInt();
-    if (server.hasArg("d1_w")) st.dis1PowerW    = server.arg("d1_w").toInt();
-
-    st.dis2Enabled = server.hasArg("d2_en");
-    if (server.hasArg("d2_s")) st.dis2StartHour = server.arg("d2_s").toInt();
-    if (server.hasArg("d2_e")) st.dis2EndHour   = server.arg("d2_e").toInt();
-    if (server.hasArg("d2_w")) st.dis2PowerW    = server.arg("d2_w").toInt();
-
-    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = server.arg("dis_max_w").toInt();
-    if (server.hasArg("dis_cut_v")) st.invDischargeCutV = parseDecimalFlexible(server.arg("dis_cut_v"), st.invDischargeCutV);
-    if (server.hasArg("exp_w"))     st.gridExportLimitW = server.arg("exp_w").toInt();
-    if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = parseDecimalFlexible(server.arg("bms_ca"), st.bmsMaxChargeA);
-    if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = parseDecimalFlexible(server.arg("bms_da"), st.bmsMaxDischargeA);
-
-    saveChargeSettingsToFlash();
-    saveEnergyStatsToFlash();
-    applySenergyChargeSettings(true);
-    applySenergyDischargeSchedules(true);
-    applyJKBmsCurrentLimits();
-
-    server.sendHeader("Location", "/");
-    server.send(303);
-  });
-
-  server.on("/wifi", HTTP_GET, []() {
-    server.send(200, "text/html; charset=utf-8", renderWifiPage());
-  });
-
-  server.on("/wifi-save", HTTP_POST, []() {
-    String newSsid = server.arg("ssid");
-    String newPass = server.arg("pass");
-    newSsid.trim();
-    if (newSsid.length() > 0) {
-      saveWifiToFlash(newSsid, newPass);
-      server.send(200, "text/html; charset=utf-8",
-        "<h3>Đã lưu Wi-Fi mới! ESP32 đang khởi động lại...</h3><p>Hãy đợi 10-15 giây rồi kiểm tra kết nối.</p>");
-      delay(1000);
-      ESP.restart();
-    } else {
-      server.send(400, "text/plain; charset=utf-8", "Tên Wi-Fi không được để trống.");
-    }
-  });
-
-  server.on("/update", HTTP_POST, []() {
-    server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Lỗi" : "OTA Thành công, đang khởi động lại...");
-    delay(1000);
-    ESP.restart();
-  }, []() {
-    HTTPUpload& up = server.upload();
-    if (up.status == UPLOAD_FILE_START) {
-      Update.begin(UPDATE_SIZE_UNKNOWN);
-    } else if (up.status == UPLOAD_FILE_WRITE) {
-      Update.write(up.buf, up.currentSize);
-    } else if (up.status == UPLOAD_FILE_END) {
-      Update.end(true);
-    }
-  });
-
-  server.begin();
-}
-
-#include <cmath>
-#include <WiFi.h>
-#include <Preferences.h>
-#include <WebServer.h>
-#include <Update.h>
-#include <HardwareSerial.h>
-
 const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
 const char* DEFAULT_WIFI_PASS = "76767676";
 
@@ -1111,36 +1006,14 @@ void sendMainPageStream() {
   server.sendContent("<div class='row'><span>Hệ số nhân Tải R2 (0.01 - 10.00)</span><input type='text' inputmode='decimal' name='lod_scl' value='" + String(st.loadScale, 3) + "'></div>");
   server.sendContent("<div class='row'><span>Hệ số ước lượng Tải (0.50 - 1.50)</span><input type='text' inputmode='decimal' name='lod_escl' value='" + String(st.loadEstScale, 3) + "'></div>");
   server.sendContent("<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>");
-}
-void setup() {
-  Serial.begin(115200);
-  loadChargeSettingsFromFlash();
-  Serial485.begin(DEFAULT_RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+  server.sendContent("<div class='row'><span>Áp sạc (24.0 - 30.0 V)</span><input type='text' inputmode='decimal' name='chg_v' value='" + String(st.chargeVoltV, 1) + "'></div>");
+  server.sendContent("<div class='row'><span>Ah sạc (10 - 100 Ah)</span><input type='number' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "'></div>");
+  server.sendContent("<div class='row'><span>CS sạc hòa lưới (0 - 4000W)</span><input type='number' min='0' max='4000' step='50' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "'></div>");
+  server.sendContent("<span class='sec-title'>Lịch xả 1 (Chế độ Xả)</span><div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " + String(st.dis1Enabled ? "checked" : "") + "></div><div class='row'><span>Giờ xả 1 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d1_s' value='" + String(st.dis1StartHour) + "' style='width:52px'> <input type='number' min='0' max='23' name='d1_e' value='" + String(st.dis1EndHour) + "' style='width:52px'></div></div><div class='row'><span>Công suất xả 1 (W)</span><input type='number' min='0' max='4000' name='d1_w' value='" + String(st.dis1PowerW) + "'></div>");
+  server.sendContent("<span class='sec-title'>Lịch xả 2 (Chế độ Xả)</span><div class='row'><span>Bật lịch xả 2</span><input type='checkbox' name='d2_en' value='1' " + String(st.dis2Enabled ? "checked" : "") + "></div><div class='row'><span>Giờ xả 2 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:52px'> <input type='number' min='0' max='23' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:52px'></div></div><div class='row'><span>Công suất xả 2 (W)</span><input type='number' min='0' max='4000' name='d2_w' value='" + String(st.dis2PowerW) + "'></div>");
+  server.sendContent("<span class='sec-title'>Ngưỡng & giới hạn chung</span><div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div><div class='row'><span>CS xả tối đa (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div><div class='row'><span>Điện áp dừng xả (V)</span><input type='number' step='0.1' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div><div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div><div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div><div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " + String(st.invertBatSign ? "checked" : "") + "></div><button class='act' type='submit'>Lưu & Gửi xuống thiết bị</button></form>");
 
-  saveChargeSettingsToFlash();
-  initWifiWithFallback();
-  setupWeb();
-
-  pollJKBMS();
-  pollSenergy();
-  if (!st.rs485Connected) {
-    scanRs485IdAndRegs();
-  }
-  applySenergyChargeSettings(true);
-  applySenergyDischargeSchedules(true);
-  lastPoll = millis();
-}
-
-void loop() {
-  server.handleClient();
-
-  unsigned long now = millis();
-  if (now - lastPoll >= POLL_MS) {
-    lastPoll = now;
-    pollJKBMS();
-    pollSenergy();
-    st.staConnected = (WiFi.status() == WL_CONNECTED);
-    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-  }
+  server.sendContent("<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Cập nhật OTA (.bin) qua trình duyệt</b><input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'><button class='act' type='submit'>Nạp OTA</button></form>");
+  server.sendContent("<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');var cur=document.querySelector('.flow-panel');var nxt=d.querySelector('.flow-panel');if(cur&&nxt)cur.innerHTML=nxt.innerHTML;var m1=document.querySelector('.bms-card');var m2=d.querySelector('.bms-card');if(m1&&m2)m1.innerHTML=m2.innerHTML;var box1=document.querySelectorAll('.box')[0];var box2=d.querySelectorAll('.box')[0];if(box1&&box2)box1.innerHTML=box2.innerHTML;}).catch(function(){});},2000);</script></body></html>");
+  server.sendContent("");
 }
