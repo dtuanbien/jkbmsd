@@ -21,12 +21,12 @@ const int   DAYLIGHT_OFFSET_SEC = 0;
 // =====================================================================
 // 2. CẤU HÌNH CHÂN GPIO & GIAO TIẾP
 // =====================================================================
-#define BMS_RX_PIN      16
-#define BMS_TX_PIN      17
+#define BMS_TX_PIN      16
+#define BMS_RX_PIN      17
 #define BMS_BAUD        115200
 
-#define INV485_RX_PIN   25
-#define INV485_TX_PIN   26
+#define INV485_RX_PIN   26
+#define INV485_TX_PIN   27
 #define INV485_BAUD     9600
 #define INV_SLAVE_ID    1
 
