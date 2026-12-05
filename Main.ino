@@ -5,167 +5,199 @@
 #include <Update.h>
 #include <time.h>
 
-// ================= CẤU HÌNH WIFI & NTP =================
+// =====================================================================
+// 1. CẤU HÌNH WIFI & THỜI GIAN NTP
+// =====================================================================
 const char* WIFI_SSID = "TEN_WIFI_NHA_BAN";
 const char* WIFI_PASS = "MAT_KHAU_WIFI";
 const char* NTP_SERVER = "pool.ntp.org";
 const long  GMT_OFFSET_SEC = 7 * 3600; // GMT+7 (Việt Nam)
 const int   DAYLIGHT_OFFSET_SEC = 0;
 
-// ================= ĐỊNH NGHĨA CHÂN GPIO =================
-#define BMS_RX_PIN    16
-#define BMS_TX_PIN    17
+// =====================================================================
+// 2. CẤU HÌNH CHÂN GPIO & GIAO TIẾP
+// =====================================================================
+#define BMS_RX_PIN      16
+#define BMS_TX_PIN      17
+#define BMS_BAUD        115200
 
-#define INV485_RX_PIN 27
-#define INV485_TX_PIN 26
+#define INV485_RX_PIN   27
+#define INV485_TX_PIN   26
+#define INV485_BAUD     9600
+#define INV_SLAVE_ID    1
+
+// Tùy chọn bật gửi lệnh Modbus thực tế xuống biến tần (đặt true khi đã khớp thanh ghi)
+static const bool ENABLE_MODBUS_WRITE = false;
+
+// Địa chỉ thanh ghi Holding Modbus mẫu (cần đối chiếu theo tài liệu Senergy 4kW)
+static const uint16_t REG_MAX_DISCHARGE_W = 0x1000; // Công suất xả tối đa (W)
+static const uint16_t REG_EXPORT_LIMIT_W  = 0x1001; // Giới hạn công suất đẩy lưới (W)
+static const uint16_t REG_MAX_CHG_VOLT_01 = 0x1002; // Điện áp sạc tối đa (đơn vị 0.1V)
+static const uint16_t REG_MIN_SOC_CUTOFF  = 0x1003; // SOC ngắt xả (%)
 
 HardwareSerial BmsSerial(2);
 HardwareSerial InvSerial(1);
 WebServer server(80);
 Preferences prefs;
 
-// ================= DỮ LIỆU TRẠNG THÁI HỆ THỐNG =================
+// =====================================================================
+// 3. CẤU TRÚC DỮ LIỆU HỆ THỐNG & LỊCH ĐIỀU KHIỂN
+// =====================================================================
 struct SystemState {
-  float pvPowerW = 0.0;
-  float gridPowerW = 0.0;     // Dương: mua lưới, Âm: đẩy lưới
-  float loadPowerW = 0.0;
-  float batPowerW = 0.0;      // Dương: xả pin, Âm: sạc pin
-  float batVoltageV = 52.8;
-  float batCurrentA = 0.0;
-  int   batSoc = 85;
-  float batTempC = 28.0;
-  float cellMinV = 3.290;
-  float cellMaxV = 3.305;
-  String invStatus = "Online (RS485)";
-  String bmsStatus = "Online (JK UART)";
-  int activeMaxDischargeW = 0;
-  int activeExportLimitW = 0;
+  float pvPowerW = 0.0f;
+  float gridPowerW = 0.0f;      // +: mua lưới, -: đẩy lưới
+  float loadPowerW = 0.0f;
+  float batPowerW = 0.0f;       // +: xả pin, -: sạc pin
+  float batVoltageV = 0.0f;
+  float batCurrentA = 0.0f;
+  int   batSoc = 0;
+  float batTempC = 0.0f;
+  float cellVoltV[24] = {0};
+  int   cellCount = 8;
+  float cellMinV = 0.0f;
+  float cellMaxV = 0.0f;
+  bool  bmsOnline = false;
+  bool  invOnline = false;
+  unsigned long lastBmsMs = 0;
+  unsigned long lastInvMs = 0;
+  int   activeMaxDischargeW = 0;
+  int   activeExportLimitW = 0;
 } state;
 
-// ================= CẤU HÌNH LỊCH XẢ & ĐẨY LƯỚI =================
 struct ScheduleConfig {
-  // Khung 1 (mặc định ban ngày 07:00 - 16:00: hạn chế xả)
-  int s1StartMin = 7 * 60;
-  int s1EndMin   = 16 * 60;
-  int s1MaxDischargeW = 100;
-  int s1ExportLimitW  = 500;
+  // Khung 1 (mặc định 07:00 - 16:00: hạn chế xả ưu tiên năng lượng mặt trời)
+  int   s1StartMin = 7 * 60;
+  int   s1EndMin   = 16 * 60;
+  int   s1MaxDischargeW = 100;
+  int   s1ExportLimitW  = 500;
 
-  // Khung 2 (mặc định chiều tối đến sáng 16:00 - 07:00: xả tối đa 1700W)
-  int s2StartMin = 16 * 60;
-  int s2EndMin   = 7 * 60;
-  int s2MaxDischargeW = 1700;
-  int s2ExportLimitW  = 0;
+  // Khung 2 (mặc định 16:00 - 07:00: xả tối đa tới 1700W)
+  int   s2StartMin = 16 * 60;
+  int   s2EndMin   = 7 * 60;
+  int   s2MaxDischargeW = 1700;
+  int   s2ExportLimitW  = 0;
 
-  // Ngưỡng bảo vệ lưu trữ
-  int minSocCutoff = 20;
-  float maxChargeVolt = 55.2;
-  bool autoScheduleEnabled = true;
+  // Thông số lưu trữ & bảo vệ
+  int   minSocCutoff = 20;
+  float maxChargeVolt = 27.6f; // 8S LiFePO4 ~ 27.2V - 28.0V (chỉnh theo bộ pin của bạn)
+  bool  autoScheduleEnabled = true;
 } cfg;
 
-// ================= GIAO DIỆN WEB (HTML + CSS + JS) =================
+// =====================================================================
+// 4. GIAO DIỆN WEB (HTML + CSS + JS)
+// =====================================================================
 const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Solar & JK-BMS Monitor</title>
+<title>Senergy 4kW & JK-BMS Controller</title>
 <style>
   :root {
-    --bg: #0b1324;
-    --card: #13203a;
-    --card2: #182847;
-    --line: #283f6b;
+    --bg: #0a1120;
+    --card: #121e36;
+    --card2: #182746;
+    --line: #29406e;
     --text: #eef4ff;
-    --muted: #93a7c8;
+    --muted: #93a7c9;
     --green: #22c55e;
     --blue: #38bdf8;
     --amber: #f59e0b;
     --red: #ef4444;
   }
   * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-  body { margin: 0; background: var(--bg); color: var(--text); padding: 14px; }
-  .wrap { max-width: 980px; margin: 0 auto; }
+  body { margin: 0; background: var(--bg); color: var(--text); padding: 12px; }
+  .wrap { max-width: 1020px; margin: 0 auto; }
   .topbar {
     display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
     gap: 10px; background: var(--card); border: 1px solid var(--line);
-    border-radius: 14px; padding: 12px 16px; margin-bottom: 14px;
+    border-radius: 14px; padding: 12px 16px; margin-bottom: 12px;
   }
-  .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; background: rgba(34,197,94,0.16); color: #86efac; border: 1px solid rgba(34,197,94,0.35); }
-  .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .sub { font-size: 12px; color: var(--muted); }
+  .badge {
+    display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--line); background: var(--card2); margin-left: 6px;
+  }
+  .ok { color: #86efac; border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.14); }
+  .warn { color: #fca5a5; border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.14); }
   .card {
     background: var(--card); border: 1px solid var(--line);
-    border-radius: 14px; padding: 14px;
+    border-radius: 14px; padding: 14px; margin-bottom: 12px;
   }
-  .card h3 { margin: 0 0 8px 0; font-size: 14px; color: var(--muted); font-weight: 600; }
-  .val-big { font-size: 24px; font-weight: 700; margin: 4px 0; }
-  .sub { font-size: 12px; color: var(--muted); }
-  .flow-box {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px; align-items: center; text-align: center;
-  }
+  .card h3 { margin: 0 0 10px 0; font-size: 13px; letter-spacing: 0.3px; color: var(--muted); text-transform: uppercase; }
+  .flow-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
   .node {
     background: var(--card2); border: 1px solid var(--line);
-    border-radius: 12px; padding: 12px 8px;
+    border-radius: 12px; padding: 12px; text-align: center;
   }
-  .node .lbl { font-size: 12px; color: var(--muted); }
-  .node .pwr { font-size: 19px; font-weight: 700; margin-top: 4px; color: var(--blue); }
-  .bms-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .node .pwr { font-size: 21px; font-weight: 700; margin-top: 4px; }
+  .bms-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
   .ring {
-    width: 78px; height: 78px; border-radius: 50%;
+    width: 84px; height: 84px; border-radius: 50%;
     border: 6px solid var(--green); display: flex; flex-direction: column;
-    align-items: center; justify-content: center; margin: 8px auto;
+    align-items: center; justify-content: center; margin: 6px auto 10px auto;
     background: rgba(34,197,94,0.08);
   }
-  .ring strong { font-size: 18px; }
+  .ring strong { font-size: 19px; }
   .ring span { font-size: 11px; color: var(--muted); }
-  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+  .val-big { font-size: 24px; font-weight: 700; text-align: center; }
+  .cells-box {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+    gap: 8px; margin-top: 10px;
+  }
+  .cell-item {
+    background: var(--card2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 8px; text-align: center; font-size: 12px;
+  }
+  .cell-item strong { display: block; font-size: 13px; margin-top: 2px; color: #bae6fd; }
+  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 10px; }
   label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   input[type="number"], input[type="time"], input[type="file"] {
     width: 100%; padding: 8px 10px; border-radius: 8px;
     border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 14px;
   }
-  .row-inline { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-  .row-inline input[type="checkbox"] { width: auto; }
+  .chk-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .chk-row input { width: auto; }
   button {
     background: #2563eb; color: #fff; border: none; border-radius: 10px;
     padding: 10px 16px; font-weight: 600; cursor: pointer; margin-top: 12px;
   }
   button:hover { background: #1d4ed8; }
   .msg { margin-top: 8px; font-size: 13px; color: #86efac; min-height: 18px; }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="topbar">
     <div>
-      <strong>SENERGY 4KW + JK-BMS GATEWAY</strong>
+      <strong>SENERGY 4KW HYBRID + JK-BMS</strong>
       <div class="sub" id="clockStr">Đang đồng bộ thời gian...</div>
     </div>
     <div>
-      <span class="badge" id="bmsBadge">BMS: --</span>
-      <span class="badge" id="invBadge">INV: --</span>
+      <span class="badge warn" id="bmsBadge">BMS: Offline</span>
+      <span class="badge warn" id="invBadge">INV: Offline</span>
     </div>
   </div>
 
-  <!-- SƠ ĐỒ LUỒNG NĂNG LƯỢNG -->
-  <div class="card" style="margin-bottom:14px;">
-    <h3>LUỒNG NĂNG LƯỢNG HỆ THỐNG</h3>
-    <div class="flow-box">
+  <div class="card">
+    <h3>Luồng năng lượng & biến tần</h3>
+    <div class="flow-grid">
       <div class="node">
-        <div class="lbl">MẶT TRỜI (PV)</div>
+        <div class="sub">Mặt trời (PV)</div>
         <div class="pwr" id="pvW" style="color:var(--green);">0 W</div>
       </div>
       <div class="node">
-        <div class="lbl">BIẾN TẦN / TẢI</div>
+        <div class="sub">Tải sử dụng</div>
         <div class="pwr" id="loadW" style="color:var(--amber);">0 W</div>
       </div>
       <div class="node">
-        <div class="lbl">LƯỚI ĐIỆN (+Mua / -Đẩy)</div>
+        <div class="sub">Lưới điện (+Mua / -Đẩy)</div>
         <div class="pwr" id="gridW" style="color:var(--blue);">0 W</div>
       </div>
       <div class="node">
-        <div class="lbl">PIN (+Xả / -Sạc)</div>
+        <div class="sub">Ắc quy (+Xả / -Sạc)</div>
         <div class="pwr" id="batW">0 W</div>
       </div>
     </div>
@@ -174,87 +206,89 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
   </div>
 
-  <!-- THÔNG SỐ BMS & LƯU TRỮ -->
-  <div class="bms-grid">
-    <div class="card" style="text-align:center;">
-      <h3>KHỐI PIN 8S (JK-BMS)</h3>
+  <div class="bms-layout">
+    <div class="card">
+      <h3>Thông số JK-BMS</h3>
       <div class="ring">
         <strong id="socVal">--%</strong>
         <span>SOC</span>
       </div>
       <div class="val-big" id="voltVal">-- V</div>
-      <div class="sub" id="currTempVal">Dòng: -- A | Nhiệt: -- °C</div>
-      <div class="sub" id="cellDeltaVal" style="margin-top:4px;">Cell Min/Max: -- / -- V</div>
+      <div class="sub" style="text-align:center; margin-top:4px;" id="currTempVal">
+        Dòng: -- A | Nhiệt: -- °C
+      </div>
+      <div class="sub" style="text-align:center; margin-top:4px;" id="cellDeltaVal">
+        Cell Min/Max: -- / -- V (Lệch: -- mV)
+      </div>
+      <div class="cells-box" id="cellsBox"></div>
     </div>
 
     <div class="card">
-      <h3>CÀI ĐẶT THÔNG SỐ LƯU TRỮ</h3>
-      <label>SOC ngắt xả bảo vệ (%)</label>
-      <input type="number" id="minSocCutoff" min="5" max="80" step="1">
+      <h3>Cài đặt thông số lưu trữ</h3>
+      <label for="minSocCutoff">SOC ngắt xả bảo vệ (%)</label>
+      <input type="number" id="minSocCutoff" min="5" max="85" step="1">
 
-      <label style="margin-top:8px;">Điện áp sạc tối đa (V)</label>
-      <input type="number" id="maxChargeVolt" min="48.0" max="60.0" step="0.1">
+      <label for="maxChargeVolt" style="margin-top:10px;">Điện áp sạc tối đa (V)</label>
+      <input type="number" id="maxChargeVolt" min="20.0" max="60.0" step="0.1">
 
-      <div class="row-inline">
+      <div class="chk-row">
         <input type="checkbox" id="autoScheduleEnabled">
-        <label for="autoScheduleEnabled" style="margin:0;">Bật tự động điều khiển theo khung giờ</label>
+        <label for="autoScheduleEnabled" style="margin:0;">Bật tự động điều khiển theo lịch giờ</label>
       </div>
     </div>
   </div>
 
-  <!-- CÀI ĐẶT CÔNG SUẤT XẢ & ĐẨY LƯỚI THEO LỊCH -->
-  <div class="card" style="margin-bottom:14px;">
-    <h3>LỊCH CÔNG SUẤT XẢ & ĐẨY LƯỚI (NHẬP SỐ TRỰC TIẾP)</h3>
+  <div class="card">
+    <h3>Lịch công suất xả & đẩy lưới (nhập số trực tiếp)</h3>
     <div class="form-grid">
       <div>
-        <label>Khung 1 - Bắt đầu</label>
+        <label for="s1Start">Khung 1 - Bắt đầu</label>
         <input type="time" id="s1Start">
       </div>
       <div>
-        <label>Khung 1 - Kết thúc</label>
+        <label for="s1End">Khung 1 - Kết thúc</label>
         <input type="time" id="s1End">
       </div>
       <div>
-        <label>Khung 1 - Công suất xả tối đa (W)</label>
+        <label for="s1MaxDischargeW">Khung 1 - Công suất xả tối đa (W)</label>
         <input type="number" id="s1MaxDischargeW" min="0" max="4000" step="10">
       </div>
       <div>
-        <label>Khung 1 - Giới hạn đẩy lưới (W)</label>
+        <label for="s1ExportLimitW">Khung 1 - Giới hạn đẩy lưới (W)</label>
         <input type="number" id="s1ExportLimitW" min="0" max="4000" step="10">
       </div>
     </div>
 
-    <hr style="border:0; border-top:1px solid var(--line); margin:12px 0;">
+    <hr>
 
     <div class="form-grid">
       <div>
-        <label>Khung 2 - Bắt đầu</label>
+        <label for="s2Start">Khung 2 - Bắt đầu</label>
         <input type="time" id="s2Start">
       </div>
       <div>
-        <label>Khung 2 - Kết thúc</label>
+        <label for="s2End">Khung 2 - Kết thúc</label>
         <input type="time" id="s2End">
       </div>
       <div>
-        <label>Khung 2 - Công suất xả tối đa (W)</label>
+        <label for="s2MaxDischargeW">Khung 2 - Công suất xả tối đa (W)</label>
         <input type="number" id="s2MaxDischargeW" min="0" max="4000" step="10">
       </div>
       <div>
-        <label>Khung 2 - Giới hạn đẩy lưới (W)</label>
+        <label for="s2ExportLimitW">Khung 2 - Giới hạn đẩy lưới (W)</label>
         <input type="number" id="s2ExportLimitW" min="0" max="4000" step="10">
       </div>
     </div>
 
-    <button onclick="saveConfig()">Lưu & Áp dụng ngay</button>
+    <button type="button" onclick="saveConfig()">Lưu & Áp dụng cấu hình</button>
     <div class="msg" id="saveMsg"></div>
   </div>
 
-  <!-- CẬP NHẬT FIRMWARE OTA -->
   <div class="card">
-    <h3>CẬP NHẬT FIRMWARE OTA (.BIN)</h3>
+    <h3>Cập nhật firmware OTA (.bin)</h3>
     <form method="POST" action="/update" enctype="multipart/form-data">
       <input type="file" name="update" accept=".bin" required>
-      <button type="submit">Nạp Firmware OTA</button>
+      <button type="submit">Nạp firmware OTA</button>
     </form>
   </div>
 </div>
@@ -267,77 +301,91 @@ function minToHHMM(m) {
   return `${h}:${mi}`;
 }
 function hhmmToMin(str) {
-  const [h, m] = str.split(':').map(Number);
-  return (h || 0) * 60 + (m || 0);
+  const parts = (str || "00:00").split(':').map(Number);
+  return ((parts[0] || 0) * 60 + (parts[1] || 0)) % 1440;
 }
 
-async function loadInitialConfig() {
+async function loadConfig() {
   const res = await fetch('/api/config');
+  if (!res.ok) return;
   const c = await res.json();
-  document.getElementById('s1Start').value = minToHHMM(c.s1StartMin);
-  document.getElementById('s1End').value = minToHHMM(c.s1EndMin);
-  document.getElementById('s1MaxDischargeW').value = c.s1MaxDischargeW;
-  document.getElementById('s1ExportLimitW').value = c.s1ExportLimitW;
+  s1Start.value = minToHHMM(c.s1StartMin);
+  s1End.value = minToHHMM(c.s1EndMin);
+  s1MaxDischargeW.value = c.s1MaxDischargeW;
+  s1ExportLimitW.value = c.s1ExportLimitW;
 
-  document.getElementById('s2Start').value = minToHHMM(c.s2StartMin);
-  document.getElementById('s2End').value = minToHHMM(c.s2EndMin);
-  document.getElementById('s2MaxDischargeW').value = c.s2MaxDischargeW;
-  document.getElementById('s2ExportLimitW').value = c.s2ExportLimitW;
+  s2Start.value = minToHHMM(c.s2StartMin);
+  s2End.value = minToHHMM(c.s2EndMin);
+  s2MaxDischargeW.value = c.s2MaxDischargeW;
+  s2ExportLimitW.value = c.s2ExportLimitW;
 
-  document.getElementById('minSocCutoff').value = c.minSocCutoff;
-  document.getElementById('maxChargeVolt').value = c.maxChargeVolt;
-  document.getElementById('autoScheduleEnabled').checked = c.autoScheduleEnabled;
+  minSocCutoff.value = c.minSocCutoff;
+  maxChargeVolt.value = c.maxChargeVolt;
+  autoScheduleEnabled.checked = !!c.autoScheduleEnabled;
 }
 
 async function saveConfig() {
   const payload = {
-    s1StartMin: hhmmToMin(document.getElementById('s1Start').value),
-    s1EndMin: hhmmToMin(document.getElementById('s1End').value),
-    s1MaxDischargeW: Number(document.getElementById('s1MaxDischargeW').value),
-    s1ExportLimitW: Number(document.getElementById('s1ExportLimitW').value),
-    s2StartMin: hhmmToMin(document.getElementById('s2Start').value),
-    s2EndMin: hhmmToMin(document.getElementById('s2End').value),
-    s2MaxDischargeW: Number(document.getElementById('s2MaxDischargeW').value),
-    s2ExportLimitW: Number(document.getElementById('s2ExportLimitW').value),
-    minSocCutoff: Number(document.getElementById('minSocCutoff').value),
-    maxChargeVolt: Number(document.getElementById('maxChargeVolt').value),
-    autoScheduleEnabled: document.getElementById('autoScheduleEnabled').checked
+    s1StartMin: hhmmToMin(s1Start.value),
+    s1EndMin: hhmmToMin(s1End.value),
+    s1MaxDischargeW: Number(s1MaxDischargeW.value),
+    s1ExportLimitW: Number(s1ExportLimitW.value),
+    s2StartMin: hhmmToMin(s2Start.value),
+    s2EndMin: hhmmToMin(s2End.value),
+    s2MaxDischargeW: Number(s2MaxDischargeW.value),
+    s2ExportLimitW: Number(s2ExportLimitW.value),
+    minSocCutoff: Number(minSocCutoff.value),
+    maxChargeVolt: Number(maxChargeVolt.value),
+    autoScheduleEnabled: autoScheduleEnabled.checked
   };
   const res = await fetch('/api/config', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   });
-  const msg = document.getElementById('saveMsg');
-  msg.textContent = res.ok ? 'Đã lưu cấu hình thành công!' : 'Lỗi lưu cấu hình!';
-  setTimeout(() => msg.textContent = '', 3000);
+  saveMsg.textContent = res.ok ? 'Đã lưu và cập nhật lịch điều khiển!' : 'Lỗi lưu cấu hình!';
+  setTimeout(() => { saveMsg.textContent = ''; }, 3000);
+}
+
+function renderCells(cells) {
+  if (!Array.isArray(cells) || cells.length === 0) return;
+  cellsBox.innerHTML = cells.map((v, i) =>
+    `<div class="cell-item">Cell ${i + 1}<strong>${Number(v).toFixed(3)}V</strong></div>`
+  ).join('');
 }
 
 async function pollState() {
   try {
     const res = await fetch('/api/state');
+    if (!res.ok) return;
     const d = await res.json();
-    document.getElementById('clockStr').textContent = 'Thời gian hệ thống: ' + d.timeStr;
-    document.getElementById('bmsBadge').textContent = 'BMS: ' + d.bmsStatus;
-    document.getElementById('invBadge').textContent = 'INV: ' + d.invStatus;
 
-    document.getElementById('pvW').textContent = Math.round(d.pvPowerW) + ' W';
-    document.getElementById('loadW').textContent = Math.round(d.loadPowerW) + ' W';
-    document.getElementById('gridW').textContent = Math.round(d.gridPowerW) + ' W';
-    document.getElementById('batW').textContent = Math.round(d.batPowerW) + ' W';
+    clockStr.textContent = 'Thời gian: ' + d.timeStr + ' | IP: ' + d.ip;
+    bmsBadge.textContent = 'BMS: ' + (d.bmsOnline ? 'Online' : 'Offline');
+    bmsBadge.className = 'badge ' + (d.bmsOnline ? 'ok' : 'warn');
+    invBadge.textContent = 'INV: ' + (d.invOnline ? 'Online' : 'Offline');
+    invBadge.className = 'badge ' + (d.invOnline ? 'ok' : 'warn');
 
-    document.getElementById('socVal').textContent = d.batSoc + '%';
-    document.getElementById('voltVal').textContent = Number(d.batVoltageV).toFixed(2) + ' V';
-    document.getElementById('currTempVal').textContent =
+    pvW.textContent = Math.round(d.pvPowerW) + ' W';
+    loadW.textContent = Math.round(d.loadPowerW) + ' W';
+    gridW.textContent = Math.round(d.gridPowerW) + ' W';
+    batW.textContent = Math.round(d.batPowerW) + ' W';
+
+    socVal.textContent = d.batSoc + '%';
+    voltVal.textContent = Number(d.batVoltageV).toFixed(2) + ' V';
+    currTempVal.textContent =
       `Dòng: ${Number(d.batCurrentA).toFixed(1)} A | Nhiệt: ${Number(d.batTempC).toFixed(1)} °C`;
-    document.getElementById('cellDeltaVal').textContent =
-      `Cell Min/Max: ${Number(d.cellMinV).toFixed(3)} / ${Number(d.cellMaxV).toFixed(3)} V`;
-    document.getElementById('activeLimitsStr').textContent =
+    const deltaMv = Math.round((Number(d.cellMaxV) - Number(d.cellMinV)) * 1000);
+    cellDeltaVal.textContent =
+      `Cell Min/Max: ${Number(d.cellMinV).toFixed(3)} / ${Number(d.cellMaxV).toFixed(3)} V (Lệch: ${deltaMv} mV)`;
+    activeLimitsStr.textContent =
       `Đang áp dụng: Xả tối đa ${d.activeMaxDischargeW} W | Giới hạn đẩy lưới ${d.activeExportLimitW} W`;
+
+    renderCells(d.cells);
   } catch (e) {}
 }
 
-loadInitialConfig();
+loadConfig();
 pollState();
 setInterval(pollState, 1500);
 </script>
@@ -345,7 +393,9 @@ setInterval(pollState, 1500);
 </html>
 )rawliteral";
 
-// ================= XỬ LÝ LỊCH THEO THỜI GIAN =================
+// =====================================================================
+// 5. XỬ LÝ THỜI GIAN & LỊCH THEO KHUNG GIỜ
+// =====================================================================
 bool isMinuteInWindow(int nowMin, int startMin, int endMin) {
   startMin = ((startMin % 1440) + 1440) % 1440;
   endMin   = ((endMin % 1440) + 1440) % 1440;
@@ -359,19 +409,142 @@ bool isMinuteInWindow(int nowMin, int startMin, int endMin) {
 
 int getCurrentMinutesOfDay() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 200)) return -1;
+  if (!getLocalTime(&timeinfo, 100)) return -1;
   return timeinfo.tm_hour * 60 + timeinfo.tm_min;
 }
 
 String getCurrentTimeString() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 200)) return "Chưa đồng bộ NTP";
+  if (!getLocalTime(&timeinfo, 100)) return "Chưa đồng bộ NTP";
   char buf[24];
   strftime(buf, sizeof(buf), "%H:%M:%S %d/%m/%Y", &timeinfo);
   return String(buf);
 }
 
-// ================= MODBUS RTU CRC16 & GỬI LỆNH BIẾN TẦN =================
+// =====================================================================
+// 6. ĐỌC KHUNG DỮ LIỆU JK-BMS (UART 0x4E 0x57)
+// =====================================================================
+uint8_t bmsBuf[512];
+size_t  bmsIdx = 0;
+
+uint16_t readBe16(const uint8_t* p) {
+  return ((uint16_t)p[0] << 8) | (uint16_t)p[1];
+}
+uint32_t readBe32(const uint8_t* p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+         ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+}
+
+void parseJkFrame(const uint8_t* frame, size_t len) {
+  // Khung chuẩn JK-BMS bắt đầu bằng 0x4E 0x57 + độ dài 2 byte
+  if (len < 11 || frame[0] != 0x4E || frame[1] != 0x57) return;
+
+  size_t i = 11; // Bắt đầu vùng dữ liệu tham số (tùy bản firmware có thể dịch nhẹ)
+  float minV = 99.0f, maxV = 0.0f;
+  int foundCells = 0;
+
+  while (i + 1 < len) {
+    uint8_t id = frame[i++];
+    if (id == 0x79) {
+      if (i >= len) break;
+      uint8_t nCells = frame[i++];
+      if (i + (size_t)nCells * 3 > len) break;
+      if (nCells > 24) nCells = 24;
+      state.cellCount = nCells;
+      for (int c = 0; c < nCells; c++) {
+        // Bỏ qua mã cell (1 byte), đọc điện áp 2 byte (mV)
+        uint16_t mv = readBe16(&frame[i + c * 3 + 1]);
+        float v = mv / 1000.0f;
+        if (v > 1.0f && v < 5.0f) {
+          state.cellVoltV[c] = v;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+          foundCells++;
+        }
+      }
+      i += (size_t)nCells * 3;
+    } else if (id == 0x80 && i + 1 < len) {
+      state.batTempC = (int16_t)readBe16(&frame[i]);
+      i += 2;
+    } else if (id == 0x83 && i + 1 < len) {
+      state.batVoltageV = readBe16(&frame[i]) * 0.01f;
+      i += 2;
+    } else if (id == 0x84 && i + 1 < len) {
+      int16_t rawI = (int16_t)readBe16(&frame[i]);
+      // Một số bản JK encode sign bit 0x8000 thay vì two's complement
+      float curA;
+      if (rawI < 0) {
+        curA = -((rawI & 0x7FFF) * 0.01f);
+      } else {
+        curA = rawI * 0.01f;
+      }
+      state.batCurrentA = curA;
+      i += 2;
+    } else if (id == 0x85 && i < len) {
+      state.batSoc = frame[i];
+      i += 1;
+    } else if (id == 0x86 && i < len) {
+      i += 1;
+    } else if (id == 0x87 && i + 1 < len) {
+      i += 2;
+    } else if (id == 0x89 && i + 3 < len) {
+      i += 4;
+    } else if (id == 0x8A && i + 1 < len) {
+      i += 2;
+    } else if (id == 0x8B && i + 1 < len) {
+      i += 2;
+    } else if (id == 0x8E && i + 1 < len) {
+      i += 2;
+    } else {
+      // Nếu gặp ID không rõ độ dài, dừng quét khung hiện tại để tránh lệch byte
+      break;
+    }
+  }
+
+  if (foundCells > 0) {
+    state.cellMinV = minV;
+    state.cellMaxV = maxV;
+  }
+  state.batPowerW = state.batVoltageV * state.batCurrentA;
+  state.bmsOnline = true;
+  state.lastBmsMs = millis();
+}
+
+void requestJkPoll() {
+  // Lệnh đọc thông tin trạng thái chuẩn của JK-BMS (0x4E 0x57 0x00 0x13 0x00 0x00 0x00 0x00 0x06 0x03 0x00 + checksum)
+  static const uint8_t reqCmd[13] = {
+    0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00, 0x06, 0x03, 0x00, 0x00, 0x6E
+  };
+  BmsSerial.write(reqCmd, sizeof(reqCmd));
+}
+
+void pollBmsSerial() {
+  while (BmsSerial.available()) {
+    uint8_t b = BmsSerial.read();
+    if (bmsIdx == 0 && b != 0x4E) {
+      continue;
+    }
+    bmsBuf[bmsIdx++] = b;
+    if (bmsIdx >= 4) {
+      uint16_t frameLen = readBe16(&bmsBuf[2]) + 2;
+      if (frameLen > sizeof(bmsBuf)) {
+        bmsIdx = 0;
+        continue;
+      }
+      if (bmsIdx >= frameLen) {
+        parseJkFrame(bmsBuf, frameLen);
+        bmsIdx = 0;
+      }
+    }
+  }
+  if (state.bmsOnline && (millis() - state.lastBmsMs > 10000)) {
+    state.bmsOnline = false;
+  }
+}
+
+// =====================================================================
+// 7. MODBUS RTU RS485 VỚI BIẾN TẦN SENERGY 4KW
+// =====================================================================
 uint16_t modbusCRC16(const uint8_t* buf, uint16_t len) {
   uint16_t crc = 0xFFFF;
   for (uint16_t pos = 0; pos < len; pos++) {
@@ -388,7 +561,6 @@ uint16_t modbusCRC16(const uint8_t* buf, uint16_t len) {
   return crc;
 }
 
-// Hàm mẫu ghi 1 thanh ghi Holding (Function 0x06) qua RS485 biến tần
 bool writeInverterHoldingReg(uint8_t slaveId, uint16_t regAddr, uint16_t value) {
   uint8_t frame[8];
   frame[0] = slaveId;
@@ -404,20 +576,23 @@ bool writeInverterHoldingReg(uint8_t slaveId, uint16_t regAddr, uint16_t value) 
   while (InvSerial.available()) InvSerial.read();
   InvSerial.write(frame, 8);
   InvSerial.flush();
-  delay(50);
 
   uint8_t resp[8];
   int idx = 0;
-  unsigned long start = millis();
-  while (millis() - start < 250 && idx < 8) {
+  unsigned long t0 = millis();
+  while (millis() - t0 < 250 && idx < 8) {
     if (InvSerial.available()) {
       resp[idx++] = InvSerial.read();
     }
   }
-  return (idx >= 6 && resp[0] == slaveId && resp[1] == 0x06);
+  bool ok = (idx >= 6 && resp[0] == slaveId && resp[1] == 0x06);
+  if (ok) {
+    state.invOnline = true;
+    state.lastInvMs = millis();
+  }
+  return ok;
 }
 
-// Áp dụng thông số lưu trữ & công suất xả/đẩy lưới xuống biến tần
 void applyScheduleToInverter() {
   int nowMin = getCurrentMinutesOfDay();
   int targetDischargeW = cfg.s1MaxDischargeW;
@@ -433,35 +608,29 @@ void applyScheduleToInverter() {
     }
   }
 
-  // Nếu pin chạm ngưỡng SOC ngắt xả bảo vệ thì ép xả = 0W
-  if (state.batSoc <= cfg.minSocCutoff) {
+  // Bảo vệ pin: nếu SOC đã biết và thấp hơn hoặc bằng ngưỡng ngắt xả thì ép xả về 0W
+  if (state.bmsOnline && state.batSoc <= cfg.minSocCutoff) {
     targetDischargeW = 0;
   }
 
   state.activeMaxDischargeW = targetDischargeW;
   state.activeExportLimitW    = targetExportW;
 
-  // TODO: Thay địa chỉ thanh ghi (REG_MAX_DISCHARGE_W, REG_EXPORT_LIMIT_W, REG_MAX_CHG_VOLT)
-  // theo đúng tài liệu Modbus của biến tần Senergy 4kW thực tế của bạn.
-  // Ví dụ minh họa gọi hàm:
-  // writeInverterHoldingReg(1, 0x1000, (uint16_t)targetDischargeW);
-  // writeInverterHoldingReg(1, 0x1001, (uint16_t)targetExportW);
-  // writeInverterHoldingReg(1, 0x1002, (uint16_t)(cfg.maxChargeVolt * 10));
-}
+  if (ENABLE_MODBUS_WRITE) {
+    writeInverterHoldingReg(INV_SLAVE_ID, REG_MAX_DISCHARGE_W, (uint16_t)targetDischargeW);
+    writeInverterHoldingReg(INV_SLAVE_ID, REG_EXPORT_LIMIT_W,  (uint16_t)targetExportW);
+    writeInverterHoldingReg(INV_SLAVE_ID, REG_MAX_CHG_VOLT_01, (uint16_t)(cfg.maxChargeVolt * 10.0f));
+    writeInverterHoldingReg(INV_SLAVE_ID, REG_MIN_SOC_CUTOFF,  (uint16_t)cfg.minSocCutoff);
+  }
 
-// ================= ĐỌC DỮ LIỆU JK-BMS (UART) =================
-// Lưu ý: Khung giao tiếp JK-BMS có thể là giao thức JK chuẩn (header 0x55 0xAA / 0x4E 0x57)
-// tùy phiên bản firmware BMS; hàm dưới giữ luồng đọc non-blocking để không chặn web.
-void pollBmsData() {
-  while (BmsSerial.available()) {
-    uint8_t b = BmsSerial.read();
-    (void)b;
-    // Phân tích khung dữ liệu BMS tại đây và cập nhật state.batVoltageV, state.batCurrentA,
-    // state.batSoc, state.batTempC, state.cellMinV, state.cellMaxV, state.batPowerW
+  if (state.invOnline && (millis() - state.lastInvMs > 15000)) {
+    state.invOnline = false;
   }
 }
 
-// ================= LƯU & ĐỌC CẤU HÌNH NVS =================
+// =====================================================================
+// 8. LƯU & ĐỌC CẤU HÌNH NVS
+// =====================================================================
 void loadConfig() {
   prefs.begin("solar_cfg", true);
   cfg.s1StartMin = prefs.getInt("s1Start", 7 * 60);
@@ -475,7 +644,7 @@ void loadConfig() {
   cfg.s2ExportLimitW  = prefs.getInt("s2Exp", 0);
 
   cfg.minSocCutoff = prefs.getInt("minSoc", 20);
-  cfg.maxChargeVolt = prefs.getFloat("maxV", 55.2f);
+  cfg.maxChargeVolt = prefs.getFloat("maxV", 27.6f);
   cfg.autoScheduleEnabled = prefs.getBool("autoSch", true);
   prefs.end();
 }
@@ -498,7 +667,9 @@ void saveConfig() {
   prefs.end();
 }
 
-// ================= ROUTES HTTP =================
+// =====================================================================
+// 9. CÁC ROUTE HTTP & OTA
+// =====================================================================
 void handleRoot() {
   server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
 }
@@ -530,8 +701,7 @@ void handlePostConfig() {
     return;
   }
   JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, server.arg("plain"));
-  if (err) {
+  if (deserializeJson(doc, server.arg("plain"))) {
     server.send(400, "application/json", "{\"ok\":false}");
     return;
   }
@@ -558,8 +728,9 @@ void handlePostConfig() {
 void handleGetState() {
   JsonDocument doc;
   doc["timeStr"] = getCurrentTimeString();
-  doc["bmsStatus"] = state.bmsStatus;
-  doc["invStatus"] = state.invStatus;
+  doc["ip"] = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Offline";
+  doc["bmsOnline"] = state.bmsOnline;
+  doc["invOnline"] = state.invOnline;
   doc["pvPowerW"] = state.pvPowerW;
   doc["loadPowerW"] = state.loadPowerW;
   doc["gridPowerW"] = state.gridPowerW;
@@ -572,6 +743,12 @@ void handleGetState() {
   doc["cellMaxV"] = state.cellMaxV;
   doc["activeMaxDischargeW"] = state.activeMaxDischargeW;
   doc["activeExportLimitW"] = state.activeExportLimitW;
+
+  JsonArray cellsArr = doc["cells"].to<JsonArray>();
+  int n = (state.cellCount > 0 && state.cellCount <= 24) ? state.cellCount : 8;
+  for (int i = 0; i < n; i++) {
+    cellsArr.add(state.cellVoltV[i]);
+  }
 
   String out;
   serializeJson(doc, out);
@@ -593,16 +770,19 @@ void handleUpdateDone() {
   if (Update.hasError()) {
     server.send(500, "text/plain; charset=utf-8", "Nạp OTA thất bại!");
   } else {
-    server.send(200, "text/plain; charset=utf-8", "Nạp OTA thành công! ESP32 đang khởi động lại...");
+    server.send(200, "text/plain; charset=utf-8", "Nạp OTA thành công! Đang khởi động lại...");
     delay(1000);
     ESP.restart();
   }
 }
 
+// =====================================================================
+// 10. SETUP & LOOP
+// =====================================================================
 void setup() {
   Serial.begin(115200);
-  BmsSerial.begin(115200, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
-  InvSerial.begin(9600, SERIAL_8N1, INV485_RX_PIN, INV485_TX_PIN);
+  BmsSerial.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+  InvSerial.begin(INV485_BAUD, SERIAL_8N1, INV485_RX_PIN, INV485_TX_PIN);
 
   loadConfig();
 
@@ -610,11 +790,12 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
-    delay(300);
+    delay(250);
   }
 
   configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
   applyScheduleToInverter();
+  requestJkPoll();
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/config", HTTP_GET, handleGetConfig);
@@ -624,13 +805,20 @@ void setup() {
   server.begin();
 }
 
-unsigned long lastTick = 0;
+unsigned long lastPollMs = 0;
+unsigned long lastSchedMs = 0;
+
 void loop() {
   server.handleClient();
-  pollBmsData();
+  pollBmsSerial();
 
-  if (millis() - lastTick >= 5000) {
-    lastTick = millis();
+  if (millis() - lastPollMs >= 2000) {
+    lastPollMs = millis();
+    requestJkPoll();
+  }
+
+  if (millis() - lastSchedMs >= 5000) {
+    lastSchedMs = millis();
     applyScheduleToInverter();
   }
 }
