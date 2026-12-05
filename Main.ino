@@ -23,7 +23,7 @@ const int   DAYLIGHT_OFFSET_SEC = 0;
 // Cặp chân 16, 17 cho JK-BMS (UART2)
 #define BMS_RX_PIN      16
 #define BMS_TX_PIN      17
-#define BMS_BAUD        115200   // Đổi thành 9600 nếu BMS của bạn chạy 9600
+#define BMS_BAUD        9600   // Đổi thành 9600 nếu BMS của bạn chạy 9600
 
 // Cặp chân 26, 27 cho RS485 biến tần (UART1)
 #define INV485_RX_PIN   26
