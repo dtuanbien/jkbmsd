@@ -6,7 +6,7 @@
 #include <time.h>
 
 // =====================================================================
-// 1. CẤU HÌNH WIFI (STA + WI-FI NỘI BỘ AP) & NTP
+// 1. KHU VỰC DỄ CHỈNH SỬA NHANH (WIFI, AP, NTP, CHÂN GPIO, BAUD)
 // =====================================================================
 const char* WIFI_SSID = "TUAN BIEN";
 const char* WIFI_PASS = "76767676";
@@ -14,22 +14,24 @@ const char* WIFI_PASS = "76767676";
 const char* AP_SSID   = "SolarGateway_ESP32";
 const char* AP_PASS   = "12345678";
 
-const char* NTP_SERVER = "pool.ntp.org";
+const char* NTP_SERVER_1 = "vn.pool.ntp.org";
+const char* NTP_SERVER_2 = "pool.ntp.org";
+const char* NTP_SERVER_3 = "time.google.com";
 const long  GMT_OFFSET_SEC = 7 * 3600; // GMT+7
 const int   DAYLIGHT_OFFSET_SEC = 0;
 
-// =====================================================================
-// 2. CẤU HÌNH CHÂN GPIO & GIAO TIẾP
-// =====================================================================
-#define BMS_TX_PIN      16
-#define BMS_RX_PIN      17
-#define BMS_BAUD        115200
+// Cặp chân 16, 17 cho JK-BMS (UART2)
+#define BMS_RX_PIN      16
+#define BMS_TX_PIN      17
+#define BMS_BAUD        115200   // Đổi thành 9600 nếu BMS của bạn chạy 9600
 
+// Cặp chân 26, 27 cho RS485 biến tần (UART1)
 #define INV485_RX_PIN   26
 #define INV485_TX_PIN   27
 #define INV485_BAUD     9600
 #define INV_SLAVE_ID    1
 
+// Bật true khi đã xác nhận đúng thanh ghi Modbus của Senergy 4kW
 static const bool ENABLE_MODBUS_WRITE = false;
 
 static const uint16_t REG_MAX_DISCHARGE_W = 0x1000;
@@ -43,13 +45,13 @@ WebServer server(80);
 Preferences prefs;
 
 // =====================================================================
-// 3. CẤU TRÚC DỮ LIỆU HỆ THỐNG & LỊCH ĐIỀU KHIỂN
+// 2. DỮ LIỆU HỆ THỐNG, LỊCH ĐIỀU KHIỂN & LOG DEBUG
 // =====================================================================
 struct SystemState {
   float pvPowerW = 0.0f;
-  float gridPowerW = 0.0f;      // +: mua lưới, -: đẩy lưới
+  float gridPowerW = 0.0f;
   float loadPowerW = 0.0f;
-  float batPowerW = 0.0f;       // +: xả pin, -: sạc pin
+  float batPowerW = 0.0f;
   float batVoltageV = 0.0f;
   float batCurrentA = 0.0f;
   int   batSoc = 0;
@@ -62,8 +64,11 @@ struct SystemState {
   bool  invOnline = false;
   unsigned long lastBmsMs = 0;
   unsigned long lastInvMs = 0;
+  unsigned long bmsRxBytes = 0;
+  unsigned long bmsFramesOk = 0;
   int   activeMaxDischargeW = 0;
   int   activeExportLimitW = 0;
+  String lastBmsHex = "";
 } state;
 
 struct ScheduleConfig {
@@ -83,7 +88,7 @@ struct ScheduleConfig {
 } cfg;
 
 // =====================================================================
-// 4. GIAO DIỆN WEB (HTML + CSS + JS)
+// 3. GIAO DIỆN WEB (HTML + CSS + JS)
 // =====================================================================
 const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
@@ -164,6 +169,10 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   }
   button:hover { background: #1d4ed8; }
   .msg { margin-top: 8px; font-size: 13px; color: #86efac; min-height: 18px; }
+  .mono {
+    font-family: monospace; font-size: 12px; word-break: break-all;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px;
+  }
   hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 </style>
 </head>
@@ -219,6 +228,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div class="sub" style="text-align:center; margin-top:4px;" id="cellDeltaVal">
         Cell Min/Max: -- / -- V (Lệch: -- mV)
       </div>
+      <div class="sub" style="text-align:center; margin-top:6px;" id="bmsDiagStr">
+        UART RX bytes: 0 | Frames OK: 0
+      </div>
       <div class="cells-box" id="cellsBox"></div>
     </div>
 
@@ -233,6 +245,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div class="chk-row">
         <input type="checkbox" id="autoScheduleEnabled">
         <label for="autoScheduleEnabled" style="margin:0;">Bật tự động điều khiển theo lịch giờ</label>
+      </div>
+
+      <div style="margin-top:12px;">
+        <div class="sub" style="margin-bottom:4px;">Dữ liệu thô UART BMS (HEX):</div>
+        <div class="mono" id="rawHexBox">Chưa nhận byte nào từ GPIO16/17</div>
       </div>
     </div>
   </div>
@@ -379,6 +396,11 @@ async function pollState() {
       `Cell Min/Max: ${Number(d.cellMinV).toFixed(3)} / ${Number(d.cellMaxV).toFixed(3)} V (Lệch: ${deltaMv} mV)`;
     activeLimitsStr.textContent =
       `Đang áp dụng: Xả tối đa ${d.activeMaxDischargeW} W | Giới hạn đẩy lưới ${d.activeExportLimitW} W`;
+    bmsDiagStr.textContent =
+      `UART RX bytes: ${d.bmsRxBytes} | Frames OK: ${d.bmsFramesOk}`;
+    if (d.lastBmsHex && d.lastBmsHex.length > 0) {
+      rawHexBox.textContent = d.lastBmsHex;
+    }
 
     renderCells(d.cells);
   } catch (e) {}
@@ -393,7 +415,7 @@ setInterval(pollState, 1500);
 )rawliteral";
 
 // =====================================================================
-// 5. XỬ LÝ THỜI GIAN & LỊCH THEO KHUNG GIỜ
+// 4. XỬ LÝ THỜI GIAN & LỊCH THEO KHUNG GIỜ
 // =====================================================================
 bool isMinuteInWindow(int nowMin, int startMin, int endMin) {
   startMin = ((startMin % 1440) + 1440) % 1440;
@@ -420,13 +442,24 @@ String getCurrentTimeString() {
 }
 
 // =====================================================================
-// 6. ĐỌC KHUNG DỮ LIỆU JK-BMS (UART 0x4E 0x57)
+// 5. ĐỌC KHUNG DỮ LIỆU JK-BMS (UART 0x4E 0x57)
 // =====================================================================
 uint8_t bmsBuf[512];
 size_t  bmsIdx = 0;
 
 uint16_t readBe16(const uint8_t* p) {
   return ((uint16_t)p[0] << 8) | (uint16_t)p[1];
+}
+
+void recordHexSample(const uint8_t* buf, size_t len) {
+  size_t showLen = (len > 48) ? 48 : len;
+  char out[160];
+  size_t pos = 0;
+  for (size_t i = 0; i < showLen && pos + 4 < sizeof(out); i++) {
+    pos += snprintf(out + pos, sizeof(out) - pos, "%02X ", buf[i]);
+  }
+  out[pos] = '\0';
+  state.lastBmsHex = String(out);
 }
 
 void parseJkFrame(const uint8_t* frame, size_t len) {
@@ -492,6 +525,7 @@ void parseJkFrame(const uint8_t* frame, size_t len) {
   }
   state.batPowerW = state.batVoltageV * state.batCurrentA;
   state.bmsOnline = true;
+  state.bmsFramesOk++;
   state.lastBmsMs = millis();
 }
 
@@ -505,10 +539,12 @@ void requestJkPoll() {
 void pollBmsSerial() {
   while (BmsSerial.available()) {
     uint8_t b = BmsSerial.read();
+    state.bmsRxBytes++;
     if (bmsIdx == 0 && b != 0x4E) {
       continue;
     }
     bmsBuf[bmsIdx++] = b;
+    recordHexSample(bmsBuf, bmsIdx);
     if (bmsIdx >= 4) {
       uint16_t frameLen = readBe16(&bmsBuf[2]) + 2;
       if (frameLen > sizeof(bmsBuf)) {
@@ -527,7 +563,7 @@ void pollBmsSerial() {
 }
 
 // =====================================================================
-// 7. MODBUS RTU RS485 VỚI BIẾN TẦN SENERGY 4KW
+// 6. MODBUS RTU RS485 VỚI BIẾN TẦN SENERGY 4KW
 // =====================================================================
 uint16_t modbusCRC16(const uint8_t* buf, uint16_t len) {
   uint16_t crc = 0xFFFF;
@@ -612,7 +648,7 @@ void applyScheduleToInverter() {
 }
 
 // =====================================================================
-// 8. LƯU & ĐỌC CẤU HÌNH NVS
+// 7. LƯU & ĐỌC CẤU HÌNH NVS
 // =====================================================================
 void loadConfig() {
   prefs.begin("solar_cfg", true);
@@ -651,7 +687,7 @@ void saveConfig() {
 }
 
 // =====================================================================
-// 9. CÁC ROUTE HTTP & OTA
+// 8. CÁC ROUTE HTTP & OTA
 // =====================================================================
 String getNetworkInfoString() {
   bool staOk = (WiFi.status() == WL_CONNECTED);
@@ -740,6 +776,9 @@ void handleGetState() {
   doc["cellMaxV"] = state.cellMaxV;
   doc["activeMaxDischargeW"] = state.activeMaxDischargeW;
   doc["activeExportLimitW"] = state.activeExportLimitW;
+  doc["bmsRxBytes"] = state.bmsRxBytes;
+  doc["bmsFramesOk"] = state.bmsFramesOk;
+  doc["lastBmsHex"] = state.lastBmsHex;
 
   JsonArray cellsArr = doc["cells"].to<JsonArray>();
   int n = (state.cellCount > 0 && state.cellCount <= 24) ? state.cellCount : 8;
@@ -774,7 +813,7 @@ void handleUpdateDone() {
 }
 
 // =====================================================================
-// 10. SETUP & LOOP
+// 9. SETUP & LOOP
 // =====================================================================
 void setup() {
   Serial.begin(115200);
@@ -783,7 +822,6 @@ void setup() {
 
   loadConfig();
 
-  // Kết nối Wi-Fi nhà (TUAN BIEN), nếu không có / không vào được sẽ bật Wi-Fi nội bộ AP
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   unsigned long t0 = millis();
@@ -796,7 +834,7 @@ void setup() {
     WiFi.softAP(AP_SSID, AP_PASS);
   }
 
-  configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
+  configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER_1, NTP_SERVER_2, NTP_SERVER_3);
   applyScheduleToInverter();
   requestJkPoll();
 
