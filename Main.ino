@@ -161,6 +161,7 @@ unsigned long lastPoll = 0;
 unsigned long lastEnergyTick = 0;
 String lastDisCmdStatus = "Chưa gửi lệnh xả";
 String pvScanReport = "Chưa quét dải thanh ghi PV phụ";
+String wideCfgReport = "Chưa đọc dải cấu hình rộng (0x0000..0x017F)";
 
 void updateBatteryCapacityCalc() {
   float refV = (st.batV > 10.0f) ? st.batV : 25.6f;
@@ -432,6 +433,48 @@ void readConfigRegsDump() {
     st.cfg0100Dump = s;
   } else {
     st.cfg0100Dump = "Không đọc được 0x0100 (code=" + String(rc) + ")";
+  }
+}
+
+void scanWideConfigRegs() {
+  if (!st.rs485Connected) {
+    wideCfgReport = "Chưa kết nối RS485";
+    return;
+  }
+
+  // Quét từng khối 32 thanh ghi từ 0x0000 đến 0x017F (384 thanh ghi cấu hình/thông số)
+  const uint16_t blockSize = 32;
+  const uint16_t startAddr = 0x0000;
+  const uint16_t endAddr   = 0x017F;
+
+  String out = "";
+  uint16_t buf[32];
+  int okBlocks = 0;
+
+  for (uint16_t base = startAddr; base <= endAddr; base += blockSize) {
+    int rc = -1;
+    if (readRegs(st.senergyId, base, blockSize, buf, &rc, 240)) {
+      okBlocks++;
+      for (uint16_t i = 0; i < blockSize; i++) {
+        uint16_t val = buf[i];
+        if (val != 0 && val != 65535) {
+          char item[28];
+          snprintf(item, sizeof(item), "%04X=%u", (uint16_t)(base + i), val);
+          if (out.length() > 0) out += " ";
+          out += String(item);
+        }
+      }
+    }
+    delay(15);
+    yield();
+  }
+
+  if (okBlocks == 0) {
+    wideCfgReport = "Không đọc được khối nào trong 0x0000..0x017F";
+  } else if (out.length() > 0) {
+    wideCfgReport = "OK (" + String(okBlocks) + " khối): " + out;
+  } else {
+    wideCfgReport = "OK (" + String(okBlocks) + " khối), các thanh ghi đều bằng 0";
   }
 }
 
@@ -1015,7 +1058,7 @@ void sendWebCss() {
   server.sendContent("input[type='number'],input[type='text']{width:96px;padding:6px;border-radius:6px;border:1px solid #3b4d70;background:#070d1a;color:#fff}");
   server.sendContent("input[type='checkbox']{width:18px;height:18px}");
   server.sendContent("a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}");
-  server.sendContent("a.sec{background:#334155}button.scan-btn{background:#0d9488}</style>");
+  server.sendContent("a.sec{background:#334155}button.scan-btn{background:#0d9488}button.cfg-btn{background:#2563eb}</style>");
 }
 
 void sendMainPageStream() {
@@ -1078,7 +1121,7 @@ void sendMainPageStream() {
   int socDeg = clampI(st.soc, 0, 100) * 360 / 100;
   server.sendContent("<div class='bms-card'><div class='bms-head'><b>BMS PIN LƯU TRỮ (8S 280Ah)</b><span class='lbl'>" + String(st.bmsConnected ? "1 khối" : "Chờ UART") + "</span></div><div class='lbl' style='text-align:center'>Pin 280Ah (RS485 / UART)</div><div class='ring-wrap'><div class='ring' style='background:conic-gradient(#22c55e " + String(socDeg) + "deg,#1e293b 0deg)'><div class='ring-inner'><b style='font-size:17px'>" + String(st.soc) + "%</b><span class='n-lbl'>SOC</span></div></div></div><div style='text-align:center'><span class='pill'>" + batStateTxt + "</span><div class='sub'>Lệch cell " + String(st.cellDeltaMv, 0) + " mV | Ngưỡng cắt sạc: " + String(st.bmsPackOvpV, 2) + "V</div></div><div class='cells'>" + cells + "</div></div>");
 
-  server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Dò thanh ghi PV (0x1300)</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Raw 0x1300 (R0..R15):</b><br>" + st.raw1300Dump + "</div><div class='scan-box'><b>Cfg 0x0100:</b><br>" + st.cfg0100Dump + "</div><div class='scan-box'><b>Quét 9600bps:</b> " + st.rs485ScanReport + "</div><div class='scan-box'><b>Dò thanh ghi PV phụ:</b><br>" + pvScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Quét lại RS485 (9600bps) ngay</button></form><form method='POST' action='/scan-pv' style='margin:0'><button class='act scan-btn' type='submit'>☀ Dò thêm thanh ghi PV</button></form><div class='sub'>" + bmsInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
+  server.sendContent("<div class='box'><div class='lbl'>Trạng thái RS485, BMS & Dò thanh ghi cấu hình</div><div class='rs-box'>" + rs485Info + "</div><div class='scan-box'><b>Raw 0x1300 (R0..R15):</b><br>" + st.raw1300Dump + "</div><div class='scan-box'><b>Cfg 0x0100:</b><br>" + st.cfg0100Dump + "</div><div class='scan-box'><b>Dải cấu hình rộng (0x0000..0x017F):</b><br>" + wideCfgReport + "</div><div class='scan-box'><b>Quét 9600bps:</b> " + st.rs485ScanReport + "</div><div class='scan-box'><b>Dò thanh ghi PV phụ:</b><br>" + pvScanReport + "</div><form method='POST' action='/scan-rs485' style='margin:0'><button class='act scan-btn' type='submit'>🔍 Quét lại RS485 (9600bps) ngay</button></form><form method='POST' action='/scan-cfg' style='margin:0'><button class='act cfg-btn' type='submit'>⚙ Đọc dải cấu hình rộng (0x0000..0x017F)</button></form><form method='POST' action='/scan-pv' style='margin:0'><button class='act scan-btn' type='submit'>☀ Dò thêm thanh ghi PV</button></form><div class='sub'>" + bmsInfo + "</div><a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>");
 
   server.sendContent("<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Thanh ghi PV & Lịch xả</b>");
   server.sendContent("<span class='sec-title'>Ánh xạ thanh ghi PV, Lưới & Tải từ block 0x1300</span>");
@@ -1123,6 +1166,12 @@ void setupWeb() {
 
   server.on("/scan-rs485", HTTP_POST, []() {
     scanRs485IdAndRegs();
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+
+  server.on("/scan-cfg", HTTP_POST, []() {
+    scanWideConfigRegs();
     server.sendHeader("Location", "/");
     server.send(303);
   });
