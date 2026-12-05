@@ -6,23 +6,17 @@
 #include <time.h>
 
 // =====================================================================
-// 1. CẤU HÌNH WIFI & THỜI GIAN NTP
+// 1. CẤU HÌNH WIFI (STA + WI-FI NỘI BỘ AP) & NTP
 // =====================================================================
-  const char* AP_SSID = "SolarGateway_Setup";
-  const char* AP_PASS = "12345678";
+const char* WIFI_SSID = "TUAN BIEN";
+const char* WIFI_PASS = "76767676";
 
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
-    delay(250);
-  }
+const char* AP_SSID   = "SolarGateway_ESP32";
+const char* AP_PASS   = "12345678";
 
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASS);
-  }
-
+const char* NTP_SERVER = "pool.ntp.org";
+const long  GMT_OFFSET_SEC = 7 * 3600; // GMT+7
+const int   DAYLIGHT_OFFSET_SEC = 0;
 
 // =====================================================================
 // 2. CẤU HÌNH CHÂN GPIO & GIAO TIẾP
@@ -31,19 +25,17 @@
 #define BMS_TX_PIN      17
 #define BMS_BAUD        115200
 
-#define INV485_RX_PIN   27
+#define INV485_RX_PIN   25
 #define INV485_TX_PIN   26
 #define INV485_BAUD     9600
 #define INV_SLAVE_ID    1
 
-// Tùy chọn bật gửi lệnh Modbus thực tế xuống biến tần (đặt true khi đã khớp thanh ghi)
 static const bool ENABLE_MODBUS_WRITE = false;
 
-// Địa chỉ thanh ghi Holding Modbus mẫu (cần đối chiếu theo tài liệu Senergy 4kW)
-static const uint16_t REG_MAX_DISCHARGE_W = 0x1000; // Công suất xả tối đa (W)
-static const uint16_t REG_EXPORT_LIMIT_W  = 0x1001; // Giới hạn công suất đẩy lưới (W)
-static const uint16_t REG_MAX_CHG_VOLT_01 = 0x1002; // Điện áp sạc tối đa (đơn vị 0.1V)
-static const uint16_t REG_MIN_SOC_CUTOFF  = 0x1003; // SOC ngắt xả (%)
+static const uint16_t REG_MAX_DISCHARGE_W = 0x1000;
+static const uint16_t REG_EXPORT_LIMIT_W  = 0x1001;
+static const uint16_t REG_MAX_CHG_VOLT_01 = 0x1002;
+static const uint16_t REG_MIN_SOC_CUTOFF  = 0x1003;
 
 HardwareSerial BmsSerial(2);
 HardwareSerial InvSerial(1);
@@ -75,21 +67,18 @@ struct SystemState {
 } state;
 
 struct ScheduleConfig {
-  // Khung 1 (mặc định 07:00 - 16:00: hạn chế xả ưu tiên năng lượng mặt trời)
   int   s1StartMin = 7 * 60;
   int   s1EndMin   = 16 * 60;
   int   s1MaxDischargeW = 100;
   int   s1ExportLimitW  = 500;
 
-  // Khung 2 (mặc định 16:00 - 07:00: xả tối đa tới 1700W)
   int   s2StartMin = 16 * 60;
   int   s2EndMin   = 7 * 60;
   int   s2MaxDischargeW = 1700;
   int   s2ExportLimitW  = 0;
 
-  // Thông số lưu trữ & bảo vệ
   int   minSocCutoff = 20;
-  float maxChargeVolt = 27.6f; // 8S LiFePO4 ~ 27.2V - 28.0V (chỉnh theo bộ pin của bạn)
+  float maxChargeVolt = 27.6f;
   bool  autoScheduleEnabled = true;
 } cfg;
 
@@ -370,7 +359,7 @@ async function pollState() {
     if (!res.ok) return;
     const d = await res.json();
 
-    clockStr.textContent = 'Thời gian: ' + d.timeStr + ' | IP: ' + d.ip;
+    clockStr.textContent = 'Thời gian: ' + d.timeStr + ' | Mạng: ' + d.netInfo;
     bmsBadge.textContent = 'BMS: ' + (d.bmsOnline ? 'Online' : 'Offline');
     bmsBadge.className = 'badge ' + (d.bmsOnline ? 'ok' : 'warn');
     invBadge.textContent = 'INV: ' + (d.invOnline ? 'Online' : 'Offline');
@@ -413,7 +402,6 @@ bool isMinuteInWindow(int nowMin, int startMin, int endMin) {
   if (startMin < endMin) {
     return (nowMin >= startMin && nowMin < endMin);
   }
-  // Qua nửa đêm (ví dụ 16:00 -> 07:00)
   return (nowMin >= startMin || nowMin < endMin);
 }
 
@@ -440,16 +428,11 @@ size_t  bmsIdx = 0;
 uint16_t readBe16(const uint8_t* p) {
   return ((uint16_t)p[0] << 8) | (uint16_t)p[1];
 }
-uint32_t readBe32(const uint8_t* p) {
-  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-         ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
-}
 
 void parseJkFrame(const uint8_t* frame, size_t len) {
-  // Khung chuẩn JK-BMS bắt đầu bằng 0x4E 0x57 + độ dài 2 byte
   if (len < 11 || frame[0] != 0x4E || frame[1] != 0x57) return;
 
-  size_t i = 11; // Bắt đầu vùng dữ liệu tham số (tùy bản firmware có thể dịch nhẹ)
+  size_t i = 11;
   float minV = 99.0f, maxV = 0.0f;
   int foundCells = 0;
 
@@ -462,7 +445,6 @@ void parseJkFrame(const uint8_t* frame, size_t len) {
       if (nCells > 24) nCells = 24;
       state.cellCount = nCells;
       for (int c = 0; c < nCells; c++) {
-        // Bỏ qua mã cell (1 byte), đọc điện áp 2 byte (mV)
         uint16_t mv = readBe16(&frame[i + c * 3 + 1]);
         float v = mv / 1000.0f;
         if (v > 1.0f && v < 5.0f) {
@@ -481,13 +463,7 @@ void parseJkFrame(const uint8_t* frame, size_t len) {
       i += 2;
     } else if (id == 0x84 && i + 1 < len) {
       int16_t rawI = (int16_t)readBe16(&frame[i]);
-      // Một số bản JK encode sign bit 0x8000 thay vì two's complement
-      float curA;
-      if (rawI < 0) {
-        curA = -((rawI & 0x7FFF) * 0.01f);
-      } else {
-        curA = rawI * 0.01f;
-      }
+      float curA = (rawI < 0) ? -((rawI & 0x7FFF) * 0.01f) : (rawI * 0.01f);
       state.batCurrentA = curA;
       i += 2;
     } else if (id == 0x85 && i < len) {
@@ -506,7 +482,6 @@ void parseJkFrame(const uint8_t* frame, size_t len) {
     } else if (id == 0x8E && i + 1 < len) {
       i += 2;
     } else {
-      // Nếu gặp ID không rõ độ dài, dừng quét khung hiện tại để tránh lệch byte
       break;
     }
   }
@@ -521,7 +496,6 @@ void parseJkFrame(const uint8_t* frame, size_t len) {
 }
 
 void requestJkPoll() {
-  // Lệnh đọc thông tin trạng thái chuẩn của JK-BMS (0x4E 0x57 0x00 0x13 0x00 0x00 0x00 0x00 0x06 0x03 0x00 + checksum)
   static const uint8_t reqCmd[13] = {
     0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00, 0x06, 0x03, 0x00, 0x00, 0x6E
   };
@@ -618,7 +592,6 @@ void applyScheduleToInverter() {
     }
   }
 
-  // Bảo vệ pin: nếu SOC đã biết và thấp hơn hoặc bằng ngưỡng ngắt xả thì ép xả về 0W
   if (state.bmsOnline && state.batSoc <= cfg.minSocCutoff) {
     targetDischargeW = 0;
   }
@@ -680,6 +653,20 @@ void saveConfig() {
 // =====================================================================
 // 9. CÁC ROUTE HTTP & OTA
 // =====================================================================
+String getNetworkInfoString() {
+  bool staOk = (WiFi.status() == WL_CONNECTED);
+  bool apOn  = (WiFi.getMode() & WIFI_AP);
+  String info = "";
+  if (staOk) {
+    info += "STA " + WiFi.localIP().toString();
+  }
+  if (apOn) {
+    if (info.length() > 0) info += " | ";
+    info += "AP (" + String(AP_SSID) + ") " + WiFi.softAPIP().toString();
+  }
+  return (info.length() > 0) ? info : "Offline";
+}
+
 void handleRoot() {
   server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
 }
@@ -738,7 +725,7 @@ void handlePostConfig() {
 void handleGetState() {
   JsonDocument doc;
   doc["timeStr"] = getCurrentTimeString();
-  doc["ip"] = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "Offline";
+  doc["netInfo"] = getNetworkInfoString();
   doc["bmsOnline"] = state.bmsOnline;
   doc["invOnline"] = state.invOnline;
   doc["pvPowerW"] = state.pvPowerW;
@@ -796,11 +783,17 @@ void setup() {
 
   loadConfig();
 
+  // Kết nối Wi-Fi nhà (TUAN BIEN), nếu không có / không vào được sẽ bật Wi-Fi nội bộ AP
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
     delay(250);
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(AP_SSID, AP_PASS);
   }
 
   configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
