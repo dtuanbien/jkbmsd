@@ -1,5 +1,5 @@
 // ==========================================
-// ESP32 BLE SERVICE & CHARACTERISTIC SCANNER
+// ESP32 BLE SERVICE & CHARACTERISTIC SCANNER (CORE 3.x)
 // ==========================================
 #include <BLEDevice.h>
 #include <BLEUtils.h>
@@ -7,9 +7,7 @@
 #include <BLEAdvertisedDevice.h>
 #include <BLEClient.h>
 
-// Nếu biết tên hoặc địa chỉ MAC BLE của Senergy thì điền vào đây;
-// để trống "" nếu muốn tự kết nối thiết bị đầu tiên có tên chứa "Senergy"/"BLE"/"Solar" hoặc thiết bị mạnh nhất.
-static const char* TARGET_NAME_CONTAINS = "";
+static const char* TARGET_NAME_CONTAINS = "BLE0414PH";
 static const char* TARGET_MAC_ADDR      = "";
 
 static const int SCAN_SECONDS = 6;
@@ -45,11 +43,10 @@ class ScanCallbacks : public BLEAdvertisedDeviceCallbacks {
       gFoundTarget = true;
       BLEDevice::getScan()->stop();
     } else if (filterName.length() == 0 && strlen(TARGET_MAC_ADDR) == 0 && !gFoundTarget) {
-      // Nếu không lọc tên/MAC, ưu tiên thiết bị có tên gợi ý biến tầng/BLE
       if (lowerName.indexOf("senergy") >= 0 ||
+          lowerName.indexOf("ble") >= 0 ||
           lowerName.indexOf("solar") >= 0 ||
-          lowerName.indexOf("inv") >= 0 ||
-          lowerName.indexOf("ble") >= 0) {
+          lowerName.indexOf("inv") >= 0) {
         gTargetDevice = new BLEAdvertisedDevice(advertisedDevice);
         gFoundTarget = true;
         BLEDevice::getScan()->stop();
@@ -111,9 +108,9 @@ void dumpServicesAndChars(BLEClient* client) {
       printCharacteristicProps(pChr);
 
       if (pChr->canRead()) {
-        std::string val = pChr->readValue();
-        Serial.printf("      Read (%u bytes): ", (unsigned)val.size());
-        for (size_t i = 0; i < val.size(); i++) {
+        String val = pChr->readValue();
+        Serial.printf("      Read (%u bytes): ", (unsigned)val.length());
+        for (size_t i = 0; i < val.length(); i++) {
           Serial.printf("%02X ", (uint8_t)val[i]);
         }
         Serial.println();
@@ -138,7 +135,7 @@ void runBleScanAndDump() {
   pScan->start(SCAN_SECONDS, false);
 
   if (!gFoundTarget || gTargetDevice == nullptr) {
-    Serial.println("[BLE] Chua tu chon duoc thiet bi dich. Hay xem danh sach [SCAN] o tren va dien TARGET_MAC_ADDR hoac TARGET_NAME_CONTAINS.");
+    Serial.println("[BLE] Chua tu chon duoc thiet bi dich. Hay xem danh sach [SCAN] o tren.");
     pScan->clearResults();
     return;
   }
@@ -152,7 +149,7 @@ void runBleScanAndDump() {
   pScan->clearResults();
 
   if (!connected) {
-    Serial.println("[BLE] Ket noi that bai (co the bien tang dang ket noi voi app khac hoac can ma/phien rieng).");
+    Serial.println("[BLE] Ket noi that bai.");
     delete pClient;
     return;
   }
