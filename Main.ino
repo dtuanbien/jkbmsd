@@ -16,7 +16,7 @@ const int   DAYLIGHT_OFFSET_SEC = 0;
 #define BMS_RX_PIN    16
 #define BMS_TX_PIN    17
 
-#define INV485_RX_PIN 25
+#define INV485_RX_PIN 27
 #define INV485_TX_PIN 26
 
 HardwareSerial BmsSerial(2);
