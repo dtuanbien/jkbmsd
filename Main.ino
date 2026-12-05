@@ -8,11 +8,21 @@
 // =====================================================================
 // 1. CẤU HÌNH WIFI & THỜI GIAN NTP
 // =====================================================================
-const char* WIFI_SSID = "TEN_WIFI_NHA_BAN";
-const char* WIFI_PASS = "MAT_KHAU_WIFI";
-const char* NTP_SERVER = "pool.ntp.org";
-const long  GMT_OFFSET_SEC = 7 * 3600; // GMT+7 (Việt Nam)
-const int   DAYLIGHT_OFFSET_SEC = 0;
+  const char* AP_SSID = "SolarGateway_Setup";
+  const char* AP_PASS = "12345678";
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
+    delay(250);
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(AP_SSID, AP_PASS);
+  }
+
 
 // =====================================================================
 // 2. CẤU HÌNH CHÂN GPIO & GIAO TIẾP
