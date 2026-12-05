@@ -1,11 +1,8 @@
 // ==========================================
-// ESP32 WIFI + BLE SCANNER (CORE 3.x)
+// ESP32 COMPACT WIFI + BLE SCANNER (<1.25MB)
 // ==========================================
 #include <WiFi.h>
-#include <WebServer.h>
-#include <Update.h>
 #include <BLEDevice.h>
-#include <BLEUtils.h>
 #include <BLEScan.h>
 #include <BLEAdvertisedDevice.h>
 #include <BLEClient.h>
@@ -14,219 +11,153 @@ static const char* WIFI_SSID = "TUAN BIEN";
 static const char* WIFI_PASS = "76767676";
 static const char* AP_SSID   = "ESP32_SolarBMS";
 static const char* AP_PASS   = "12345678";
+static const char* TARGET_NAME = "BLE0414PH";
 
-static const char* TARGET_NAME_CONTAINS = "BLE0414PH";
-static const int SCAN_SECONDS = 5;
+static WiFiServer tcpServer(80);
+static String bleOut = "Chua quet.";
+static BLEAdvertisedDevice* gDev = nullptr;
+static bool gFound = false;
 
-WebServer server(80);
-static String bleLogText = "Chua quet BLE.";
-static String ipText = "";
-static bool bleBusy = false;
-
-static BLEAdvertisedDevice* gTargetDevice = nullptr;
-static bool gFoundTarget = false;
-
-static void appendBleLog(const String& line) {
-  Serial.println(line);
-  if (bleLogText.length() > 14000) {
-    bleLogText = bleLogText.substring(bleLogText.length() - 9000);
-  }
-  bleLogText += line + "\n";
+static void logLine(const String& s) {
+  Serial.println(s);
+  if (bleOut.length() > 8000) bleOut = bleOut.substring(bleOut.length() - 5000);
+  bleOut += s + "\n";
 }
 
-class ScanCallbacks : public BLEAdvertisedDeviceCallbacks {
-  void onResult(BLEAdvertisedDevice advertisedDevice) override {
-    String name = advertisedDevice.getName().c_str();
-    String addr = advertisedDevice.getAddress().toString().c_str();
-    int rssi = advertisedDevice.getRSSI();
-
-    char buf[160];
-    snprintf(buf, sizeof(buf), "[SCAN] %s | %s | %d dBm",
-             addr.c_str(), name.length() ? name.c_str() : "(none)", rssi);
-    appendBleLog(String(buf));
-
-    String lowerName = name;
-    lowerName.toLowerCase();
-    String filterName = String(TARGET_NAME_CONTAINS);
-    filterName.toLowerCase();
-
-    if ((filterName.length() > 0 && lowerName.indexOf(filterName) >= 0) ||
-        (filterName.length() == 0 && (lowerName.indexOf("ble") >= 0 ||
-                                      lowerName.indexOf("senergy") >= 0 ||
-                                      lowerName.indexOf("solar") >= 0))) {
-      if (gTargetDevice != nullptr) {
-        delete gTargetDevice;
-        gTargetDevice = nullptr;
-      }
-      gTargetDevice = new BLEAdvertisedDevice(advertisedDevice);
-      gFoundTarget = true;
+class ScanCB : public BLEAdvertisedDeviceCallbacks {
+  void onResult(BLEAdvertisedDevice d) override {
+    String n = d.getName().c_str();
+    String a = d.getAddress().toString().c_str();
+    logLine(a + " | " + (n.length() ? n : "-") + " | " + String(d.getRSSI()) + "dBm");
+    String ln = n; ln.toLowerCase();
+    String lt = String(TARGET_NAME); lt.toLowerCase();
+    if ((lt.length() && ln.indexOf(lt) >= 0) || (!lt.length() && (ln.indexOf("ble") >= 0 || ln.indexOf("senergy") >= 0))) {
+      delete gDev;
+      gDev = new BLEAdvertisedDevice(d);
+      gFound = true;
       BLEDevice::getScan()->stop();
     }
   }
 };
 
-static String propsToString(BLERemoteCharacteristic* chr) {
+static String getProps(BLERemoteCharacteristic* c) {
   String p = "";
-  auto add = [&](bool ok, const char* s) {
-    if (!ok) return;
-    if (p.length() > 0) p += ",";
-    p += s;
-  };
-  add(chr->canRead(), "READ");
-  add(chr->canWrite(), "WRITE");
-  add(chr->canWriteNoResponse(), "WRITE_NR");
-  add(chr->canNotify(), "NOTIFY");
-  add(chr->canIndicate(), "INDICATE");
+  if (c->canRead()) p += "R ";
+  if (c->canWrite()) p += "W ";
+  if (c->canWriteNoResponse()) p += "WNR ";
+  if (c->canNotify()) p += "N ";
+  if (c->canIndicate()) p += "I ";
   return p;
 }
 
-static void dumpServicesAndChars(BLEClient* client) {
-  std::map<std::string, BLERemoteService*>* services = client->getServices();
-  if (services == nullptr || services->empty()) {
-    appendBleLog("[BLE] Khong tim thay Service.");
+static void scanBleNow() {
+  bleOut = "";
+  gFound = false;
+  delete gDev; gDev = nullptr;
+
+  logLine("=== SCAN BLE ===");
+  BLEScan* s = BLEDevice::getScan();
+  s->setAdvertisedDeviceCallbacks(new ScanCB(), false);
+  s->setActiveScan(true);
+  s->start(5, false);
+
+  if (!gFound || !gDev) {
+    logLine("Khong thay thiet bi khop.");
+    s->clearResults();
     return;
   }
 
-  appendBleLog("[BLE] Tim thay " + String((unsigned)services->size()) + " Service:");
-  int sIdx = 0;
-  for (auto& sPair : *services) {
-    sIdx++;
-    BLERemoteService* pService = sPair.second;
-    if (!pService) continue;
+  logLine("Ket noi " + String(gDev->getAddress().toString().c_str()));
+  BLEClient* cl = BLEDevice::createClient();
+  bool ok = cl->connect(gDev);
+  s->clearResults();
+  if (!ok) {
+    logLine("Ket noi that bai.");
+    delete cl;
+    return;
+  }
 
-    appendBleLog("  S#" + String(sIdx) + " " + String(pService->getUUID().toString().c_str()));
-
-    std::map<std::string, BLERemoteCharacteristic*>* chars = pService->getCharacteristics();
-    if (chars == nullptr || chars->empty()) continue;
-
-    int cIdx = 0;
-    for (auto& cPair : *chars) {
-      cIdx++;
-      BLERemoteCharacteristic* pChr = cPair.second;
-      if (!pChr) continue;
-
-      char hBuf[24];
-      snprintf(hBuf, sizeof(hBuf), "0x%04X", pChr->getHandle());
-      String line = "    C#" + String(cIdx) + " " + String(pChr->getUUID().toString().c_str()) +
-                    " [" + propsToString(pChr) + "] (" + String(hBuf) + ")";
-
-      if (pChr->canRead()) {
-        String val = pChr->readValue();
-        line += " -> " + String((unsigned)val.length()) + "B:";
-        size_t showN = min((size_t)val.length(), (size_t)16);
-        for (size_t i = 0; i < showN; i++) {
-          char bHex[4];
-          snprintf(bHex, sizeof(bHex), "%02X", (uint8_t)val[i]);
-          line += bHex;
+  auto* svcs = cl->getServices();
+  if (svcs && !svcs->empty()) {
+    for (auto& sp : *svcs) {
+      auto* ps = sp.second;
+      if (!ps) continue;
+      logLine("SVC " + String(ps->getUUID().toString().c_str()));
+      auto* chrs = ps->getCharacteristics();
+      if (!chrs) continue;
+      for (auto& cp : *chrs) {
+        auto* pc = cp.second;
+        if (!pc) continue;
+        String line = "  CHR " + String(pc->getUUID().toString().c_str()) + " [" + getProps(pc) + "]";
+        if (pc->canRead()) {
+          String v = pc->readValue();
+          line += " (" + String(v.length()) + "B):";
+          for (size_t i = 0; i < min((size_t)v.length(), (size_t)12); i++) {
+            char b[4]; snprintf(b, sizeof(b), "%02X", (uint8_t)v[i]); line += b;
+          }
         }
+        logLine(line);
       }
-      appendBleLog(line);
+    }
+  } else {
+    logLine("Khong co Service.");
+  }
+  cl->disconnect();
+  delete cl;
+  logLine("=== XONG ===");
+}
+
+static void serveHttp() {
+  WiFiClient client = tcpServer.available();
+  if (!client) return;
+
+  String req = "";
+  unsigned long t0 = millis();
+  while (client.connected() && millis() - t0 < 1000) {
+    while (client.available()) {
+      char c = client.read();
+      req += c;
+      if (req.endsWith("\r\n\r\n")) goto got_req;
     }
   }
-}
+got_req:
+  bool doScan = req.startsWith("POST /scan");
+  while (client.available()) client.read();
 
-static void runBleScanOnce() {
-  if (bleBusy) return;
-  bleBusy = true;
-  bleLogText = "";
-  gFoundTarget = false;
-  if (gTargetDevice != nullptr) {
-    delete gTargetDevice;
-    gTargetDevice = nullptr;
-  }
-
-  appendBleLog("=== QUET BLE (" + String(TARGET_NAME_CONTAINS) + ") ===");
-  BLEScan* pScan = BLEDevice::getScan();
-  pScan->setAdvertisedDeviceCallbacks(new ScanCallbacks(), false);
-  pScan->setActiveScan(true);
-  pScan->setInterval(1349);
-  pScan->setWindow(449);
-  pScan->start(SCAN_SECONDS, false);
-
-  if (!gFoundTarget || gTargetDevice == nullptr) {
-    appendBleLog("[BLE] Khong thay thiet bi khop.");
-    pScan->clearResults();
-    bleBusy = false;
+  if (doScan) {
+    client.print("HTTP/1.1 303 See Other\r\nLocation: /\r\nConnection: close\r\n\r\n");
+    client.stop();
+    scanBleNow();
     return;
   }
 
-  appendBleLog("[BLE] Ket noi " + String(gTargetDevice->getAddress().toString().c_str()) + "...");
-  BLEClient* pClient = BLEDevice::createClient();
-  bool ok = pClient->connect(gTargetDevice);
-  pScan->clearResults();
+  String ipStr = (WiFi.status() == WL_CONNECTED)
+    ? (WiFi.localIP().toString() + " / AP " + WiFi.softAPIP().toString())
+    : ("AP " + WiFi.softAPIP().toString());
 
-  if (!ok) {
-    appendBleLog("[BLE] Ket noi that bai.");
-    delete pClient;
-    bleBusy = false;
-    return;
-  }
-
-  dumpServicesAndChars(pClient);
-  pClient->disconnect();
-  delete pClient;
-  appendBleLog("=== HOAN TAT ===");
-  bleBusy = false;
-}
-
-static void handleRoot() {
-  String html = "<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>BLE Scan</title>";
-  html += "<style>body{font-family:sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:12px}.box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:12px;margin-bottom:12px}button{padding:10px 14px;border:0;border-radius:8px;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}pre{white-space:pre-wrap;word-break:break-word;background:#070d1a;padding:10px;border-radius:8px;border:1px solid #1e293b;font-size:12px;max-height:420px;overflow:auto}</style></head><body>";
-  html += "<div class='box'><b>ESP32 BLE SCANNER</b><div style='font-size:12px;color:#94a3b8;margin-top:4px'>IP: " + ipText + " | Target: " + String(TARGET_NAME_CONTAINS) + "</div>";
-  html += "<form method='POST' action='/scan'><button type='submit'>Quet BLE0414PH ngay</button></form></div>";
-  html += "<div class='box'><b>Ket qua Service & Characteristic</b><pre>" + bleLogText + "</pre></div>";
-  html += "<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Nap lai OTA (.bin)</b><input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'><button type='submit'>Nap OTA</button></form>";
-  html += "</body></html>";
-  server.send(200, "text/html; charset=utf-8", html);
+  client.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n");
+  client.print("<!doctype html><html><meta name='viewport' content='width=device-width,initial-scale=1'><body style='background:#070d1a;color:#f1f5f9;font-family:sans-serif;padding:12px'>");
+  client.print("<h3>BLE0414PH Scanner</h3><div>IP: " + ipStr + "</div>");
+  client.print("<form method='POST' action='/scan'><button style='padding:10px;width:100%;margin:10px 0;background:#0284c7;color:#fff;border:0;border-radius:8px;font-weight:700'>Quet BLE0414PH ngay</button></form>");
+  client.print("<pre style='background:#0f192e;padding:10px;border-radius:8px;white-space:pre-wrap;font-size:12px'>" + bleOut + "</pre>");
+  client.print("</body></html>");
+  client.stop();
 }
 
 void setup() {
   Serial.begin(115200);
-  delay(300);
-
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(AP_SSID, AP_PASS);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 12000) {
-    delay(250);
-  }
-
-  if (WiFi.status() == WL_CONNECTED) {
-    ipText = WiFi.localIP().toString() + " (AP: " + WiFi.softAPIP().toString() + ")";
-  } else {
-    ipText = "AP: " + WiFi.softAPIP().toString();
-  }
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 10000) delay(200);
 
   BLEDevice::init("");
-
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/scan", HTTP_POST, []() {
-    runBleScanOnce();
-    server.sendHeader("Location", "/");
-    server.send(303);
-  });
-  server.on("/update", HTTP_POST, []() {
-    server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Loi" : "OTA Thanh cong, dang khoi dong lai...");
-    delay(1000);
-    ESP.restart();
-  }, []() {
-    HTTPUpload& up = server.upload();
-    if (up.status == UPLOAD_FILE_START) {
-      Update.begin(UPDATE_SIZE_UNKNOWN);
-    } else if (up.status == UPLOAD_FILE_WRITE) {
-      Update.write(up.buf, up.currentSize);
-    } else if (up.status == UPLOAD_FILE_END) {
-      Update.end(true);
-    }
-  });
-  server.begin();
-
-  runBleScanOnce();
+  tcpServer.begin();
+  scanBleNow();
 }
 
 void loop() {
-  server.handleClient();
-  delay(10);
+  serveHttp();
+  delay(5);
 }
