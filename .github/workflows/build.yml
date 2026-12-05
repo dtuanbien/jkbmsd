@@ -30,6 +30,11 @@ jobs:
             sleep 5
           done
 
+      - name: Install ArduinoJson library
+        run: |
+          arduino-cli lib update-index
+          arduino-cli lib install "ArduinoJson"
+
       - name: Compile sketch to .bin
         run: |
           mkdir -p build_out
