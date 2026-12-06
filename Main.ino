@@ -1,5 +1,5 @@
 // ============================================================================
-// SENERGY 4KW (RS485) + JK-BMS 8S 280AH (UART) - CAP NHAT TINH CONG SUAT PV
+// SENERGY 4KW (RS485) + JK-BMS 8S 280AH (UART) - QUET NHIEU DAI THANH GHI
 // ============================================================================
 #include <WiFi.h>
 #include <WebServer.h>
@@ -25,10 +25,21 @@ WebServer server(80);
 String wifiSsid = DEFAULT_WIFI_SSID;
 String wifiPass = DEFAULT_WIFI_PASS;
 
+// --- Cac dai thanh ghi can quet thu ---
+static const uint16_t SCAN_REGS[] = {
+  0x1300, 0x2000, 0x1000, 0x1100, 0x1200, 0x1400, 0x0000, 0x3000
+};
+static const size_t SCAN_REG_COUNT = sizeof(SCAN_REGS) / sizeof(SCAN_REGS[0]);
+
 // --- Bien thong ke & du lieu Senergy 4kW ---
 uint32_t rs485TxCount = 0;
 uint32_t rs485OkCount = 0;
 uint16_t raw1300[16]  = {0};
+uint16_t scanBuf[16]  = {0};
+uint16_t activeScanReg = 0x1300;
+bool     hasAnyScanHit = false;
+String   scanSummary = "Chua quet";
+
 uint16_t reg2000 = 0, reg2002 = 0, reg2006 = 0, reg2008 = 0, reg200A = 0, reg200C = 0, reg200E = 0, reg2010 = 0;
 
 float pvPowerW   = 0.0f;
@@ -126,18 +137,15 @@ bool readHoldingBlock(uint16_t startReg, uint16_t count, uint16_t* dest) {
 }
 
 float extractPvVoltageFromRaw1300(const uint16_t* r) {
-  // Uu tien kiem tra cac vi tri pho bien trong raw1300 (bo qua r[1] la cong suat luoi & r[9] la dong PV)
   const int candidates[] = {0, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
   for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
     uint16_t v = r[candidates[i]];
-    // Truong hop gia tri nhan 0.1 ra dien ap PV trong khoang 40V..550V (raw 400..5500)
     if (v >= 400 && v <= 5500) {
       return v * 0.1f;
     }
   }
   for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
     uint16_t v = r[candidates[i]];
-    // Truong hop dien ap PV la so nguyen Volt truc tiep 40..550V
     if (v >= 40 && v <= 550) {
       return (float)v;
     }
@@ -145,10 +153,41 @@ float extractPvVoltageFromRaw1300(const uint16_t* r) {
   return 0.0f;
 }
 
+void scanAlternateRegisterRanges() {
+  String hits = "";
+  hasAnyScanHit = false;
+
+  for (size_t i = 0; i < SCAN_REG_COUNT; i++) {
+    uint16_t addr = SCAN_REGS[i];
+    if (addr == 0x1300) continue;
+    uint16_t tmp[16] = {0};
+    if (readHoldingBlock(addr, 16, tmp)) {
+      hasAnyScanHit = true;
+      activeScanReg = addr;
+      memcpy(scanBuf, tmp, sizeof(scanBuf));
+      char hexBuf[10];
+      snprintf(hexBuf, sizeof(hexBuf), "0x%04X", addr);
+      if (hits.length() > 0) hits += ", ";
+      hits += String(hexBuf);
+    }
+    delay(20);
+  }
+
+  if (hits.length() > 0) {
+    scanSummary = "Co phan hoi tai: " + hits;
+  } else {
+    scanSummary = "Khong thay phan hoi o 0x2000/0x1000/0x1100/0x1200/0x1400/0x0000/0x3000";
+  }
+}
+
 void pollSenergyInverter() {
   uint16_t buf[16];
   if (readHoldingBlock(0x1300, 16, buf)) {
     memcpy(raw1300, buf, sizeof(raw1300));
+    activeScanReg = 0x1300;
+    memcpy(scanBuf, buf, sizeof(scanBuf));
+    hasAnyScanHit = true;
+    scanSummary = "0x1300 OK";
 
     int16_t signedGridW = (int16_t)raw1300[1];
     gridPowerW = (float)signedGridW;
@@ -166,6 +205,8 @@ void pollSenergyInverter() {
     } else {
       pvPowerW = 0.0f;
     }
+  } else {
+    scanAlternateRegisterRanges();
   }
 
   uint16_t aux[17];
@@ -265,6 +306,13 @@ void pollJkBms() {
 // ============================================================================
 // GIAO DIEN WEB DASHBOARD & API JSON
 // ============================================================================
+String escapeJson(const String& s) {
+  String out = s;
+  out.replace("\\", "\\\\");
+  out.replace("\"", "\\\"");
+  return out;
+}
+
 String buildJsonData() {
   float minC = cellVolt[0], maxC = cellVolt[0];
   for (int i = 1; i < 8; i++) {
@@ -276,10 +324,15 @@ String buildJsonData() {
   float remAh    = PACK_CAPACITY_AH * (batSocPct / 100.0f);
   float remKwh   = totalKwh * (batSocPct / 100.0f);
 
+  char regHex[10];
+  snprintf(regHex, sizeof(regHex), "0x%04X", activeScanReg);
+
   String j = "{";
   j += "\"ip\":\"" + (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString()) + "\",";
-  j += "\"ssid\":\"" + wifiSsid + "\",";
+  j += "\"ssid\":\"" + escapeJson(wifiSsid) + "\",";
   j += "\"tx\":" + String(rs485TxCount) + ",\"ok\":" + String(rs485OkCount) + ",";
+  j += "\"scanReg\":\"" + String(regHex) + "\",";
+  j += "\"scanInfo\":\"" + escapeJson(scanSummary) + "\",";
   j += "\"pvW\":" + String(pvPowerW, 0) + ",\"pvV\":" + String(pvVoltV, 1) + ",\"pvA\":" + String(pvCurrA, 2) + ",";
   j += "\"gV\":" + String(gridVoltV, 0) + ",\"gW\":" + String(gridPowerW, 0) + ",\"gA\":" + String(gridCurrA, 1) + ",\"gF\":" + String(gridFreqHz, 2) + ",";
   j += "\"lW\":" + String(loadPowerW, 0) + ",\"lA\":" + String(loadCurrA, 1) + ",";
@@ -297,7 +350,7 @@ String buildJsonData() {
   j += "],\"raw\":[";
   for (int i = 0; i < 16; i++) {
     if (i) j += ",";
-    j += String(raw1300[i]);
+    j += String(scanBuf[i]);
   }
   j += "]}";
   return j;
@@ -350,7 +403,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     <div class="grid3">
       <div class="boxR">
-        <div class="bigR" id="gV">238 V</div>
+        <div class="bigR" id="gV">0 V</div>
         <div class="lbl">DIEN AP LUOI</div>
         <div class="bigR" id="gW" style="margin-top:4px">0 W</div>
         <div class="lbl" id="gAF">0.0 A | 50.00 Hz</div>
@@ -359,7 +412,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <div class="boxG">
         <div style="font-weight:800;color:#22c55e">SENERGY<br>4KW</div>
         <div class="lbl" id="invT" style="margin-top:6px">0.0 °C</div>
-        <div class="pill" style="margin-top:6px;font-size:11px;color:#22c55e">RS485 OK<br>(9600 ID1)</div>
+        <div class="pill" style="margin-top:6px;font-size:11px;color:#22c55e">RS485<br>(9600 ID1)</div>
       </div>
 
       <div class="boxY">
@@ -400,9 +453,10 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="card">
-    <b>Trang thai RS485 & Raw 0x1300</b>
+    <b>Trang thai RS485 & Quet thanh ghi</b>
     <div class="mono" id="rsStat">RS485: ...</div>
-    <div class="mono" id="rawBox">Raw 0x1300: ...</div>
+    <div class="mono" id="scanInfo">Quet dai: ...</div>
+    <div class="mono" id="rawBox">Raw: ...</div>
     <button class="grn" onclick="fetch('/poll').then(loadData)">Quet lai RS485 ngay</button>
   </div>
 
@@ -442,8 +496,9 @@ async function loadData(){
     document.getElementById('remCap').textContent = d.remKwh.toFixed(1) + ' kWh · ' + d.remAh + ' Ah';
     document.getElementById('deltaMv').textContent = 'Lech cell ' + d.deltaMv + ' mV';
     document.getElementById('bmsState').textContent = 'JK-BMS UART: Sac ' + (d.chg ? 'SAN SANG' : 'NGAT') + ' | Xa ' + (d.dis ? 'SAN SANG' : 'NGAT');
-    document.getElementById('rsStat').textContent = 'RS485 (9600bps, ID=1, GPIO 26/27): OK @0x1300 | Gui: ' + d.tx + ' | OK: ' + d.ok;
-    document.getElementById('rawBox').textContent = 'Raw 0x1300: ' + d.raw.map((v,i)=>'R'+i+'='+v).join(' | ');
+    document.getElementById('rsStat').textContent = 'RS485 (9600bps, ID=1, GPIO 26/27): Gui ' + d.tx + ' | OK ' + d.ok;
+    document.getElementById('scanInfo').textContent = 'Quet dai: ' + d.scanInfo;
+    document.getElementById('rawBox').textContent = 'Raw ' + d.scanReg + ': ' + d.raw.map((v,i)=>'R'+i+'='+v).join(' | ');
 
     let cHtml = '';
     d.cells.forEach((v, idx) => {
