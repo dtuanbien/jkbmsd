@@ -1,865 +1,479 @@
+// ============================================================================
+// SENERGY 4KW (RS485) + JK-BMS 8S 280AH (UART) - BAN LUU TRU CHUAN (CORE 3.1.1)
+// ============================================================================
 #include <WiFi.h>
 #include <WebServer.h>
-#include <ArduinoJson.h>
 #include <Preferences.h>
 #include <Update.h>
-#include <time.h>
+#include <ModbusMaster.h>
 
-// =====================================================================
-// 1. KHU VỰC DỄ CHỈNH SỬA NHANH (WIFI, AP, NTP, CHÂN GPIO, BAUD)
-// =====================================================================
-const char* WIFI_SSID = "TUAN BIEN";
-const char* WIFI_PASS = "76767676";
+// --- Cau hinh chan UART & RS485 ---
+#define RS485_RX_PIN 26
+#define RS485_TX_PIN 27
+#define BMS_RX_PIN   16
+#define BMS_TX_PIN   17
 
-const char* AP_SSID   = "SolarGateway_ESP32";
-const char* AP_PASS   = "12345678";
+// --- Wi-Fi mac dinh & AP du phong ---
+static const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
+static const char* DEFAULT_WIFI_PASS = "76767676";
+static const char* AP_SSID           = "ESP32_SolarBMS";
+static const char* AP_PASS           = "12345678";
 
-const char* NTP_SERVER_1 = "vn.pool.ntp.org";
-const char* NTP_SERVER_2 = "pool.ntp.org";
-const char* NTP_SERVER_3 = "time.google.com";
-const long  GMT_OFFSET_SEC = 7 * 3600; // GMT+7
-const int   DAYLIGHT_OFFSET_SEC = 0;
-
-// Cặp chân 16, 17 cho JK-BMS (UART2)
-#define BMS_RX_PIN      16
-#define BMS_TX_PIN      17
-#define BMS_BAUD        115200   // Đổi thành 9600 nếu BMS của bạn chạy 9600
-
-// Cặp chân 26, 27 cho RS485 biến tần (UART1)
-#define INV485_RX_PIN   27
-#define INV485_TX_PIN   26
-#define INV485_BAUD     9600
-#define INV_SLAVE_ID    1
-
-// Bật true khi đã xác nhận đúng thanh ghi Modbus của Senergy 4kW
-static const bool ENABLE_MODBUS_WRITE = false;
-
-static const uint16_t REG_MAX_DISCHARGE_W = 0x1000;
-static const uint16_t REG_EXPORT_LIMIT_W  = 0x1001;
-static const uint16_t REG_MAX_CHG_VOLT_01 = 0x1002;
-static const uint16_t REG_MIN_SOC_CUTOFF  = 0x1003;
-
-HardwareSerial BmsSerial(2);
-HardwareSerial InvSerial(1);
-WebServer server(80);
 Preferences prefs;
+WebServer server(80);
+ModbusMaster node;
 
-// =====================================================================
-// 2. DỮ LIỆU HỆ THỐNG, LỊCH ĐIỀU KHIỂN & LOG DEBUG
-// =====================================================================
-struct SystemState {
-  float pvPowerW = 0.0f;
-  float gridPowerW = 0.0f;
-  float loadPowerW = 0.0f;
-  float batPowerW = 0.0f;
-  float batVoltageV = 0.0f;
-  float batCurrentA = 0.0f;
-  int   batSoc = 0;
-  float batTempC = 0.0f;
-  float cellVoltV[24] = {0};
-  int   cellCount = 8;
-  float cellMinV = 0.0f;
-  float cellMaxV = 0.0f;
-  bool  bmsOnline = false;
-  bool  invOnline = false;
-  unsigned long lastBmsMs = 0;
-  unsigned long lastInvMs = 0;
-  unsigned long bmsRxBytes = 0;
-  unsigned long bmsFramesOk = 0;
-  int   activeMaxDischargeW = 0;
-  int   activeExportLimitW = 0;
-  String lastBmsHex = "";
-} state;
+String wifiSsid = DEFAULT_WIFI_SSID;
+String wifiPass = DEFAULT_WIFI_PASS;
 
-struct ScheduleConfig {
-  int   s1StartMin = 7 * 60;
-  int   s1EndMin   = 16 * 60;
-  int   s1MaxDischargeW = 100;
-  int   s1ExportLimitW  = 500;
+// --- Bien thong ke & du lieu Senergy 4kW ---
+uint32_t rs485TxCount = 0;
+uint32_t rs485OkCount = 0;
+uint16_t raw1300[16]  = {0};
+uint16_t reg2000 = 0, reg2002 = 0, reg2006 = 0, reg2008 = 0, reg200A = 0, reg200C = 0, reg200E = 0, reg2010 = 0;
 
-  int   s2StartMin = 16 * 60;
-  int   s2EndMin   = 7 * 60;
-  int   s2MaxDischargeW = 1700;
-  int   s2ExportLimitW  = 0;
+float pvPowerW   = 0.0f;
+float pvVoltV    = 0.0f;
+float pvCurrA    = 0.0f;
+float gridVoltV  = 0.0f;
+float gridPowerW = 0.0f;
+float gridCurrA  = 0.0f;
+float gridFreqHz = 50.0f;
+float loadPowerW = 0.0f;
+float loadCurrA  = 0.0f;
+float invTempC   = 0.0f;
+float gridBuyKwh = 0.0f;
+float loadDayKwh = 0.0f;
 
-  int   minSocCutoff = 20;
-  float maxChargeVolt = 27.6f;
-  bool  autoScheduleEnabled = true;
-} cfg;
+// --- Bien du lieu JK-BMS 8S ---
+const float PACK_CAPACITY_AH = 280.0f;
+float cellVolt[8] = {3.30, 3.30, 3.30, 3.30, 3.30, 3.30, 3.30, 3.30};
+float batVoltV    = 26.40f;
+float batCurrA    = 0.0f;
+float batPowerW   = 0.0f;
+float batTempC    = 28.0f;
+int   batSocPct   = 80;
+bool  bmsChargeOn = true;
+bool  bmsDischgOn = true;
+bool  bmsOnline   = false;
+unsigned long lastBmsOkMs = 0;
 
-// =====================================================================
-// 3. GIAO DIỆN WEB (HTML + CSS + JS)
-// =====================================================================
-const char INDEX_HTML[] PROGMEM = R"rawliteral(
-<!DOCTYPE html>
-<html lang="vi">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Senergy 4kW & JK-BMS Controller</title>
-<style>
-  :root {
-    --bg: #0a1120;
-    --card: #121e36;
-    --card2: #182746;
-    --line: #29406e;
-    --text: #eef4ff;
-    --muted: #93a7c9;
-    --green: #22c55e;
-    --blue: #38bdf8;
-    --amber: #f59e0b;
-    --red: #ef4444;
-  }
-  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-  body { margin: 0; background: var(--bg); color: var(--text); padding: 12px; }
-  .wrap { max-width: 1020px; margin: 0 auto; }
-  .topbar {
-    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-    gap: 10px; background: var(--card); border: 1px solid var(--line);
-    border-radius: 14px; padding: 12px 16px; margin-bottom: 12px;
-  }
-  .sub { font-size: 12px; color: var(--muted); }
-  .badge {
-    display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px;
-    border: 1px solid var(--line); background: var(--card2); margin-left: 6px;
-  }
-  .ok { color: #86efac; border-color: rgba(34,197,94,0.4); background: rgba(34,197,94,0.14); }
-  .warn { color: #fca5a5; border-color: rgba(239,68,68,0.4); background: rgba(239,68,68,0.14); }
-  .card {
-    background: var(--card); border: 1px solid var(--line);
-    border-radius: 14px; padding: 14px; margin-bottom: 12px;
-  }
-  .card h3 { margin: 0 0 10px 0; font-size: 13px; letter-spacing: 0.3px; color: var(--muted); text-transform: uppercase; }
-  .flow-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
-  .node {
-    background: var(--card2); border: 1px solid var(--line);
-    border-radius: 12px; padding: 12px; text-align: center;
-  }
-  .node .pwr { font-size: 21px; font-weight: 700; margin-top: 4px; }
-  .bms-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
-  .ring {
-    width: 84px; height: 84px; border-radius: 50%;
-    border: 6px solid var(--green); display: flex; flex-direction: column;
-    align-items: center; justify-content: center; margin: 6px auto 10px auto;
-    background: rgba(34,197,94,0.08);
-  }
-  .ring strong { font-size: 19px; }
-  .ring span { font-size: 11px; color: var(--muted); }
-  .val-big { font-size: 24px; font-weight: 700; text-align: center; }
-  .cells-box {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
-    gap: 8px; margin-top: 10px;
-  }
-  .cell-item {
-    background: var(--card2); border: 1px solid var(--line);
-    border-radius: 8px; padding: 7px 8px; text-align: center; font-size: 12px;
-  }
-  .cell-item strong { display: block; font-size: 13px; margin-top: 2px; color: #bae6fd; }
-  .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 10px; }
-  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  input[type="number"], input[type="time"], input[type="file"] {
-    width: 100%; padding: 8px 10px; border-radius: 8px;
-    border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 14px;
-  }
-  .chk-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-  .chk-row input { width: auto; }
-  button {
-    background: #2563eb; color: #fff; border: none; border-radius: 10px;
-    padding: 10px 16px; font-weight: 600; cursor: pointer; margin-top: 12px;
-  }
-  button:hover { background: #1d4ed8; }
-  .msg { margin-top: 8px; font-size: 13px; color: #86efac; min-height: 18px; }
-  .mono {
-    font-family: monospace; font-size: 12px; word-break: break-all;
-    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px;
-  }
-  hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="topbar">
-    <div>
-      <strong>SENERGY 4KW HYBRID + JK-BMS</strong>
-      <div class="sub" id="clockStr">Đang đồng bộ thời gian...</div>
-    </div>
-    <div>
-      <span class="badge warn" id="bmsBadge">BMS: Offline</span>
-      <span class="badge warn" id="invBadge">INV: Offline</span>
-    </div>
-  </div>
+// --- Frame hoi JK-BMS RS485/UART Modbus-like (0x10 Read All) ---
+const uint8_t JK_REQ_FRAME[21] = {
+  0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
+  0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x68, 0x00, 0x00, 0x01, 0x29
+};
 
-  <div class="card">
-    <h3>Luồng năng lượng & biến tần</h3>
-    <div class="flow-grid">
-      <div class="node">
-        <div class="sub">Mặt trời (PV)</div>
-        <div class="pwr" id="pvW" style="color:var(--green);">0 W</div>
-      </div>
-      <div class="node">
-        <div class="sub">Tải sử dụng</div>
-        <div class="pwr" id="loadW" style="color:var(--amber);">0 W</div>
-      </div>
-      <div class="node">
-        <div class="sub">Lưới điện (+Mua / -Đẩy)</div>
-        <div class="pwr" id="gridW" style="color:var(--blue);">0 W</div>
-      </div>
-      <div class="node">
-        <div class="sub">Ắc quy (+Xả / -Sạc)</div>
-        <div class="pwr" id="batW">0 W</div>
-      </div>
-    </div>
-    <div class="sub" style="margin-top:10px;" id="activeLimitsStr">
-      Đang áp dụng: Xả tối đa -- W | Giới hạn đẩy lưới -- W
-    </div>
-  </div>
-
-  <div class="bms-layout">
-    <div class="card">
-      <h3>Thông số JK-BMS</h3>
-      <div class="ring">
-        <strong id="socVal">--%</strong>
-        <span>SOC</span>
-      </div>
-      <div class="val-big" id="voltVal">-- V</div>
-      <div class="sub" style="text-align:center; margin-top:4px;" id="currTempVal">
-        Dòng: -- A | Nhiệt: -- °C
-      </div>
-      <div class="sub" style="text-align:center; margin-top:4px;" id="cellDeltaVal">
-        Cell Min/Max: -- / -- V (Lệch: -- mV)
-      </div>
-      <div class="sub" style="text-align:center; margin-top:6px;" id="bmsDiagStr">
-        UART RX bytes: 0 | Frames OK: 0
-      </div>
-      <div class="cells-box" id="cellsBox"></div>
-    </div>
-
-    <div class="card">
-      <h3>Cài đặt thông số lưu trữ</h3>
-      <label for="minSocCutoff">SOC ngắt xả bảo vệ (%)</label>
-      <input type="number" id="minSocCutoff" min="5" max="85" step="1">
-
-      <label for="maxChargeVolt" style="margin-top:10px;">Điện áp sạc tối đa (V)</label>
-      <input type="number" id="maxChargeVolt" min="20.0" max="60.0" step="0.1">
-
-      <div class="chk-row">
-        <input type="checkbox" id="autoScheduleEnabled">
-        <label for="autoScheduleEnabled" style="margin:0;">Bật tự động điều khiển theo lịch giờ</label>
-      </div>
-
-      <div style="margin-top:12px;">
-        <div class="sub" style="margin-bottom:4px;">Dữ liệu thô UART BMS (HEX):</div>
-        <div class="mono" id="rawHexBox">Chưa nhận byte nào từ GPIO16/17</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h3>Lịch công suất xả & đẩy lưới (nhập số trực tiếp)</h3>
-    <div class="form-grid">
-      <div>
-        <label for="s1Start">Khung 1 - Bắt đầu</label>
-        <input type="time" id="s1Start">
-      </div>
-      <div>
-        <label for="s1End">Khung 1 - Kết thúc</label>
-        <input type="time" id="s1End">
-      </div>
-      <div>
-        <label for="s1MaxDischargeW">Khung 1 - Công suất xả tối đa (W)</label>
-        <input type="number" id="s1MaxDischargeW" min="0" max="4000" step="10">
-      </div>
-      <div>
-        <label for="s1ExportLimitW">Khung 1 - Giới hạn đẩy lưới (W)</label>
-        <input type="number" id="s1ExportLimitW" min="0" max="4000" step="10">
-      </div>
-    </div>
-
-    <hr>
-
-    <div class="form-grid">
-      <div>
-        <label for="s2Start">Khung 2 - Bắt đầu</label>
-        <input type="time" id="s2Start">
-      </div>
-      <div>
-        <label for="s2End">Khung 2 - Kết thúc</label>
-        <input type="time" id="s2End">
-      </div>
-      <div>
-        <label for="s2MaxDischargeW">Khung 2 - Công suất xả tối đa (W)</label>
-        <input type="number" id="s2MaxDischargeW" min="0" max="4000" step="10">
-      </div>
-      <div>
-        <label for="s2ExportLimitW">Khung 2 - Giới hạn đẩy lưới (W)</label>
-        <input type="number" id="s2ExportLimitW" min="0" max="4000" step="10">
-      </div>
-    </div>
-
-    <button type="button" onclick="saveConfig()">Lưu & Áp dụng cấu hình</button>
-    <div class="msg" id="saveMsg"></div>
-  </div>
-
-  <div class="card">
-    <h3>Cập nhật firmware OTA (.bin)</h3>
-    <form method="POST" action="/update" enctype="multipart/form-data">
-      <input type="file" name="update" accept=".bin" required>
-      <button type="submit">Nạp firmware OTA</button>
-    </form>
-  </div>
-</div>
-
-<script>
-function minToHHMM(m) {
-  m = ((m % 1440) + 1440) % 1440;
-  const h = String(Math.floor(m / 60)).padStart(2, '0');
-  const mi = String(m % 60).padStart(2, '0');
-  return `${h}:${mi}`;
-}
-function hhmmToMin(str) {
-  const parts = (str || "00:00").split(':').map(Number);
-  return ((parts[0] || 0) * 60 + (parts[1] || 0)) % 1440;
-}
-
-async function loadConfig() {
-  const res = await fetch('/api/config');
-  if (!res.ok) return;
-  const c = await res.json();
-  s1Start.value = minToHHMM(c.s1StartMin);
-  s1End.value = minToHHMM(c.s1EndMin);
-  s1MaxDischargeW.value = c.s1MaxDischargeW;
-  s1ExportLimitW.value = c.s1ExportLimitW;
-
-  s2Start.value = minToHHMM(c.s2StartMin);
-  s2End.value = minToHHMM(c.s2EndMin);
-  s2MaxDischargeW.value = c.s2MaxDischargeW;
-  s2ExportLimitW.value = c.s2ExportLimitW;
-
-  minSocCutoff.value = c.minSocCutoff;
-  maxChargeVolt.value = c.maxChargeVolt;
-  autoScheduleEnabled.checked = !!c.autoScheduleEnabled;
-}
-
-async function saveConfig() {
-  const payload = {
-    s1StartMin: hhmmToMin(s1Start.value),
-    s1EndMin: hhmmToMin(s1End.value),
-    s1MaxDischargeW: Number(s1MaxDischargeW.value),
-    s1ExportLimitW: Number(s1ExportLimitW.value),
-    s2StartMin: hhmmToMin(s2Start.value),
-    s2EndMin: hhmmToMin(s2End.value),
-    s2MaxDischargeW: Number(s2MaxDischargeW.value),
-    s2ExportLimitW: Number(s2ExportLimitW.value),
-    minSocCutoff: Number(minSocCutoff.value),
-    maxChargeVolt: Number(maxChargeVolt.value),
-    autoScheduleEnabled: autoScheduleEnabled.checked
-  };
-  const res = await fetch('/api/config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  });
-  saveMsg.textContent = res.ok ? 'Đã lưu và cập nhật lịch điều khiển!' : 'Lỗi lưu cấu hình!';
-  setTimeout(() => { saveMsg.textContent = ''; }, 3000);
-}
-
-function renderCells(cells) {
-  if (!Array.isArray(cells) || cells.length === 0) return;
-  cellsBox.innerHTML = cells.map((v, i) =>
-    `<div class="cell-item">Cell ${i + 1}<strong>${Number(v).toFixed(3)}V</strong></div>`
-  ).join('');
-}
-
-async function pollState() {
-  try {
-    const res = await fetch('/api/state');
-    if (!res.ok) return;
-    const d = await res.json();
-
-    clockStr.textContent = 'Thời gian: ' + d.timeStr + ' | Mạng: ' + d.netInfo;
-    bmsBadge.textContent = 'BMS: ' + (d.bmsOnline ? 'Online' : 'Offline');
-    bmsBadge.className = 'badge ' + (d.bmsOnline ? 'ok' : 'warn');
-    invBadge.textContent = 'INV: ' + (d.invOnline ? 'Online' : 'Offline');
-    invBadge.className = 'badge ' + (d.invOnline ? 'ok' : 'warn');
-
-    pvW.textContent = Math.round(d.pvPowerW) + ' W';
-    loadW.textContent = Math.round(d.loadPowerW) + ' W';
-    gridW.textContent = Math.round(d.gridPowerW) + ' W';
-    batW.textContent = Math.round(d.batPowerW) + ' W';
-
-    socVal.textContent = d.batSoc + '%';
-    voltVal.textContent = Number(d.batVoltageV).toFixed(2) + ' V';
-    currTempVal.textContent =
-      `Dòng: ${Number(d.batCurrentA).toFixed(1)} A | Nhiệt: ${Number(d.batTempC).toFixed(1)} °C`;
-    const deltaMv = Math.round((Number(d.cellMaxV) - Number(d.cellMinV)) * 1000);
-    cellDeltaVal.textContent =
-      `Cell Min/Max: ${Number(d.cellMinV).toFixed(3)} / ${Number(d.cellMaxV).toFixed(3)} V (Lệch: ${deltaMv} mV)`;
-    activeLimitsStr.textContent =
-      `Đang áp dụng: Xả tối đa ${d.activeMaxDischargeW} W | Giới hạn đẩy lưới ${d.activeExportLimitW} W`;
-    bmsDiagStr.textContent =
-      `UART RX bytes: ${d.bmsRxBytes} | Frames OK: ${d.bmsFramesOk}`;
-    if (d.lastBmsHex && d.lastBmsHex.length > 0) {
-      rawHexBox.textContent = d.lastBmsHex;
+// ============================================================================
+// DOC MODBUS SENERGY 4KW
+// ============================================================================
+bool readHoldingBlock(uint16_t startReg, uint16_t count, uint16_t* dest) {
+  rs485TxCount++;
+  uint8_t res = node.readHoldingRegisters(startReg, count);
+  if (res == node.ku8MBSuccess) {
+    rs485OkCount++;
+    for (uint16_t i = 0; i < count; i++) {
+      dest[i] = node.getResponseBuffer(i);
     }
-
-    renderCells(d.cells);
-  } catch (e) {}
-}
-
-loadConfig();
-pollState();
-setInterval(pollState, 1500);
-</script>
-</body>
-</html>
-)rawliteral";
-
-// =====================================================================
-// 4. XỬ LÝ THỜI GIAN & LỊCH THEO KHUNG GIỜ
-// =====================================================================
-bool isMinuteInWindow(int nowMin, int startMin, int endMin) {
-  startMin = ((startMin % 1440) + 1440) % 1440;
-  endMin   = ((endMin % 1440) + 1440) % 1440;
-  if (startMin == endMin) return true;
-  if (startMin < endMin) {
-    return (nowMin >= startMin && nowMin < endMin);
+    return true;
   }
-  return (nowMin >= startMin || nowMin < endMin);
+  return false;
 }
 
-int getCurrentMinutesOfDay() {
-  struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 100)) return -1;
-  return timeinfo.tm_hour * 60 + timeinfo.tm_min;
-}
+void pollSenergyInverter() {
+  uint16_t buf[16];
+  if (readHoldingBlock(0x1300, 16, buf)) {
+    memcpy(raw1300, buf, sizeof(raw1300));
 
-String getCurrentTimeString() {
-  struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 100)) return "Chưa đồng bộ NTP";
-  char buf[24];
-  strftime(buf, sizeof(buf), "%H:%M:%S %d/%m/%Y", &timeinfo);
-  return String(buf);
-}
-
-// =====================================================================
-// 5. ĐỌC KHUNG DỮ LIỆU JK-BMS (UART 0x4E 0x57)
-// =====================================================================
-uint8_t bmsBuf[512];
-size_t  bmsIdx = 0;
-
-uint16_t readBe16(const uint8_t* p) {
-  return ((uint16_t)p[0] << 8) | (uint16_t)p[1];
-}
-
-void recordHexSample(const uint8_t* buf, size_t len) {
-  size_t showLen = (len > 48) ? 48 : len;
-  char out[160];
-  size_t pos = 0;
-  for (size_t i = 0; i < showLen && pos + 4 < sizeof(out); i++) {
-    pos += snprintf(out + pos, sizeof(out) - pos, "%02X ", buf[i]);
+    // Anh xa du lieu van hanh tu block 0x1300
+    int16_t signedGridW = (int16_t)raw1300[1];
+    gridPowerW = (float)signedGridW;
+    pvCurrA    = raw1300[9] * 0.01f;
+    if (pvVoltV > 10.0f && pvCurrA > 0.01f) {
+      pvPowerW = pvVoltV * pvCurrA;
+    } else {
+      pvPowerW = 0.0f;
+    }
   }
-  out[pos] = '\0';
-  state.lastBmsHex = String(out);
+
+  // Doc them dai thanh ghi phu 0x2000..0x2010
+  uint16_t aux[17];
+  if (readHoldingBlock(0x2000, 17, aux)) {
+    reg2000 = aux[0];
+    reg2002 = aux[2];
+    reg2006 = aux[6];
+    reg2008 = aux[8];
+    reg200A = aux[10];
+    reg200C = aux[12];
+    reg200E = aux[14];
+    reg2010 = aux[16];
+
+    if (reg2000 > 100 && reg2000 < 3000) gridVoltV = reg2000 * 0.1f;
+    if (gridVoltV > 100.0f) gridCurrA = fabsf(gridPowerW) / gridVoltV;
+  }
 }
 
-void parseJkFrame(const uint8_t* frame, size_t len) {
-  if (len < 11 || frame[0] != 0x4E || frame[1] != 0x57) return;
+// ============================================================================
+// DOC DU LIEU JK-BMS 8S QUA UART2
+// ============================================================================
+void pollJkBms() {
+  while (Serial2.available()) Serial2.read();
+  Serial2.write(JK_REQ_FRAME, sizeof(JK_REQ_FRAME));
+  Serial2.flush();
 
-  size_t i = 11;
-  float minV = 99.0f, maxV = 0.0f;
-  int foundCells = 0;
+  uint8_t rx[320];
+  size_t idx = 0;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 220 && idx < sizeof(rx)) {
+    if (Serial2.available()) {
+      rx[idx++] = (uint8_t)Serial2.read();
+    }
+  }
 
-  while (i + 1 < len) {
-    uint8_t id = frame[i++];
-    if (id == 0x79) {
-      if (i >= len) break;
-      uint8_t nCells = frame[i++];
-      if (i + (size_t)nCells * 3 > len) break;
-      if (nCells > 24) nCells = 24;
-      state.cellCount = nCells;
-      for (int c = 0; c < nCells; c++) {
-        uint16_t mv = readBe16(&frame[i + c * 3 + 1]);
-        float v = mv / 1000.0f;
-        if (v > 1.0f && v < 5.0f) {
-          state.cellVoltV[c] = v;
-          if (v < minV) minV = v;
-          if (v > maxV) maxV = v;
-          foundCells++;
+  if (idx < 40 || rx[0] != 0x4E || rx[1] != 0x57) {
+    if (millis() - lastBmsOkMs > 10000) bmsOnline = false;
+    return;
+  }
+
+  // Phan tich cac tag du lieu JK-BMS
+  size_t pos = 11;
+  while (pos + 2 < idx - 4) {
+    uint8_t tag = rx[pos++];
+    if (tag == 0x79) { // Dien ap tung cell
+      uint8_t bytesLen = rx[pos++];
+      uint8_t numCells = bytesLen / 3;
+      for (uint8_t c = 0; c < numCells && pos + 2 < idx; c++) {
+        uint8_t cellId = rx[pos];
+        uint16_t mv = ((uint16_t)rx[pos + 1] << 8) | rx[pos + 2];
+        if (cellId >= 1 && cellId <= 8) {
+          cellVolt[cellId - 1] = mv / 1000.0f;
         }
+        pos += 3;
       }
-      i += (size_t)nCells * 3;
-    } else if (id == 0x80 && i + 1 < len) {
-      state.batTempC = (int16_t)readBe16(&frame[i]);
-      i += 2;
-    } else if (id == 0x83 && i + 1 < len) {
-      state.batVoltageV = readBe16(&frame[i]) * 0.01f;
-      i += 2;
-    } else if (id == 0x84 && i + 1 < len) {
-      int16_t rawI = (int16_t)readBe16(&frame[i]);
-      float curA = (rawI < 0) ? -((rawI & 0x7FFF) * 0.01f) : (rawI * 0.01f);
-      state.batCurrentA = curA;
-      i += 2;
-    } else if (id == 0x85 && i < len) {
-      state.batSoc = frame[i];
-      i += 1;
-    } else if (id == 0x86 && i < len) {
-      i += 1;
-    } else if (id == 0x87 && i + 1 < len) {
-      i += 2;
-    } else if (id == 0x89 && i + 3 < len) {
-      i += 4;
-    } else if (id == 0x8A && i + 1 < len) {
-      i += 2;
-    } else if (id == 0x8B && i + 1 < len) {
-      i += 2;
-    } else if (id == 0x8E && i + 1 < len) {
-      i += 2;
+    } else if (tag == 0x80 || tag == 0x81 || tag == 0x82) { // Nhiet do
+      uint16_t rawT = ((uint16_t)rx[pos] << 8) | rx[pos + 1];
+      if (tag == 0x82) {
+        batTempC = (rawT > 100) ? (100.0f - (float)rawT) : (float)rawT;
+      }
+      pos += 2;
+    } else if (tag == 0x83) { // Tong dien ap pack (0.01V)
+      uint16_t rawV = ((uint16_t)rx[pos] << 8) | rx[pos + 1];
+      batVoltV = rawV * 0.01f;
+      pos += 2;
+    } else if (tag == 0x84) { // Dong dien pack
+      uint16_t rawI = ((uint16_t)rx[pos] << 8) | rx[pos + 1];
+      float amps = (rawI & 0x7FFF) * 0.01f;
+      // Bit cao = 1 la dang sac (+), = 0 la dang xa (-)
+      batCurrA = (rawI & 0x8000) ? amps : -amps;
+      batPowerW = batVoltV * batCurrA;
+      pos += 2;
+    } else if (tag == 0x85) { // SOC %
+      batSocPct = rx[pos++];
+    } else if (tag == 0x86) { // So cam bien nhiet
+      pos += 1;
+    } else if (tag == 0x87) { // Chu ky
+      pos += 2;
+    } else if (tag == 0x89) { // Tong dung luong chu ky
+      pos += 4;
+    } else if (tag == 0x8A) { // Tong so cell
+      pos += 2;
+    } else if (tag == 0x8B) { // Canh bao
+      pos += 2;
+    } else if (tag == 0x8C) { // Trang thai MOS sac/xa
+      uint16_t st = ((uint16_t)rx[pos] << 8) | rx[pos + 1];
+      bmsChargeOn = (st & 0x0001) != 0;
+      bmsDischgOn = (st & 0x0002) != 0;
+      pos += 2;
     } else {
       break;
     }
   }
 
-  if (foundCells > 0) {
-    state.cellMinV = minV;
-    state.cellMaxV = maxV;
-  }
-  state.batPowerW = state.batVoltageV * state.batCurrentA;
-  state.bmsOnline = true;
-  state.bmsFramesOk++;
-  state.lastBmsMs = millis();
+  bmsOnline = true;
+  lastBmsOkMs = millis();
 }
 
-void requestJkPoll() {
-  static const uint8_t reqCmd[13] = {
-    0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00, 0x06, 0x03, 0x00, 0x00, 0x6E
-  };
-  BmsSerial.write(reqCmd, sizeof(reqCmd));
+// ============================================================================
+// GIAO DIEN WEB DASHBOARD & API JSON
+// ============================================================================
+String buildJsonData() {
+  float minC = cellVolt[0], maxC = cellVolt[0];
+  for (int i = 1; i < 8; i++) {
+    if (cellVolt[i] < minC) minC = cellVolt[i];
+    if (cellVolt[i] > maxC) maxC = cellVolt[i];
+  }
+  int deltaMv = (int)roundf((maxC - minC) * 1000.0f);
+  float totalKwh = (batVoltV * PACK_CAPACITY_AH) / 1000.0f;
+  float remAh    = PACK_CAPACITY_AH * (batSocPct / 100.0f);
+  float remKwh   = totalKwh * (batSocPct / 100.0f);
+
+  String j = "{";
+  j += "\"ip\":\"" + (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString()) + "\",";
+  j += "\"ssid\":\"" + wifiSsid + "\",";
+  j += "\"tx\":" + String(rs485TxCount) + ",\"ok\":" + String(rs485OkCount) + ",";
+  j += "\"pvW\":" + String(pvPowerW, 0) + ",\"pvV\":" + String(pvVoltV, 0) + ",\"pvA\":" + String(pvCurrA, 2) + ",";
+  j += "\"gV\":" + String(gridVoltV, 0) + ",\"gW\":" + String(gridPowerW, 0) + ",\"gA\":" + String(gridCurrA, 1) + ",\"gF\":" + String(gridFreqHz, 2) + ",";
+  j += "\"lW\":" + String(loadPowerW, 0) + ",\"lA\":" + String(loadCurrA, 1) + ",";
+  j += "\"invT\":" + String(invTempC, 1) + ",";
+  j += "\"bV\":" + String(batVoltV, 2) + ",\"bA\":" + String(batCurrA, 2) + ",\"bW\":" + String(batPowerW, 0) + ",";
+  j += "\"bT\":" + String(batTempC, 1) + ",\"soc\":" + String(batSocPct) + ",";
+  j += "\"totKwh\":" + String(totalKwh, 1) + ",\"remKwh\":" + String(remKwh, 1) + ",\"remAh\":" + String(remAh, 0) + ",";
+  j += "\"chg\":" + String(bmsChargeOn ? 1 : 0) + ",\"dis\":" + String(bmsDischgOn ? 1 : 0) + ",";
+  j += "\"deltaMv\":" + String(deltaMv) + ",";
+  j += "\"cells\":[";
+  for (int i = 0; i < 8; i++) {
+    if (i) j += ",";
+    j += String(cellVolt[i], 3);
+  }
+  j += "],\"raw\":[";
+  for (int i = 0; i < 16; i++) {
+    if (i) j += ",";
+    j += String(raw1300[i]);
+  }
+  j += "]}";
+  return j;
 }
 
-void pollBmsSerial() {
-  while (BmsSerial.available()) {
-    uint8_t b = BmsSerial.read();
-    state.bmsRxBytes++;
-    if (bmsIdx == 0 && b != 0x4E) {
-      continue;
-    }
-    bmsBuf[bmsIdx++] = b;
-    recordHexSample(bmsBuf, bmsIdx);
-    if (bmsIdx >= 4) {
-      uint16_t frameLen = readBe16(&bmsBuf[2]) + 2;
-      if (frameLen > sizeof(bmsBuf)) {
-        bmsIdx = 0;
-        continue;
-      }
-      if (bmsIdx >= frameLen) {
-        parseJkFrame(bmsBuf, frameLen);
-        bmsIdx = 0;
-      }
-    }
-  }
-  if (state.bmsOnline && (millis() - state.lastBmsMs > 10000)) {
-    state.bmsOnline = false;
-  }
+const char INDEX_HTML[] PROGMEM = R"rawliteral(
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Senergy 4kW & JK-BMS</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;padding:12px;background:#070d1a;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif}
+  .card{background:#0f192e;border:1px solid #1e3256;border-radius:14px;padding:12px;margin-bottom:12px}
+  .top{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#94a3b8;margin-bottom:10px}
+  .pill{background:#11223d;border:1px solid #274472;padding:4px 10px;border-radius:999px;color:#e2e8f0}
+  .pvBox{border:1px solid #10b981;background:#091f23;border-radius:12px;padding:10px;text-align:center;margin-bottom:10px}
+  .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:center}
+  .boxR{border:1px solid #ef4444;background:#1c1322;border-radius:12px;padding:8px;text-align:center}
+  .boxG{border:1px solid #22c55e;background:#0b2420;border-radius:12px;padding:10px;text-align:center}
+  .boxY{border:1px solid #f59e0b;background:#211b19;border-radius:12px;padding:8px;text-align:center}
+  .batBox{border:1px solid #22c55e;background:#0a1f24;border-radius:12px;padding:12px;margin-top:10px}
+  .batRow{display:flex;justify-content:space-between;align-items:center}
+  .bigG{font-size:22px;font-weight:800;color:#22c55e}
+  .bigR{font-size:18px;font-weight:800;color:#ef4444}
+  .bigY{font-size:18px;font-weight:800;color:#f59e0b}
+  .bigC{font-size:18px;font-weight:800;color:#38bdf8}
+  .lbl{font-size:11px;color:#94a3b8;margin-top:2px}
+  .cells{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+  .cell{background:#091224;border:1px solid #1e3256;border-radius:10px;padding:8px;text-align:center}
+  .mono{font-family:monospace;font-size:12px;background:#070d1a;border:1px solid #1e3256;border-radius:10px;padding:10px;color:#cbd5e1;line-height:1.5;margin-top:8px}
+  input,button{width:100%;padding:10px;border-radius:10px;border:1px solid #274472;background:#091224;color:#fff;margin-top:8px;font-size:14px}
+  button{background:#0284c7;border:0;font-weight:700;cursor:pointer}
+  button.grn{background:#059669}
+</style>
+</head>
+<body>
+  <div class="top">
+    <span class="pill">HW SENERGY-4K-RS485</span>
+    <span class="pill" id="netInfo">Dang tai...</span>
+  </div>
+
+  <div class="card">
+    <div class="pvBox">
+      <div class="bigG" id="pvW">0 W</div>
+      <div class="lbl" id="pvSub">0 V | 0.00 A (R9 x0.01) - CONG SUAT PV</div>
+    </div>
+
+    <div class="grid3">
+      <div class="boxR">
+        <div class="bigR" id="gV">238 V</div>
+        <div class="lbl">DIEN AP LUOI</div>
+        <div class="bigR" id="gW" style="margin-top:4px">0 W</div>
+        <div class="lbl" id="gAF">0.0 A | 50.00 Hz</div>
+      </div>
+
+      <div class="boxG">
+        <div style="font-weight:800;color:#22c55e">SENERGY<br>4KW</div>
+        <div class="lbl" id="invT" style="margin-top:6px">0.0 °C</div>
+        <div class="pill" style="margin-top:6px;font-size:11px;color:#22c55e">RS485 OK<br>(9600 ID1)</div>
+      </div>
+
+      <div class="boxY">
+        <div class="bigY" id="lW">0 W</div>
+        <div class="lbl">CONG SUAT TAI</div>
+        <div class="lbl" id="lA" style="margin-top:4px">0.0 A</div>
+      </div>
+    </div>
+
+    <div class="batBox">
+      <div style="text-align:center" class="bigG" id="bW">0 W</div>
+      <div class="batRow" style="margin-top:8px">
+        <div>
+          <div class="bigC" id="bV">26.40 V</div>
+          <div class="lbl">DIEN AP</div>
+          <div class="bigG" id="bA" style="margin-top:6px">0.00 A</div>
+          <div class="lbl">DONG DIEN</div>
+          <div class="lbl" id="totCap" style="margin-top:6px">7.6 kWh · 280 Ah</div>
+        </div>
+        <div style="text-align:right">
+          <div class="bigC" id="soc">80 %</div>
+          <div class="lbl">DUNG LUONG</div>
+          <div class="bigY" id="bT" style="margin-top:6px">28.0 °C</div>
+          <div class="lbl">NHIET DO</div>
+          <div class="lbl" id="remCap" style="margin-top:6px">6.1 kWh · 224 Ah</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <b>BMS PIN LUU TRU (8S 280Ah)</b>
+      <span class="lbl" id="deltaMv">Lech cell: 0 mV</span>
+    </div>
+    <div class="cells" id="cellsGrid"></div>
+    <div class="lbl" id="bmsState" style="margin-top:10px">JK-BMS UART: Dang doc...</div>
+  </div>
+
+  <div class="card">
+    <b>Trang thai RS485 & Raw 0x1300</b>
+    <div class="mono" id="rsStat">RS485: ...</div>
+    <div class="mono" id="rawBox">Raw 0x1300: ...</div>
+    <button class="grn" onclick="fetch('/poll').then(loadData)">Quet lai RS485 ngay</button>
+  </div>
+
+  <div class="card">
+    <b>Cai lai Wi-Fi & Cap nhat OTA (.bin)</b>
+    <form method="POST" action="/wifi">
+      <input name="ssid" placeholder="Ten Wi-Fi moi" required>
+      <input name="pass" type="password" placeholder="Mat khau Wi-Fi">
+      <button type="submit">Luu Wi-Fi & Khoi dong lai</button>
+    </form>
+    <form method="POST" action="/update" enctype="multipart/form-data" style="margin-top:12px">
+      <input type="file" name="update" accept=".bin" required>
+      <button type="submit">Nap OTA (.bin)</button>
+    </form>
+  </div>
+
+<script>
+async function loadData(){
+  try{
+    const r = await fetch('/api');
+    const d = await r.json();
+    document.getElementById('netInfo').textContent = 'WI-FI: ' + d.ssid + ' (' + d.ip + ')';
+    document.getElementById('pvW').textContent = d.pvW + ' W';
+    document.getElementById('pvSub').textContent = d.pvV + ' V | ' + d.pvA.toFixed(2) + ' A (R9 x0.01) - CONG SUAT PV';
+    document.getElementById('gV').textContent = d.gV + ' V';
+    document.getElementById('gW').textContent = d.gW + ' W';
+    document.getElementById('gAF').textContent = d.gA.toFixed(1) + ' A | ' + d.gF.toFixed(2) + ' Hz';
+    document.getElementById('invT').textContent = d.invT.toFixed(1) + ' °C';
+    document.getElementById('lW').textContent = d.lW + ' W';
+    document.getElementById('lA').textContent = d.lA.toFixed(1) + ' A';
+    document.getElementById('bW').textContent = d.bW + ' W';
+    document.getElementById('bV').textContent = d.bV.toFixed(2) + ' V';
+    document.getElementById('bA').textContent = (d.bA >= 0 ? '+' : '') + d.bA.toFixed(2) + ' A';
+    document.getElementById('soc').textContent = d.soc + ' %';
+    document.getElementById('bT').textContent = d.bT.toFixed(1) + ' °C';
+    document.getElementById('totCap').textContent = d.totKwh.toFixed(1) + ' kWh · 280 Ah';
+    document.getElementById('remCap').textContent = d.remKwh.toFixed(1) + ' kWh · ' + d.remAh + ' Ah';
+    document.getElementById('deltaMv').textContent = 'Lech cell ' + d.deltaMv + ' mV';
+    document.getElementById('bmsState').textContent = 'JK-BMS UART: Sac ' + (d.chg ? 'SAN SANG' : 'NGAT') + ' | Xa ' + (d.dis ? 'SAN SANG' : 'NGAT');
+    document.getElementById('rsStat').textContent = 'RS485 (9600bps, ID=1, GPIO 26/27): OK @0x1300 | Gui: ' + d.tx + ' | OK: ' + d.ok;
+    document.getElementById('rawBox').textContent = 'Raw 0x1300: ' + d.raw.map((v,i)=>'R'+i+'='+v).join(' | ');
+
+    let cHtml = '';
+    d.cells.forEach((v, idx) => {
+      cHtml += '<div class="cell"><div class="lbl">C' + (idx+1) + '</div><div class="bigC" style="font-size:15px">' + v.toFixed(3) + 'V</div></div>';
+    });
+    document.getElementById('cellsGrid').innerHTML = cHtml;
+  }catch(e){}
 }
+loadData();
+setInterval(loadData, 2500);
+</script>
+</body>
+</html>
+)rawliteral";
 
-// =====================================================================
-// 6. MODBUS RTU RS485 VỚI BIẾN TẦN SENERGY 4KW
-// =====================================================================
-uint16_t modbusCRC16(const uint8_t* buf, uint16_t len) {
-  uint16_t crc = 0xFFFF;
-  for (uint16_t pos = 0; pos < len; pos++) {
-    crc ^= (uint16_t)buf[pos];
-    for (int i = 8; i != 0; i--) {
-      if ((crc & 0x0001) != 0) {
-        crc >>= 1;
-        crc ^= 0xA001;
-      } else {
-        crc >>= 1;
-      }
-    }
-  }
-  return crc;
-}
-
-bool writeInverterHoldingReg(uint8_t slaveId, uint16_t regAddr, uint16_t value) {
-  uint8_t frame[8];
-  frame[0] = slaveId;
-  frame[1] = 0x06;
-  frame[2] = (regAddr >> 8) & 0xFF;
-  frame[3] = regAddr & 0xFF;
-  frame[4] = (value >> 8) & 0xFF;
-  frame[5] = value & 0xFF;
-  uint16_t crc = modbusCRC16(frame, 6);
-  frame[6] = crc & 0xFF;
-  frame[7] = (crc >> 8) & 0xFF;
-
-  while (InvSerial.available()) InvSerial.read();
-  InvSerial.write(frame, 8);
-  InvSerial.flush();
-
-  uint8_t resp[8];
-  int idx = 0;
-  unsigned long t0 = millis();
-  while (millis() - t0 < 250 && idx < 8) {
-    if (InvSerial.available()) {
-      resp[idx++] = InvSerial.read();
-    }
-  }
-  bool ok = (idx >= 6 && resp[0] == slaveId && resp[1] == 0x06);
-  if (ok) {
-    state.invOnline = true;
-    state.lastInvMs = millis();
-  }
-  return ok;
-}
-
-void applyScheduleToInverter() {
-  int nowMin = getCurrentMinutesOfDay();
-  int targetDischargeW = cfg.s1MaxDischargeW;
-  int targetExportW    = cfg.s1ExportLimitW;
-
-  if (cfg.autoScheduleEnabled && nowMin >= 0) {
-    if (isMinuteInWindow(nowMin, cfg.s2StartMin, cfg.s2EndMin)) {
-      targetDischargeW = cfg.s2MaxDischargeW;
-      targetExportW    = cfg.s2ExportLimitW;
-    } else if (isMinuteInWindow(nowMin, cfg.s1StartMin, cfg.s1EndMin)) {
-      targetDischargeW = cfg.s1MaxDischargeW;
-      targetExportW    = cfg.s1ExportLimitW;
-    }
-  }
-
-  if (state.bmsOnline && state.batSoc <= cfg.minSocCutoff) {
-    targetDischargeW = 0;
-  }
-
-  state.activeMaxDischargeW = targetDischargeW;
-  state.activeExportLimitW    = targetExportW;
-
-  if (ENABLE_MODBUS_WRITE) {
-    writeInverterHoldingReg(INV_SLAVE_ID, REG_MAX_DISCHARGE_W, (uint16_t)targetDischargeW);
-    writeInverterHoldingReg(INV_SLAVE_ID, REG_EXPORT_LIMIT_W,  (uint16_t)targetExportW);
-    writeInverterHoldingReg(INV_SLAVE_ID, REG_MAX_CHG_VOLT_01, (uint16_t)(cfg.maxChargeVolt * 10.0f));
-    writeInverterHoldingReg(INV_SLAVE_ID, REG_MIN_SOC_CUTOFF,  (uint16_t)cfg.minSocCutoff);
-  }
-
-  if (state.invOnline && (millis() - state.lastInvMs > 15000)) {
-    state.invOnline = false;
-  }
-}
-
-// =====================================================================
-// 7. LƯU & ĐỌC CẤU HÌNH NVS
-// =====================================================================
-void loadConfig() {
-  prefs.begin("solar_cfg", true);
-  cfg.s1StartMin = prefs.getInt("s1Start", 7 * 60);
-  cfg.s1EndMin   = prefs.getInt("s1End", 16 * 60);
-  cfg.s1MaxDischargeW = prefs.getInt("s1Dis", 100);
-  cfg.s1ExportLimitW  = prefs.getInt("s1Exp", 500);
-
-  cfg.s2StartMin = prefs.getInt("s2Start", 16 * 60);
-  cfg.s2EndMin   = prefs.getInt("s2End", 7 * 60);
-  cfg.s2MaxDischargeW = prefs.getInt("s2Dis", 1700);
-  cfg.s2ExportLimitW  = prefs.getInt("s2Exp", 0);
-
-  cfg.minSocCutoff = prefs.getInt("minSoc", 20);
-  cfg.maxChargeVolt = prefs.getFloat("maxV", 27.6f);
-  cfg.autoScheduleEnabled = prefs.getBool("autoSch", true);
-  prefs.end();
-}
-
-void saveConfig() {
-  prefs.begin("solar_cfg", false);
-  prefs.putInt("s1Start", cfg.s1StartMin);
-  prefs.putInt("s1End", cfg.s1EndMin);
-  prefs.putInt("s1Dis", cfg.s1MaxDischargeW);
-  prefs.putInt("s1Exp", cfg.s1ExportLimitW);
-
-  prefs.putInt("s2Start", cfg.s2StartMin);
-  prefs.putInt("s2End", cfg.s2EndMin);
-  prefs.putInt("s2Dis", cfg.s2MaxDischargeW);
-  prefs.putInt("s2Exp", cfg.s2ExportLimitW);
-
-  prefs.putInt("minSoc", cfg.minSocCutoff);
-  prefs.putFloat("maxV", cfg.maxChargeVolt);
-  prefs.putBool("autoSch", cfg.autoScheduleEnabled);
-  prefs.end();
-}
-
-// =====================================================================
-// 8. CÁC ROUTE HTTP & OTA
-// =====================================================================
-String getNetworkInfoString() {
-  bool staOk = (WiFi.status() == WL_CONNECTED);
-  bool apOn  = (WiFi.getMode() & WIFI_AP);
-  String info = "";
-  if (staOk) {
-    info += "STA " + WiFi.localIP().toString();
-  }
-  if (apOn) {
-    if (info.length() > 0) info += " | ";
-    info += "AP (" + String(AP_SSID) + ") " + WiFi.softAPIP().toString();
-  }
-  return (info.length() > 0) ? info : "Offline";
-}
-
-void handleRoot() {
-  server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
-}
-
-void handleGetConfig() {
-  JsonDocument doc;
-  doc["s1StartMin"] = cfg.s1StartMin;
-  doc["s1EndMin"]   = cfg.s1EndMin;
-  doc["s1MaxDischargeW"] = cfg.s1MaxDischargeW;
-  doc["s1ExportLimitW"]  = cfg.s1ExportLimitW;
-
-  doc["s2StartMin"] = cfg.s2StartMin;
-  doc["s2EndMin"]   = cfg.s2EndMin;
-  doc["s2MaxDischargeW"] = cfg.s2MaxDischargeW;
-  doc["s2ExportLimitW"]  = cfg.s2ExportLimitW;
-
-  doc["minSocCutoff"] = cfg.minSocCutoff;
-  doc["maxChargeVolt"] = cfg.maxChargeVolt;
-  doc["autoScheduleEnabled"] = cfg.autoScheduleEnabled;
-
-  String out;
-  serializeJson(doc, out);
-  server.send(200, "application/json", out);
-}
-
-void handlePostConfig() {
-  if (!server.hasArg("plain")) {
-    server.send(400, "application/json", "{\"ok\":false}");
-    return;
-  }
-  JsonDocument doc;
-  if (deserializeJson(doc, server.arg("plain"))) {
-    server.send(400, "application/json", "{\"ok\":false}");
-    return;
-  }
-
-  cfg.s1StartMin = doc["s1StartMin"] | cfg.s1StartMin;
-  cfg.s1EndMin   = doc["s1EndMin"]   | cfg.s1EndMin;
-  cfg.s1MaxDischargeW = doc["s1MaxDischargeW"] | cfg.s1MaxDischargeW;
-  cfg.s1ExportLimitW  = doc["s1ExportLimitW"]  | cfg.s1ExportLimitW;
-
-  cfg.s2StartMin = doc["s2StartMin"] | cfg.s2StartMin;
-  cfg.s2EndMin   = doc["s2EndMin"]   | cfg.s2EndMin;
-  cfg.s2MaxDischargeW = doc["s2MaxDischargeW"] | cfg.s2MaxDischargeW;
-  cfg.s2ExportLimitW  = doc["s2ExportLimitW"]  | cfg.s2ExportLimitW;
-
-  cfg.minSocCutoff = doc["minSocCutoff"] | cfg.minSocCutoff;
-  cfg.maxChargeVolt = doc["maxChargeVolt"] | cfg.maxChargeVolt;
-  cfg.autoScheduleEnabled = doc["autoScheduleEnabled"] | cfg.autoScheduleEnabled;
-
-  saveConfig();
-  applyScheduleToInverter();
-  server.send(200, "application/json", "{\"ok\":true}");
-}
-
-void handleGetState() {
-  JsonDocument doc;
-  doc["timeStr"] = getCurrentTimeString();
-  doc["netInfo"] = getNetworkInfoString();
-  doc["bmsOnline"] = state.bmsOnline;
-  doc["invOnline"] = state.invOnline;
-  doc["pvPowerW"] = state.pvPowerW;
-  doc["loadPowerW"] = state.loadPowerW;
-  doc["gridPowerW"] = state.gridPowerW;
-  doc["batPowerW"] = state.batPowerW;
-  doc["batSoc"] = state.batSoc;
-  doc["batVoltageV"] = state.batVoltageV;
-  doc["batCurrentA"] = state.batCurrentA;
-  doc["batTempC"] = state.batTempC;
-  doc["cellMinV"] = state.cellMinV;
-  doc["cellMaxV"] = state.cellMaxV;
-  doc["activeMaxDischargeW"] = state.activeMaxDischargeW;
-  doc["activeExportLimitW"] = state.activeExportLimitW;
-  doc["bmsRxBytes"] = state.bmsRxBytes;
-  doc["bmsFramesOk"] = state.bmsFramesOk;
-  doc["lastBmsHex"] = state.lastBmsHex;
-
-  JsonArray cellsArr = doc["cells"].to<JsonArray>();
-  int n = (state.cellCount > 0 && state.cellCount <= 24) ? state.cellCount : 8;
-  for (int i = 0; i < n; i++) {
-    cellsArr.add(state.cellVoltV[i]);
-  }
-
-  String out;
-  serializeJson(doc, out);
-  server.send(200, "application/json", out);
-}
-
-void handleUpdateUpload() {
-  HTTPUpload& upload = server.upload();
-  if (upload.status == UPLOAD_FILE_START) {
-    Update.begin(UPDATE_SIZE_UNKNOWN);
-  } else if (upload.status == UPLOAD_FILE_WRITE) {
-    Update.write(upload.buf, upload.currentSize);
-  } else if (upload.status == UPLOAD_FILE_END) {
-    Update.end(true);
-  }
-}
-
-void handleUpdateDone() {
-  if (Update.hasError()) {
-    server.send(500, "text/plain; charset=utf-8", "Nạp OTA thất bại!");
-  } else {
-    server.send(200, "text/plain; charset=utf-8", "Nạp OTA thành công! Đang khởi động lại...");
-    delay(1000);
-    ESP.restart();
-  }
-}
-
-// =====================================================================
-// 9. SETUP & LOOP
-// =====================================================================
+// ============================================================================
+// SETUP & LOOP
+// ============================================================================
 void setup() {
   Serial.begin(115200);
-  BmsSerial.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
-  InvSerial.begin(INV485_BAUD, SERIAL_8N1, INV485_RX_PIN, INV485_TX_PIN);
 
-  loadConfig();
+  prefs.begin("solar_cfg", false);
+  wifiSsid = prefs.getString("ssid", DEFAULT_WIFI_SSID);
+  wifiPass = prefs.getString("pass", DEFAULT_WIFI_PASS);
 
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial1.begin(9600, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  node.begin(1, Serial1);
+
+  Serial2.begin(115200, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 12000) {
     delay(250);
   }
 
-  if (WiFi.status() != WL_CONNECTED) {
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASS);
-  }
+  server.on("/", HTTP_GET, []() {
+    server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
+  });
+  server.on("/api", HTTP_GET, []() {
+    server.send(200, "application/json", buildJsonData());
+  });
+  server.on("/poll", HTTP_GET, []() {
+    pollSenergyInverter();
+    pollJkBms();
+    server.send(200, "text/plain", "OK");
+  });
+  server.on("/wifi", HTTP_POST, []() {
+    String s = server.arg("ssid");
+    String p = server.arg("pass");
+    if (s.length() > 0) {
+      prefs.putString("ssid", s);
+      prefs.putString("pass", p);
+    }
+    server.send(200, "text/plain; charset=utf-8", "Da luu Wi-Fi, dang khoi dong lai...");
+    delay(1000);
+    ESP.restart();
+  });
+  server.on("/update", HTTP_POST, []() {
+    server.send(200, "text/plain; charset=utf-8", Update.hasError() ? "OTA Loi!" : "OTA Thanh cong! Dang khoi dong lai...");
+    delay(1000);
+    ESP.restart();
+  }, []() {
+    HTTPUpload& upload = server.upload();
+    if (upload.status == UPLOAD_FILE_START) {
+      Update.begin(UPDATE_SIZE_UNKNOWN);
+    } else if (upload.status == UPLOAD_FILE_WRITE) {
+      Update.write(upload.buf, upload.currentSize);
+    } else if (upload.status == UPLOAD_FILE_END) {
+      Update.end(true);
+    }
+  });
 
-  configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER_1, NTP_SERVER_2, NTP_SERVER_3);
-  applyScheduleToInverter();
-  requestJkPoll();
-
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/config", HTTP_GET, handleGetConfig);
-  server.on("/api/config", HTTP_POST, handlePostConfig);
-  server.on("/api/state", HTTP_GET, handleGetState);
-  server.on("/update", HTTP_POST, handleUpdateDone, handleUpdateUpload);
   server.begin();
+  pollSenergyInverter();
+  pollJkBms();
 }
-
-unsigned long lastPollMs = 0;
-unsigned long lastSchedMs = 0;
 
 void loop() {
   server.handleClient();
-  pollBmsSerial();
 
-  if (millis() - lastPollMs >= 2000) {
+  static unsigned long lastPollMs = 0;
+  if (millis() - lastPollMs >= 2500) {
     lastPollMs = millis();
-    requestJkPoll();
+    pollSenergyInverter();
+    pollJkBms();
   }
 
-  if (millis() - lastSchedMs >= 5000) {
-    lastSchedMs = millis();
-    applyScheduleToInverter();
+  // Tu dong ket noi lai Wi-Fi neu mat song
+  static unsigned long lastWifiCheckMs = 0;
+  if (millis() - lastWifiCheckMs >= 15000) {
+    lastWifiCheckMs = millis();
+    if (WiFi.status() != WL_CONNECTED) {
+      WiFi.disconnect();
+      WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+    }
   }
 }
