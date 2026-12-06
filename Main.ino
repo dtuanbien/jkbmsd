@@ -4,8 +4,8 @@
 #include <Arduino.h>
 #include "driver/twai.h"
 
-#define CAN_TX_PIN GPIO_NUM_5
-#define CAN_RX_PIN GPIO_NUM_4
+#define CAN_TX_PIN GPIO_NUM_25
+#define CAN_RX_PIN GPIO_NUM_33
 
 static const twai_timing_config_t TIMINGS[] = {
   TWAI_TIMING_CONFIG_500KBITS(),
