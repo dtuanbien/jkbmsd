@@ -2,6 +2,9 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <ArduinoOTA.h>
+#include <Update.h>
+#include <Preferences.h>
 #include <BLEDevice.h>
 #include <BLEUtils.h>
 #include <BLEScan.h>
@@ -12,19 +15,29 @@
 #include "driver/twai.h"
 
 // =========================================================================
-// 1. CẤU HÌNH WIFI, PIN 8S 280Ah, JK-BMS, RS485 SENERGY 4K & CAN 230
+// 1. CẤU HÌNH WIFI CHÍNH, WIFI PHỤ, WIFI NỘI BỘ (AP), PIN 8S, RS485 & CAN
 // =========================================================================
-static const char* WIFI_SSID = "TUAN BIEN";
-static const char* WIFI_PASS = "76767676";
+static const char* WIFI_SSID_1 = "TUAN BIEN";
+static const char* WIFI_PASS_1 = "76767676";
+static const char* WIFI_SSID_2 = "WIFI_PHU";        // Đổi thành tên WiFi phụ nếu cần
+static const char* WIFI_PASS_2 = "12345678";        // Đổi thành mật khẩu WiFi phụ nếu cần
+
+// WiFi nội bộ phát trực tiếp từ ESP32 (luôn có kể cả khi mất router/mất mạng)
+static const char* AP_SSID = "SENERGY_4K_AP";
+static const char* AP_PASS = "12345678";        // Tối thiểu 8 ký tự
+static const IPAddress AP_LOCAL_IP(192, 168, 4, 1);
+static const IPAddress AP_GATEWAY_IP(192, 168, 4, 1);
+static const IPAddress AP_SUBNET_MASK(255, 255, 255, 0);
+
 static const char* MDNS_HOST = "senergy4k";
 static const char* NTP_SERVER_1 = "pool.ntp.org";
 static const char* NTP_SERVER_2 = "time.google.com";
-static const long GMT_OFFSET_SEC = 7 * 3600; // GMT+7 Việt Nam
+static const long GMT_OFFSET_SEC = 7 * 3600;
 
 static const uint8_t CELL_COUNT = 8;               // 8S LiFePO4 (danh định 25.6V)
 static const float PACK_CAPACITY_AH = 280.0f;     // Dung lượng 280Ah
 
-// Tham số điều khiển mặc định (có thể chỉnh trực tiếp trên Web UI)
+// Tham số điều khiển (lưu NVS qua Preferences)
 static float g_chargeTargetVolt = 27.6f;          // ~3.45V/cell
 static float g_dischargeCutoffVolt = 23.2f;       // ~2.90V/cell
 static float g_maxChargeCurrentA = 100.0f;        // Giới hạn dòng sạc (A)
@@ -32,6 +45,13 @@ static float g_maxDischargeCurrentA = 80.0f;      // Giới hạn dòng xả (A)
 static uint16_t g_defaultDischargePowerW = 500;   // Công suất xả mặc định ngoài 2 khung lịch (W)
 static uint16_t g_gridExportLimitW = 2000;        // Khung công suất đẩy lưới tối đa (W)
 static uint8_t g_opMode = 1;                      // 0: Auto, 1: Solar Priority, 2: Schedule / Export Limit
+
+// Chế độ theo mùa: 0 = Mùa nắng cố định theo lịch, 1 = Mùa mưa tùy ý theo lưu trữ trong ngày
+static uint8_t g_seasonMode = 0;
+static uint8_t g_minSocDischargePct = 20;         // SoC tối thiểu cho phép xả ở chế độ nắng cố định (%)
+static uint8_t g_rainMinSocPct = 45;              // Mùa mưa: dưới SoC này hạn chế/khóa xả để giữ lưu trữ (%)
+static uint16_t g_rainLowPvThresholdW = 300;      // Mùa mưa: tổng PV dưới ngưỡng này coi như trời mưa/ít nắng (W)
+static uint16_t g_rainDischargePowerW = 800;      // Mùa mưa: công suất xả tối đa khi đủ lưu trữ (W)
 
 // 2 khung lịch xả công suất tùy chọn (HH:MM -> HH:MM, công suất xả W)
 struct DischargeSchedule {
@@ -43,9 +63,7 @@ struct DischargeSchedule {
   uint16_t powerW;
 };
 
-// Lịch 1 mặc định: 07:00 - 16:00 xả 0W (ưu tiên dùng PV ban ngày)
 static DischargeSchedule g_sched1 = {true, 7, 0, 16, 0, 0};
-// Lịch 2 mặc định: 16:00 - 07:00 xả 1700W (xả buổi tối & qua đêm)
 static DischargeSchedule g_sched2 = {true, 16, 0, 7, 0, 1700};
 
 // Dự phòng thời gian tay nếu chưa đồng bộ NTP
@@ -126,6 +144,7 @@ struct SenergyTelemetry {
 BmsTelemetry bms;
 SenergyTelemetry senergy;
 WebServer server(80);
+Preferences prefs;
 
 static BLEAdvertisedDevice* targetDevice = nullptr;
 static BLEClient* bleClient = nullptr;
@@ -139,9 +158,91 @@ static bool twaiStarted = false;
 static uint32_t lastCanTxMs = 0;
 static uint32_t lastRs485PollMs = 0;
 static uint32_t lastLogMs = 0;
+static String g_activePolicyLabel = "Khoi tao";
+static String g_activeWifiSsid = "";
+static bool g_netServicesReady = false;
 
 // =========================================================================
-// 3. QUẢN LÝ THỜI GIAN & 2 KHUNG LỊCH XẢ CÔNG SUẤT
+// 3. LƯU / ĐỌC CẤU HÌNH NVS (PREFERENCES)
+// =========================================================================
+void loadSettingsFromNvs() {
+  prefs.begin("senergy_cfg", true);
+  g_chargeTargetVolt = prefs.getFloat("chgV", g_chargeTargetVolt);
+  g_dischargeCutoffVolt = prefs.getFloat("disV", g_dischargeCutoffVolt);
+  g_maxChargeCurrentA = prefs.getFloat("chgA", g_maxChargeCurrentA);
+  g_maxDischargeCurrentA = prefs.getFloat("disA", g_maxDischargeCurrentA);
+  g_defaultDischargePowerW = prefs.getUShort("defDisW", g_defaultDischargePowerW);
+  g_gridExportLimitW = prefs.getUShort("gridExpW", g_gridExportLimitW);
+  g_opMode = prefs.getUChar("opMode", g_opMode);
+
+  g_seasonMode = prefs.getUChar("seasonMode", g_seasonMode);
+  g_minSocDischargePct = prefs.getUChar("minSocDis", g_minSocDischargePct);
+  g_rainMinSocPct = prefs.getUChar("rainMinSoc", g_rainMinSocPct);
+  g_rainLowPvThresholdW = prefs.getUShort("rainPvW", g_rainLowPvThresholdW);
+  g_rainDischargePowerW = prefs.getUShort("rainDisW", g_rainDischargePowerW);
+
+  g_sched1.enabled = prefs.getBool("s1En", g_sched1.enabled);
+  g_sched1.startHour = prefs.getUChar("s1Sh", g_sched1.startHour);
+  g_sched1.startMin = prefs.getUChar("s1Sm", g_sched1.startMin);
+  g_sched1.endHour = prefs.getUChar("s1Eh", g_sched1.endHour);
+  g_sched1.endMin = prefs.getUChar("s1Em", g_sched1.endMin);
+  g_sched1.powerW = prefs.getUShort("s1W", g_sched1.powerW);
+
+  g_sched2.enabled = prefs.getBool("s2En", g_sched2.enabled);
+  g_sched2.startHour = prefs.getUChar("s2Sh", g_sched2.startHour);
+  g_sched2.startMin = prefs.getUChar("s2Sm", g_sched2.startMin);
+  g_sched2.endHour = prefs.getUChar("s2Eh", g_sched2.endHour);
+  g_sched2.endMin = prefs.getUChar("s2Em", g_sched2.endMin);
+  g_sched2.powerW = prefs.getUShort("s2W", g_sched2.powerW);
+
+  g_rs485Baud = prefs.getULong("rsBaud", g_rs485Baud);
+  g_rs485SlaveId = prefs.getUChar("rsId", g_rs485SlaveId);
+  g_rs485BaseReg = prefs.getUShort("rsReg", g_rs485BaseReg);
+  g_rs485RegCount = prefs.getUShort("rsCnt", g_rs485RegCount);
+  g_rs485FuncCode = prefs.getUChar("rsFc", g_rs485FuncCode);
+  prefs.end();
+}
+
+void saveSettingsToNvs() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putFloat("chgV", g_chargeTargetVolt);
+  prefs.putFloat("disV", g_dischargeCutoffVolt);
+  prefs.putFloat("chgA", g_maxChargeCurrentA);
+  prefs.putFloat("disA", g_maxDischargeCurrentA);
+  prefs.putUShort("defDisW", g_defaultDischargePowerW);
+  prefs.putUShort("gridExpW", g_gridExportLimitW);
+  prefs.putUChar("opMode", g_opMode);
+
+  prefs.putUChar("seasonMode", g_seasonMode);
+  prefs.putUChar("minSocDis", g_minSocDischargePct);
+  prefs.putUChar("rainMinSoc", g_rainMinSocPct);
+  prefs.putUShort("rainPvW", g_rainLowPvThresholdW);
+  prefs.putUShort("rainDisW", g_rainDischargePowerW);
+
+  prefs.putBool("s1En", g_sched1.enabled);
+  prefs.putUChar("s1Sh", g_sched1.startHour);
+  prefs.putUChar("s1Sm", g_sched1.startMin);
+  prefs.putUChar("s1Eh", g_sched1.endHour);
+  prefs.putUChar("s1Em", g_sched1.endMin);
+  prefs.putUShort("s1W", g_sched1.powerW);
+
+  prefs.putBool("s2En", g_sched2.enabled);
+  prefs.putUChar("s2Sh", g_sched2.startHour);
+  prefs.putUChar("s2Sm", g_sched2.startMin);
+  prefs.putUChar("s2Eh", g_sched2.endHour);
+  prefs.putUChar("s2Em", g_sched2.endMin);
+  prefs.putUShort("s2W", g_sched2.powerW);
+
+  prefs.putULong("rsBaud", g_rs485Baud);
+  prefs.putUChar("rsId", g_rs485SlaveId);
+  prefs.putUShort("rsReg", g_rs485BaseReg);
+  prefs.putUShort("rsCnt", g_rs485RegCount);
+  prefs.putUChar("rsFc", g_rs485FuncCode);
+  prefs.end();
+}
+
+// =========================================================================
+// 4. QUẢN LÝ THỜI GIAN, 2 LỊCH XẢ & CHẾ ĐỘ MÙA NẮNG / MÙA MƯA
 // =========================================================================
 bool getCurrentClock(uint8_t &hourOut, uint8_t &minOut, bool &fromNtp) {
   struct tm timeinfo;
@@ -174,12 +275,11 @@ bool isInSchedule(const DischargeSchedule &sc, uint16_t nowMins) {
   if (startMins < endMins) {
     return (nowMins >= startMins && nowMins < endMins);
   } else {
-    // Khung giờ đi qua nửa đêm (ví dụ 16:00 -> 07:00)
     return (nowMins >= startMins || nowMins < endMins);
   }
 }
 
-uint16_t getActiveScheduledDischargeW(uint8_t &activeSlot) {
+uint16_t getFixedScheduleDischargeW(uint8_t &activeSlot) {
   uint8_t h = 0, m = 0;
   bool ntpOk = false;
   if (!getCurrentClock(h, m, ntpOk)) {
@@ -187,7 +287,6 @@ uint16_t getActiveScheduledDischargeW(uint8_t &activeSlot) {
     return g_defaultDischargePowerW;
   }
   uint16_t nowMins = (uint16_t)h * 60U + m;
-
   if (isInSchedule(g_sched1, nowMins)) {
     activeSlot = 1;
     return g_sched1.powerW;
@@ -200,8 +299,47 @@ uint16_t getActiveScheduledDischargeW(uint8_t &activeSlot) {
   return g_defaultDischargePowerW;
 }
 
+uint16_t computeDynamicDischargePowerW(uint8_t &activeSlotOut) {
+  activeSlotOut = 0;
+
+  if (g_seasonMode == 0) {
+    uint16_t schedW = getFixedScheduleDischargeW(activeSlotOut);
+    if (bms.valid && bms.socPct <= (float)g_minSocDischargePct) {
+      g_activePolicyLabel = "Nang co dinh (SoC thap -> 0W)";
+      return 0;
+    }
+    g_activePolicyLabel = (activeSlotOut == 1) ? "Nang co dinh - Lich 1" :
+                          (activeSlotOut == 2) ? "Nang co dinh - Lich 2" : "Nang co dinh - Mac dinh";
+    return schedW;
+  }
+
+  float totalPvW = senergy.online ? (senergy.pv1PowerW + senergy.pv2PowerW) : 0.0f;
+  float soc = bms.valid ? bms.socPct : 0.0f;
+
+  if (!bms.valid || soc < (float)g_rainMinSocPct) {
+    g_activePolicyLabel = "Mua tuy y: Giu tru (SoC < " + String(g_rainMinSocPct) + "%)";
+    return 0;
+  }
+
+  if (senergy.online && totalPvW < (float)g_rainLowPvThresholdW && soc < ((float)g_rainMinSocPct + 15.0f)) {
+    uint16_t lightW = g_rainDischargePowerW / 2;
+    g_activePolicyLabel = "Mua tuy y: IT PV -> Xa nhe " + String(lightW) + "W";
+    return lightW;
+  }
+
+  uint8_t slot = 0;
+  uint16_t schedW = getFixedScheduleDischargeW(slot);
+  activeSlotOut = slot;
+  uint16_t rainCapW = g_rainDischargePowerW;
+  if (slot > 0 && schedW < rainCapW) {
+    rainCapW = schedW;
+  }
+  g_activePolicyLabel = "Mua tuy y: Xa " + String(rainCapW) + "W (SoC " + String((int)soc) + "%)";
+  return rainCapW;
+}
+
 // =========================================================================
-// 4. MODBUS RTU CRC16 & GIAO TIẾP RS485 SENERGY 4KW
+// 5. MODBUS RTU CRC16 & GIAO TIẾP RS485 SENERGY 4KW
 // =========================================================================
 uint16_t modbusCrc16(const uint8_t* buf, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -404,7 +542,7 @@ void applyRs485Baud(uint32_t newBaud) {
 }
 
 // =========================================================================
-// 5. LOGIC GIỚI HẠN SẠC / XẢ / ĐẨY LƯỚI & PHÂN TÍCH JK-BMS (0x4E 0x57)
+// 6. LOGIC GIỚI HẠN SẠC / XẢ / ĐẨY LƯỚI & PHÂN TÍCH JK-BMS (0x4E 0x57)
 // =========================================================================
 void computeInverterLimits(float &reqChargeV, float &reqDischargeV,
                            float &reqChargeA, float &reqDischargeA,
@@ -420,13 +558,13 @@ void computeInverterLimits(float &reqChargeV, float &reqDischargeV,
     effectiveDischW = 0;
     reportedSoc = 50;
     statusFlags |= 0x01;
+    g_activePolicyLabel = "Mat du lieu BMS -> An toan";
     return;
   }
 
   uint8_t activeSlot = 0;
-  uint16_t targetDischW = getActiveScheduledDischargeW(activeSlot);
+  uint16_t targetDischW = computeDynamicDischargePowerW(activeSlot);
 
-  // Áp dụng giới hạn khung công suất đẩy lưới nếu biến tần đang đẩy lưới vượt ngưỡng
   if (g_gridExportLimitW > 0 && senergy.online && senergy.gridPowerW > (float)g_gridExportLimitW) {
     float excessW = senergy.gridPowerW - (float)g_gridExportLimitW;
     targetDischW = (excessW >= targetDischW) ? 0 : (uint16_t)((float)targetDischW - excessW);
@@ -606,7 +744,7 @@ void feedJkBytes(const uint8_t* data, size_t len) {
 }
 
 // =========================================================================
-// 6. BLE CLIENT JK-BMS & CAN BUS (SN65HVD230)
+// 7. BLE CLIENT JK-BMS & CAN BUS (SN65HVD230)
 // =========================================================================
 static void onJkBleNotify(BLERemoteCharacteristic* pChar, uint8_t* pData, size_t length, bool isNotify) {
   (void)pChar;
@@ -666,7 +804,7 @@ bool connectToJkBle() {
 }
 
 void initJkBle() {
-  BLEDevice::init("ESP32_Senergy4K_Web");
+  BLEDevice::init("ESP32_Senergy4K_OTA");
   BLEScan* pScan = BLEDevice::getScan();
   pScan->setAdvertisedDeviceCallbacks(new JkScanCallbacks());
   pScan->setActiveScan(true);
@@ -749,7 +887,7 @@ void publishBmsToCan() {
 }
 
 // =========================================================================
-// 7. GIAO DIỆN WEB & API (2 LỊCH XẢ + KHUNG ĐẨY LƯỚI + RS485 + 8S BMS)
+// 8. GIAO DIỆN WEB & WEB OTA (/ota)
 // =========================================================================
 static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
@@ -757,11 +895,14 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Senergy 4kW RS485 - Lich Xa &amp; Day Luoi</title>
+<title>Senergy 4kW RS485 - Lich Xa, Mua Nang/Mua &amp; OTA</title>
 <style>
   body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:14px}
-  .wrap{max-width:1000px;margin:0 auto}
-  h1{font-size:20px;margin:0 0 12px;color:#38bdf8}
+  .wrap{max-width:1020px;margin:0 auto}
+  .top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+  h1{font-size:20px;margin:0;color:#38bdf8}
+  .ota-btn{display:inline-block;background:#16a34a;color:#fff;text-decoration:none;padding:8px 14px;border-radius:8px;font-weight:700;font-size:13px}
+  .ota-btn:hover{background:#15803d}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:12px}
   .card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px}
   .card h2{font-size:15px;margin:0 0 10px;color:#93c5fd;border-bottom:1px solid #334155;padding-bottom:6px}
@@ -786,7 +927,10 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 </head>
 <body>
 <div class="wrap">
-  <h1>Senergy 4kW RS485 &bull; 2 Lich Xa &amp; Khung Day Luoi (8S 280Ah)</h1>
+  <div class="top">
+    <h1>Senergy 4kW RS485 &bull; Lich Xa, Mua Nang/Mua &amp; 8S BMS</h1>
+    <a class="ota-btn" href="/ota">Cap Nhat Firmware OTA (/ota)</a>
+  </div>
 
   <div class="grid">
     <div class="card">
@@ -801,10 +945,13 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
 
     <div class="card">
-      <h2>Bien Tan Senergy 4kW &amp; Trang Thai Lich Xa</h2>
+      <h2>Bien Tan Senergy 4kW &amp; WiFi Noi Bo</h2>
+      <div class="kv"><span>WiFi STA:</span><span id="wifi_cur" class="val ok">--</span></div>
+      <div class="kv"><span>WiFi Noi Bo (AP):</span><span id="wifi_ap" class="val hi">--</span></div>
       <div class="kv"><span>Ket noi RS485:</span><span id="inv_st" class="val err">--</span></div>
       <div class="kv"><span>Dong ho / Nguon gio:</span><span id="clk_now" class="val hi">--:--</span></div>
-      <div class="kv"><span>Lich xa dang ap dung:</span><span id="act_sched" class="val ok">-- W</span></div>
+      <div class="kv"><span>Chinh sach dang chay:</span><span id="pol_lbl" class="val hi">--</span></div>
+      <div class="kv"><span>Cong suat xa ap dung:</span><span id="act_sched" class="val ok">-- W</span></div>
       <div class="kv"><span>Khung day luoi cai dat:</span><span id="exp_lim" class="val hi">-- W</span></div>
       <div class="kv"><span>PV1 / PV2:</span><span id="inv_pv" class="val">-- W / -- W</span></div>
       <div class="kv"><span>Luoi / Tai:</span><span id="inv_gl" class="val">-- W / -- W</span></div>
@@ -815,39 +962,45 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
   <div class="grid">
     <div class="card">
-      <h2>2 Lich Xa Cong Suat &amp; Khung Day Luoi</h2>
+      <h2>Che Do Mua Nang Co Dinh / Mua Mua Tuy Y</h2>
+      <label>Che do theo mua</label>
+      <select id="season_mode">
+        <option value="0">0 - Mua nang: Co dinh theo 2 lich xa</option>
+        <option value="1">1 - Mua mua: Tuy y theo luu tru SoC &amp; PV trong ngay</option>
+      </select>
+      <div class="row2">
+        <div><label>SoC giu tru mua mua (%)</label><input id="rain_soc" type="number" min="10" max="95" step="1"></div>
+        <div><label>Cong suat xa mua mua (W)</label><input id="rain_w" type="number" min="0" max="4500" step="50"></div>
+      </div>
+      <div class="row2">
+        <div><label>Nguong PV it nang mua mua (W)</label><input id="rain_pv" type="number" min="0" max="4000" step="50"></div>
+        <div><label>SoC toi thieu xa mua nang (%)</label><input id="min_soc_dis" type="number" min="5" max="80" step="1"></div>
+      </div>
 
       <div class="sched-box">
-        <div class="sched-title">Lich Xa 1 (VD: 07:00 - 16:00 uu tien PV)</div>
+        <div class="sched-title">Lich Xa 1 (VD: 07:00 - 16:00)</div>
         <label class="chk"><input type="checkbox" id="s1_en"> Bat Lich Xa 1</label>
         <div class="row3">
           <div><label>Bat dau</label><input id="s1_start" type="time"></div>
           <div><label>Ket thuc</label><input id="s1_end" type="time"></div>
-          <div><label>Cong suat (W)</label><input id="s1_w" type="number" min="0" max="4500" step="50"></div>
+          <div><label>Xa (W)</label><input id="s1_w" type="number" min="0" max="4500" step="50"></div>
         </div>
       </div>
 
       <div class="sched-box">
-        <div class="sched-title">Lich Xa 2 (VD: 16:00 - 07:00 xa buoi toi/dem)</div>
+        <div class="sched-title">Lich Xa 2 (VD: 16:00 - 07:00)</div>
         <label class="chk"><input type="checkbox" id="s2_en"> Bat Lich Xa 2</label>
         <div class="row3">
           <div><label>Bat dau</label><input id="s2_start" type="time"></div>
           <div><label>Ket thuc</label><input id="s2_end" type="time"></div>
-          <div><label>Cong suat (W)</label><input id="s2_w" type="number" min="0" max="4500" step="50"></div>
+          <div><label>Xa (W)</label><input id="s2_w" type="number" min="0" max="4500" step="50"></div>
         </div>
       </div>
 
       <div class="row2">
-        <div>
-          <label>Xa mac dinh ngoai lich (W)</label>
-          <input id="def_dis_w" type="number" min="0" max="4500" step="50">
-        </div>
-        <div>
-          <label>Khung cong suat day luoi (W)</label>
-          <input id="grid_exp_w" type="number" min="0" max="4500" step="50">
-        </div>
+        <div><label>Xa mac dinh ngoai lich (W)</label><input id="def_dis_w" type="number" min="0" max="4500" step="50"></div>
+        <div><label>Khung cong suat day luoi (W)</label><input id="grid_exp_w" type="number" min="0" max="4500" step="50"></div>
       </div>
-
       <div class="row2">
         <div><label>Dien ap sac (V)</label><input id="chg_v" type="number" step="0.1" min="24.0" max="29.2"></div>
         <div><label>Ngat xa (V)</label><input id="dis_v" type="number" step="0.1" min="20.0" max="26.0"></div>
@@ -862,10 +1015,10 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <option value="1">1 - Uu tien sac nang luong mat troi</option>
         <option value="2">2 - Gioi han lich xa &amp; day luoi</option>
       </select>
-      <button onclick="saveScheduleAndLimits()">Luu 2 Lich Xa &amp; Khung Day Luoi</button>
+      <button onclick="saveScheduleAndLimits()">Luu &amp; Ghi NVS</button>
 
       <div class="row2">
-        <div><label>Chinh gio tay (neu chua co NTP)</label><input id="man_time" type="time"></div>
+        <div><label>Chinh gio tay</label><input id="man_time" type="time"></div>
         <div><label>&nbsp;</label><button type="button" onclick="setManualTime()">Dat Gio Tay</button></div>
       </div>
       <div class="msg" id="lim_msg"></div>
@@ -894,7 +1047,7 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <option value="3">0x03 - Read Holding Registers</option>
         <option value="4">0x04 - Read Input Registers</option>
       </select>
-      <button onclick="saveRs485()">Cap Nhat Cau Hinh RS485 &amp; Doc Ngay</button>
+      <button onclick="saveRs485()">Cap Nhat RS485 &amp; Doc Ngay</button>
 
       <div class="row2">
         <div><label>Ghi thanh ghi (Reg Addr)</label><input id="wr_reg" type="number" min="0" max="65535" placeholder="VD: 1001"></div>
@@ -915,7 +1068,7 @@ async function refreshData(){
   try{
     const r = await fetch('/api/status');
     const d = await r.json();
-    const b = d.bms, s = d.senergy, c = d.config, t = d.time;
+    const b = d.bms, s = d.senergy, c = d.config, t = d.time, w = d.wifi;
 
     const bst = document.getElementById('bms_st');
     bst.textContent = b.valid ? 'Da ket noi (OK)' : 'Dang cho du lieu';
@@ -933,13 +1086,16 @@ async function refreshData(){
     }
     document.getElementById('cell_grid').innerHTML = cg;
 
+    document.getElementById('wifi_cur').textContent =
+      w.connected ? (w.ssid + ' (' + w.ip + ')') : 'Chua ket noi nha';
+    document.getElementById('wifi_ap').textContent = w.apSsid + ' (' + w.apIp + ')';
     const ist = document.getElementById('inv_st');
     ist.textContent = s.online ? 'Online' : 'Offline';
     ist.className = 'val ' + (s.online ? 'ok' : 'err');
     document.getElementById('clk_now').textContent =
       (t.valid ? toHHMM(t.h, t.m) + (t.ntp ? ' (NTP)' : ' (Tay)') : 'Chua co gio');
-    const slotTxt = c.activeSlot === 1 ? 'Lich 1' : (c.activeSlot === 2 ? 'Lich 2' : 'Mac dinh');
-    document.getElementById('act_sched').textContent = slotTxt + ': ' + c.activeDisW + ' W';
+    document.getElementById('pol_lbl').textContent = c.policyLabel || '--';
+    document.getElementById('act_sched').textContent = c.activeDisW + ' W';
     document.getElementById('exp_lim').textContent = c.gridExpW + ' W';
     document.getElementById('inv_pv').textContent = s.pv1.toFixed(0) + ' W / ' + s.pv2.toFixed(0) + ' W';
     document.getElementById('inv_gl').textContent = s.gridW.toFixed(0) + ' W / ' + s.loadW.toFixed(0) + ' W';
@@ -947,6 +1103,12 @@ async function refreshData(){
     document.getElementById('reg_dump').textContent = s.regsText || 'Chua co du lieu';
 
     if(firstLoad){
+      document.getElementById('season_mode').value = c.seasonMode;
+      document.getElementById('rain_soc').value = c.rainMinSoc;
+      document.getElementById('rain_w').value = c.rainDisW;
+      document.getElementById('rain_pv').value = c.rainPvW;
+      document.getElementById('min_soc_dis').value = c.minSocDis;
+
       document.getElementById('s1_en').checked = c.s1.en;
       document.getElementById('s1_start').value = toHHMM(c.s1.sh, c.s1.sm);
       document.getElementById('s1_end').value = toHHMM(c.s1.eh, c.s1.em);
@@ -983,6 +1145,12 @@ async function saveScheduleAndLimits(){
   const s2e = (document.getElementById('s2_end').value || '07:00').split(':');
 
   const body = new URLSearchParams({
+    seasonMode: document.getElementById('season_mode').value,
+    rainMinSoc: document.getElementById('rain_soc').value,
+    rainDisW: document.getElementById('rain_w').value,
+    rainPvW: document.getElementById('rain_pv').value,
+    minSocDis: document.getElementById('min_soc_dis').value,
+
     s1En: document.getElementById('s1_en').checked ? '1' : '0',
     s1Sh: s1s[0], s1Sm: s1s[1], s1Eh: s1e[0], s1Em: s1e[1],
     s1W: document.getElementById('s1_w').value,
@@ -1042,15 +1210,116 @@ refreshData();
 </html>
 )rawliteral";
 
+static const char OTA_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Web OTA Update - Senergy 4kW</title>
+<style>
+  body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:18px}
+  .box{max-width:520px;margin:0 auto;background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px}
+  h1{font-size:19px;margin:0 0 12px;color:#38bdf8}
+  p{font-size:13px;color:#94a3b8}
+  input[type=file]{width:100%;padding:10px;background:#0f172a;border:1px solid #475569;border-radius:8px;color:#f8fafc;margin:12px 0}
+  button{width:100%;padding:10px;background:#16a34a;border:none;border-radius:8px;color:#fff;font-weight:700;font-size:15px;cursor:pointer}
+  button:hover{background:#15803d}
+  .bar{width:100%;background:#0f172a;border-radius:8px;overflow:hidden;height:20px;margin-top:14px;border:1px solid #334155}
+  .fill{height:100%;width:0%;background:#38bdf8;transition:width .2s}
+  .st{margin-top:10px;font-size:13px;color:#4ade80}
+  a{color:#38bdf8;display:inline-block;margin-top:14px;text-decoration:none;font-size:13px}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Cap Nhat Firmware Qua Web OTA</h1>
+  <p>Chon file <b>.bin</b> da bien dich cho ESP32 (CP2102) de nap truc tiep qua WiFi.</p>
+  <form id="otaForm" method="POST" action="/ota/upload" enctype="multipart/form-data">
+    <input type="file" name="firmware" accept=".bin" required>
+    <button type="submit">Bat Dau Nap OTA</button>
+  </form>
+  <div class="bar"><div class="fill" id="prog"></div></div>
+  <div class="st" id="stText">San sang</div>
+  <a href="/">&larr; Quay lai trang dieu khien</a>
+</div>
+<script>
+const form = document.getElementById('otaForm');
+form.addEventListener('submit', function(e){
+  e.preventDefault();
+  const fileInput = form.querySelector('input[type=file]');
+  if(!fileInput.files.length) return;
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/ota/upload', true);
+  xhr.upload.onprogress = function(ev){
+    if(ev.lengthComputable){
+      const pct = Math.round((ev.loaded / ev.total) * 100);
+      document.getElementById('prog').style.width = pct + '%';
+      document.getElementById('stText').textContent = 'Dang tai len: ' + pct + '%';
+    }
+  };
+  xhr.onload = function(){
+    if(xhr.status === 200){
+      document.getElementById('prog').style.width = '100%';
+      document.getElementById('stText').textContent = 'Nap OTA thanh cong! ESP32 dang khoi dong lai...';
+      setTimeout(()=>{ location.href = '/'; }, 6000);
+    } else {
+      document.getElementById('stText').textContent = 'Loi OTA: ' + xhr.responseText;
+    }
+  };
+  const fd = new FormData();
+  fd.append('firmware', fileInput.files[0]);
+  xhr.send(fd);
+});
+</script>
+</body>
+</html>
+)rawliteral";
+
 void handleRoot() {
   server.send_P(200, "text/html; charset=utf-8", INDEX_HTML);
+}
+
+void handleOtaPage() {
+  server.send_P(200, "text/html; charset=utf-8", OTA_HTML);
+}
+
+void handleOtaUpload() {
+  HTTPUpload &upload = server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    Serial.printf("[OTA] Bat dau nap file: %s\n", upload.filename.c_str());
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+      Update.printError(Serial);
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
+      Update.printError(Serial);
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (Update.end(true)) {
+      Serial.printf("[OTA] Thanh cong (%u bytes). Khoi dong lai...\n", upload.totalSize);
+    } else {
+      Update.printError(Serial);
+    }
+  }
+}
+
+void handleOtaDone() {
+  if (Update.hasError()) {
+    server.send(500, "text/plain; charset=utf-8", "Cap nhat OTA that bai");
+  } else {
+    server.send(200, "text/plain; charset=utf-8", "OK");
+    delay(300);
+    ESP.restart();
+  }
 }
 
 void handleApiStatus() {
   uint8_t h = 0, m = 0, activeSlot = 0;
   bool ntpOk = false;
   bool timeValid = getCurrentClock(h, m, ntpOk);
-  uint16_t activeDisW = getActiveScheduledDischargeW(activeSlot);
+  uint16_t activeDisW = computeDynamicDischargePowerW(activeSlot);
+  bool wifiOk = (WiFi.status() == WL_CONNECTED);
 
   String cellsJson = "[";
   for (uint8_t i = 0; i < CELL_COUNT; i++) {
@@ -1066,6 +1335,11 @@ void handleApiStatus() {
   }
 
   String json = "{";
+  json += "\"wifi\":{\"connected\":" + String(wifiOk ? "true" : "false") +
+          ",\"ssid\":\"" + g_activeWifiSsid + "\"" +
+          ",\"ip\":\"" + (wifiOk ? WiFi.localIP().toString() : String("0.0.0.0")) + "\"" +
+          ",\"apSsid\":\"" + String(AP_SSID) + "\"" +
+          ",\"apIp\":\"" + WiFi.softAPIP().toString() + "\"},";
   json += "\"time\":{\"valid\":" + String(timeValid ? "true" : "false") +
           ",\"ntp\":" + String(ntpOk ? "true" : "false") +
           ",\"h\":" + String(h) + ",\"m\":" + String(m) + "},";
@@ -1093,6 +1367,12 @@ void handleApiStatus() {
           ",\"lastWrite\":\"" + senergy.lastWriteResult + "\"" +
           ",\"regsText\":\"" + regsText + "\"},";
   json += "\"config\":{\"opMode\":" + String(g_opMode) +
+          ",\"seasonMode\":" + String(g_seasonMode) +
+          ",\"minSocDis\":" + String(g_minSocDischargePct) +
+          ",\"rainMinSoc\":" + String(g_rainMinSocPct) +
+          ",\"rainPvW\":" + String(g_rainLowPvThresholdW) +
+          ",\"rainDisW\":" + String(g_rainDischargePowerW) +
+          ",\"policyLabel\":\"" + g_activePolicyLabel + "\"" +
           ",\"chgV\":" + String(g_chargeTargetVolt, 1) +
           ",\"disV\":" + String(g_dischargeCutoffVolt, 1) +
           ",\"chgA\":" + String(g_maxChargeCurrentA, 0) +
@@ -1120,6 +1400,12 @@ void handleApiStatus() {
 }
 
 void handleApiLimits() {
+  if (server.hasArg("seasonMode")) g_seasonMode = (uint8_t)constrain(server.arg("seasonMode").toInt(), 0, 1);
+  if (server.hasArg("rainMinSoc")) g_rainMinSocPct = (uint8_t)constrain(server.arg("rainMinSoc").toInt(), 5, 95);
+  if (server.hasArg("rainDisW")) g_rainDischargePowerW = (uint16_t)constrain(server.arg("rainDisW").toInt(), 0, 4500);
+  if (server.hasArg("rainPvW")) g_rainLowPvThresholdW = (uint16_t)constrain(server.arg("rainPvW").toInt(), 0, 4500);
+  if (server.hasArg("minSocDis")) g_minSocDischargePct = (uint8_t)constrain(server.arg("minSocDis").toInt(), 0, 85);
+
   if (server.hasArg("s1En")) g_sched1.enabled = (server.arg("s1En").toInt() != 0);
   if (server.hasArg("s1Sh")) g_sched1.startHour = (uint8_t)constrain(server.arg("s1Sh").toInt(), 0, 23);
   if (server.hasArg("s1Sm")) g_sched1.startMin = (uint8_t)constrain(server.arg("s1Sm").toInt(), 0, 59);
@@ -1142,8 +1428,9 @@ void handleApiLimits() {
   if (server.hasArg("chgA")) g_maxChargeCurrentA = constrain(server.arg("chgA").toFloat(), 0.0f, 200.0f);
   if (server.hasArg("disA")) g_maxDischargeCurrentA = constrain(server.arg("disA").toFloat(), 0.0f, 200.0f);
 
+  saveSettingsToNvs();
   publishBmsToCan();
-  server.send(200, "text/plain; charset=utf-8", "Da luu 2 lich xa & khung day luoi!");
+  server.send(200, "text/plain; charset=utf-8", "Da luu cau hinh & ghi NVS!");
 }
 
 void handleApiTime() {
@@ -1167,6 +1454,7 @@ void handleApiRs485Config() {
     int fc = server.arg("rsFc").toInt();
     g_rs485FuncCode = (fc == 4) ? 4 : 3;
   }
+  saveSettingsToNvs();
   pollSenergyRs485();
   server.send(200, "text/plain; charset=utf-8", senergy.lastStatus);
 }
@@ -1178,32 +1466,105 @@ void handleApiRs485Write() {
   server.send(200, "text/plain; charset=utf-8", senergy.lastWriteResult);
 }
 
-void initWifiAndWeb() {
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+void initOta() {
+  ArduinoOTA.setHostname(MDNS_HOST);
+  ArduinoOTA.onStart([]() {
+    Serial.println("[ArduinoOTA] Bat dau cap nhat...");
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("[ArduinoOTA] Hoan tat!");
+  });
+  ArduinoOTA.onError([](ota_error_t err) {
+    Serial.printf("[ArduinoOTA] Loi: %u\n", err);
+  });
+  ArduinoOTA.begin();
+}
 
-  Serial.print("[WiFi] Dang ket noi ");
-  Serial.println(WIFI_SSID);
+void startLocalSoftAp() {
+  WiFi.softAPConfig(AP_LOCAL_IP, AP_GATEWAY_IP, AP_SUBNET_MASK);
+  bool ok = WiFi.softAP(AP_SSID, AP_PASS);
+  Serial.printf("[AP] WiFi noi bo '%s' (%s) - IP: %s\n",
+                AP_SSID, ok ? "OK" : "LOI", WiFi.softAPIP().toString().c_str());
+}
+
+void startNetworkServicesIfConnected() {
+  if (WiFi.status() == WL_CONNECTED) {
+    g_activeWifiSsid = WiFi.SSID();
+    if (!g_netServicesReady) {
+      Serial.printf("[WiFi] Ket noi '%s' thanh cong, IP: %s\n",
+                    g_activeWifiSsid.c_str(), WiFi.localIP().toString().c_str());
+      configTime(GMT_OFFSET_SEC, 0, NTP_SERVER_1, NTP_SERVER_2);
+      if (MDNS.begin(MDNS_HOST)) {
+        Serial.printf("[mDNS] http://%s.local\n", MDNS_HOST);
+      }
+      initOta();
+      g_netServicesReady = true;
+    }
+  } else {
+    g_activeWifiSsid = "";
+    g_netServicesReady = false;
+  }
+}
+
+bool tryConnectSingleWifi(const char* ssid, const char* pass, uint32_t timeoutMs) {
+  if (ssid == nullptr || strlen(ssid) == 0) return false;
+  Serial.printf("[WiFi] Thu ket noi: %s\n", ssid);
+  WiFi.disconnect(false);
+  WiFi.begin(ssid, pass);
+
   uint32_t startMs = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - startMs < 15000) {
-    delay(300);
+  while (WiFi.status() != WL_CONNECTED && millis() - startMs < timeoutMs) {
+    delay(250);
     Serial.print(".");
   }
   Serial.println();
 
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.print("[WiFi] Da ket noi IP: ");
-    Serial.println(WiFi.localIP());
-    configTime(GMT_OFFSET_SEC, 0, NTP_SERVER_1, NTP_SERVER_2);
-    if (MDNS.begin(MDNS_HOST)) {
-      Serial.printf("[mDNS] http://%s.local\n", MDNS_HOST);
+    startNetworkServicesIfConnected();
+    return true;
+  }
+  return false;
+}
+
+void maintainDualWifi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    startNetworkServicesIfConnected();
+    return;
+  }
+
+  static uint32_t lastAttemptMs = 0;
+  static uint8_t nextSlot = 0;
+  uint32_t now = millis();
+  if (lastAttemptMs != 0 && (now - lastAttemptMs < 8000)) {
+    return;
+  }
+  lastAttemptMs = now;
+
+  if (nextSlot == 0) {
+    if (!tryConnectSingleWifi(WIFI_SSID_1, WIFI_PASS_1, 7000)) {
+      nextSlot = 1;
+      tryConnectSingleWifi(WIFI_SSID_2, WIFI_PASS_2, 7000);
     }
   } else {
-    Serial.println("[WiFi] Chua ket noi duoc, se tiep tuc thu lai trong loop");
+    if (!tryConnectSingleWifi(WIFI_SSID_2, WIFI_PASS_2, 7000)) {
+      nextSlot = 0;
+      tryConnectSingleWifi(WIFI_SSID_1, WIFI_PASS_1, 7000);
+    }
+  }
+}
+
+void initWifiAndWeb() {
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
+  startLocalSoftAp();
+
+  if (!tryConnectSingleWifi(WIFI_SSID_1, WIFI_PASS_1, 7000)) {
+    tryConnectSingleWifi(WIFI_SSID_2, WIFI_PASS_2, 7000);
   }
 
   server.on("/", handleRoot);
+  server.on("/ota", handleOtaPage);
+  server.on("/ota/upload", HTTP_POST, handleOtaDone, handleOtaUpload);
   server.on("/api/status", handleApiStatus);
   server.on("/api/limits", HTTP_POST, handleApiLimits);
   server.on("/api/time", HTTP_POST, handleApiTime);
@@ -1213,13 +1574,14 @@ void initWifiAndWeb() {
 }
 
 // =========================================================================
-// 8. SETUP & LOOP CHÍNH
+// 9. SETUP & LOOP CHÍNH
 // =========================================================================
 void setup() {
   Serial.begin(115200);
   delay(300);
-  Serial.println("\n=== Senergy 4kW RS485 + 2 Lich Xa + Khung Day Luoi + 8S BMS ===");
+  Serial.println("\n=== Senergy 4kW RS485 + WiFi Noi Bo (AP) + Mua Nang/Mua + OTA ===");
 
+  loadSettingsFromNvs();
   applyRs485Baud(g_rs485Baud);
   initCanBus();
   initWifiAndWeb();
@@ -1232,19 +1594,9 @@ void setup() {
 void loop() {
   uint32_t now = millis();
   server.handleClient();
-
-  if (WiFi.status() != WL_CONNECTED) {
-    static uint32_t lastWiFiTry = 0;
-    if (now - lastWiFiTry > 10000) {
-      lastWiFiTry = now;
-      WiFi.reconnect();
-    }
-  } else {
-    static bool ntpConfigured = false;
-    if (!ntpConfigured) {
-      configTime(GMT_OFFSET_SEC, 0, NTP_SERVER_1, NTP_SERVER_2);
-      ntpConfigured = true;
-    }
+  maintainDualWifi();
+  if (WiFi.status() == WL_CONNECTED) {
+    ArduinoOTA.handle();
   }
 
   if (USE_BLE) {
@@ -1271,11 +1623,12 @@ void loop() {
   if (now - lastLogMs >= 3000) {
     lastLogMs = now;
     uint8_t slot = 0;
-    uint16_t disW = getActiveScheduledDischargeW(slot);
-    Serial.printf("IP=%s | BMS=%.2fV %.1fA SOC=%.0f%% | Lich=%u (%uW) | DayLuoi=%uW | RS485=%s\n",
-                  WiFi.localIP().toString().c_str(),
+    uint16_t disW = computeDynamicDischargePowerW(slot);
+    Serial.printf("STA=%s (%s) | AP=%s | BMS=%.2fV %.1fA SOC=%.0f%% | %s (%uW)\n",
+                  g_activeWifiSsid.length() > 0 ? g_activeWifiSsid.c_str() : "OFF",
+                  WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "0.0.0.0",
+                  WiFi.softAPIP().toString().c_str(),
                   bms.packVolt, bms.currentA, bms.socPct,
-                  slot, disW, g_gridExportLimitW,
-                  senergy.online ? "OK" : "OFF");
+                  g_activePolicyLabel.c_str(), disW);
   }
 }
