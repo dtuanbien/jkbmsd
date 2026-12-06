@@ -5,13 +5,13 @@
 #include <WebServer.h>
 #include <Preferences.h>
 #include <Update.h>
-#include <ModbusMaster.h>
 
 // --- Cau hinh chan UART & RS485 ---
-#define RS485_RX_PIN 26
-#define RS485_TX_PIN 27
+#define RS485_TX_PIN 26
+#define RS485_RX_PIN 27
 #define BMS_RX_PIN   16
 #define BMS_TX_PIN   17
+#define SENERGY_ID   1
 
 // --- Wi-Fi mac dinh & AP du phong ---
 static const char* DEFAULT_WIFI_SSID = "TUAN BIEN";
@@ -21,7 +21,6 @@ static const char* AP_PASS           = "12345678";
 
 Preferences prefs;
 WebServer server(80);
-ModbusMaster node;
 
 String wifiSsid = DEFAULT_WIFI_SSID;
 String wifiPass = DEFAULT_WIFI_PASS;
@@ -42,8 +41,6 @@ float gridFreqHz = 50.0f;
 float loadPowerW = 0.0f;
 float loadCurrA  = 0.0f;
 float invTempC   = 0.0f;
-float gridBuyKwh = 0.0f;
-float loadDayKwh = 0.0f;
 
 // --- Bien du lieu JK-BMS 8S ---
 const float PACK_CAPACITY_AH = 280.0f;
@@ -58,7 +55,7 @@ bool  bmsDischgOn = true;
 bool  bmsOnline   = false;
 unsigned long lastBmsOkMs = 0;
 
-// --- Frame hoi JK-BMS RS485/UART Modbus-like (0x10 Read All) ---
+// --- Frame hoi JK-BMS ---
 const uint8_t JK_REQ_FRAME[21] = {
   0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
   0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -66,19 +63,66 @@ const uint8_t JK_REQ_FRAME[21] = {
 };
 
 // ============================================================================
-// DOC MODBUS SENERGY 4KW
+// MODBUS RTU FUNCTION 0x03 (KHONG CAN THU VIEN NGOAI)
 // ============================================================================
-bool readHoldingBlock(uint16_t startReg, uint16_t count, uint16_t* dest) {
-  rs485TxCount++;
-  uint8_t res = node.readHoldingRegisters(startReg, count);
-  if (res == node.ku8MBSuccess) {
-    rs485OkCount++;
-    for (uint16_t i = 0; i < count; i++) {
-      dest[i] = node.getResponseBuffer(i);
+uint16_t modbusCrc16(const uint8_t* buf, size_t len) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= buf[i];
+    for (int b = 0; b < 8; b++) {
+      if (crc & 0x0001) {
+        crc >>= 1;
+        crc ^= 0xA001;
+      } else {
+        crc >>= 1;
+      }
     }
-    return true;
   }
-  return false;
+  return crc;
+}
+
+bool readHoldingBlock(uint16_t startReg, uint16_t count, uint16_t* dest) {
+  if (count == 0 || count > 32) return false;
+  rs485TxCount++;
+
+  uint8_t req[8];
+  req[0] = SENERGY_ID;
+  req[1] = 0x03; // Read Holding Registers
+  req[2] = (uint8_t)((startReg >> 8) & 0xFF);
+  req[3] = (uint8_t)(startReg & 0xFF);
+  req[4] = (uint8_t)((count >> 8) & 0xFF);
+  req[5] = (uint8_t)(count & 0xFF);
+  uint16_t crc = modbusCrc16(req, 6);
+  req[6] = (uint8_t)(crc & 0xFF);
+  req[7] = (uint8_t)((crc >> 8) & 0xFF);
+
+  while (Serial1.available()) Serial1.read();
+  Serial1.write(req, sizeof(req));
+  Serial1.flush();
+
+  const size_t expectedLen = 5 + (size_t)count * 2;
+  uint8_t resp[80];
+  size_t idx = 0;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 250 && idx < expectedLen && idx < sizeof(resp)) {
+    if (Serial1.available()) {
+      resp[idx++] = (uint8_t)Serial1.read();
+    }
+  }
+
+  if (idx < expectedLen) return false;
+  if (resp[0] != SENERGY_ID || resp[1] != 0x03 || resp[2] != (uint8_t)(count * 2)) return false;
+
+  uint16_t rxCrc = ((uint16_t)resp[expectedLen - 1] << 8) | resp[expectedLen - 2];
+  uint16_t calcCrc = modbusCrc16(resp, expectedLen - 2);
+  if (rxCrc != calcCrc) return false;
+
+  for (uint16_t i = 0; i < count; i++) {
+    dest[i] = ((uint16_t)resp[3 + i * 2] << 8) | resp[4 + i * 2];
+  }
+
+  rs485OkCount++;
+  return true;
 }
 
 void pollSenergyInverter() {
@@ -86,7 +130,6 @@ void pollSenergyInverter() {
   if (readHoldingBlock(0x1300, 16, buf)) {
     memcpy(raw1300, buf, sizeof(raw1300));
 
-    // Anh xa du lieu van hanh tu block 0x1300
     int16_t signedGridW = (int16_t)raw1300[1];
     gridPowerW = (float)signedGridW;
     pvCurrA    = raw1300[9] * 0.01f;
@@ -97,7 +140,6 @@ void pollSenergyInverter() {
     }
   }
 
-  // Doc them dai thanh ghi phu 0x2000..0x2010
   uint16_t aux[17];
   if (readHoldingBlock(0x2000, 17, aux)) {
     reg2000 = aux[0];
@@ -136,11 +178,10 @@ void pollJkBms() {
     return;
   }
 
-  // Phan tich cac tag du lieu JK-BMS
   size_t pos = 11;
   while (pos + 2 < idx - 4) {
     uint8_t tag = rx[pos++];
-    if (tag == 0x79) { // Dien ap tung cell
+    if (tag == 0x79) {
       uint8_t bytesLen = rx[pos++];
       uint8_t numCells = bytesLen / 3;
       for (uint8_t c = 0; c < numCells && pos + 2 < idx; c++) {
@@ -151,36 +192,35 @@ void pollJkBms() {
         }
         pos += 3;
       }
-    } else if (tag == 0x80 || tag == 0x81 || tag == 0x82) { // Nhiet do
+    } else if (tag == 0x80 || tag == 0x81 || tag == 0x82) {
       uint16_t rawT = ((uint16_t)rx[pos] << 8) | rx[pos + 1];
       if (tag == 0x82) {
         batTempC = (rawT > 100) ? (100.0f - (float)rawT) : (float)rawT;
       }
       pos += 2;
-    } else if (tag == 0x83) { // Tong dien ap pack (0.01V)
+    } else if (tag == 0x83) {
       uint16_t rawV = ((uint16_t)rx[pos] << 8) | rx[pos + 1];
       batVoltV = rawV * 0.01f;
       pos += 2;
-    } else if (tag == 0x84) { // Dong dien pack
+    } else if (tag == 0x84) {
       uint16_t rawI = ((uint16_t)rx[pos] << 8) | rx[pos + 1];
       float amps = (rawI & 0x7FFF) * 0.01f;
-      // Bit cao = 1 la dang sac (+), = 0 la dang xa (-)
       batCurrA = (rawI & 0x8000) ? amps : -amps;
       batPowerW = batVoltV * batCurrA;
       pos += 2;
-    } else if (tag == 0x85) { // SOC %
+    } else if (tag == 0x85) {
       batSocPct = rx[pos++];
-    } else if (tag == 0x86) { // So cam bien nhiet
+    } else if (tag == 0x86) {
       pos += 1;
-    } else if (tag == 0x87) { // Chu ky
+    } else if (tag == 0x87) {
       pos += 2;
-    } else if (tag == 0x89) { // Tong dung luong chu ky
+    } else if (tag == 0x89) {
       pos += 4;
-    } else if (tag == 0x8A) { // Tong so cell
+    } else if (tag == 0x8A) {
       pos += 2;
-    } else if (tag == 0x8B) { // Canh bao
+    } else if (tag == 0x8B) {
       pos += 2;
-    } else if (tag == 0x8C) { // Trang thai MOS sac/xa
+    } else if (tag == 0x8C) {
       uint16_t st = ((uint16_t)rx[pos] << 8) | rx[pos + 1];
       bmsChargeOn = (st & 0x0001) != 0;
       bmsDischgOn = (st & 0x0002) != 0;
@@ -402,8 +442,6 @@ void setup() {
   wifiPass = prefs.getString("pass", DEFAULT_WIFI_PASS);
 
   Serial1.begin(9600, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  node.begin(1, Serial1);
-
   Serial2.begin(115200, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
 
   WiFi.mode(WIFI_AP_STA);
@@ -467,7 +505,6 @@ void loop() {
     pollJkBms();
   }
 
-  // Tu dong ket noi lai Wi-Fi neu mat song
   static unsigned long lastWifiCheckMs = 0;
   if (millis() - lastWifiCheckMs >= 15000) {
     lastWifiCheckMs = millis();
