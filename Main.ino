@@ -75,7 +75,7 @@ static uint32_t g_manualBaseMs = 0;
 // Cấu hình BLE JK-BMS B1A8S10P
 static const bool USE_BLE = true;
 static const char* JK_BLE_NAME_FILTER = "JK";
-static const char* JK_BLE_MAC_TARGET = "";
+static const char* JK_BLE_MAC_TARGET = "c8:47:80:10:79:7a";
 static BLEUUID JK_SERVICE_UUID("0000ffe0-0000-1000-8000-00805f9b34fb");
 static BLEUUID JK_NOTIFY_CHAR_UUID("0000ffe1-0000-1000-8000-00805f9b34fb");
 
@@ -151,6 +151,7 @@ static BLEClient* bleClient = nullptr;
 static BLERemoteCharacteristic* notifyChar = nullptr;
 static bool doConnect = false;
 static bool bleConnected = false;
+static volatile bool bleScanning = false;
 
 static uint8_t rxBuf[512];
 static size_t rxLen = 0;
@@ -752,10 +753,11 @@ static void onJkBleNotify(BLERemoteCharacteristic* pChar, uint8_t* pData, size_t
   feedJkBytes(pData, length);
 }
 
-class JkScanCallbacks : public BLEAdvertisedDeviceCallbacks {
-  void onResult(BLEAdvertisedDevice advertisedDevice) override {
-    String name = advertisedDevice.getName().c_str();
-    String addr = advertisedDevice.getAddress().toString().c_str();
+class JkScanCallbacks : public BLEScanCallbacks {
+  void onResult(BLEAdvertisedDevice* advertisedDevice) override {
+    if (advertisedDevice == nullptr) return;
+    String name = advertisedDevice->getName().c_str();
+    String addr = advertisedDevice->getAddress().toString().c_str();
     addr.toLowerCase();
     String targetMac = String(JK_BLE_MAC_TARGET);
     targetMac.toLowerCase();
@@ -764,10 +766,16 @@ class JkScanCallbacks : public BLEAdvertisedDeviceCallbacks {
     bool matchName = (strlen(JK_BLE_NAME_FILTER) > 0 && name.indexOf(JK_BLE_NAME_FILTER) >= 0);
 
     if (matchMac || matchName) {
-      targetDevice = new BLEAdvertisedDevice(advertisedDevice);
+      targetDevice = new BLEAdvertisedDevice(*advertisedDevice);
       doConnect = true;
+      bleScanning = false;
       BLEDevice::getScan()->stop();
     }
+  }
+
+  void onScanEnd(BLEScanResults results) override {
+    (void)results;
+    bleScanning = false;
   }
 };
 
@@ -775,6 +783,13 @@ class JkClientCallbacks : public BLEClientCallbacks {
   void onConnect(BLEClient* pclient) override { (void)pclient; bleConnected = true; }
   void onDisconnect(BLEClient* pclient) override { (void)pclient; bleConnected = false; notifyChar = nullptr; }
 };
+
+static void startJkBleScan(uint32_t durationSec = 5) {
+  BLEScan* pScan = BLEDevice::getScan();
+  if (pScan == nullptr) return;
+  bleScanning = true;
+  pScan->start(durationSec, false);
+}
 
 bool connectToJkBle() {
   if (targetDevice == nullptr) return false;
@@ -810,7 +825,7 @@ void initJkBle() {
   pScan->setActiveScan(true);
   pScan->setInterval(1349);
   pScan->setWindow(449);
-  pScan->start(5, false);
+  startJkBleScan(5);
 }
 
 bool initCanBus() {
@@ -1603,10 +1618,10 @@ void loop() {
     if (doConnect) {
       doConnect = false;
       if (!connectToJkBle()) {
-        BLEDevice::getScan()->start(5, false);
+        startJkBleScan(5);
       }
-    } else if (!bleConnected && !BLEDevice::getScan()->isScanning()) {
-      BLEDevice::getScan()->start(5, false);
+    } else if (!bleConnected && !bleScanning) {
+      startJkBleScan(5);
     }
   }
 
