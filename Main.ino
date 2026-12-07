@@ -5,17 +5,11 @@
 #include <ArduinoOTA.h>
 #include <Update.h>
 #include <Preferences.h>
-#include <BLEDevice.h>
-#include <BLEUtils.h>
-#include <BLEScan.h>
-#include <BLEAdvertisedDevice.h>
-#include <BLEClient.h>
-#include <BLERemoteCharacteristic.h>
 #include <time.h>
 #include "driver/twai.h"
 
 // =========================================================================
-// 1. CẤU HÌNH WIFI CHÍNH, WIFI PHỤ, WIFI NỘI BỘ (AP), PIN 8S, RS485 & CAN
+// 1. CẤU HÌNH WIFI CHÍNH, WIFI PHỤ, WIFI NỘI BỘ (AP), PIN 8S, BMS 485, RS485 & CAN
 // =========================================================================
 static const char* WIFI_SSID_1 = "TUAN BIEN";
 static const char* WIFI_PASS_1 = "76767676";
@@ -72,12 +66,12 @@ static uint8_t g_manualHour = 0;
 static uint8_t g_manualMin = 0;
 static uint32_t g_manualBaseMs = 0;
 
-// Cấu hình BLE JK-BMS B1A8S10P
-static const bool USE_BLE = true;
-static const char* JK_BLE_NAME_FILTER = "JK";
-static const char* JK_BLE_MAC_TARGET = "c8:47:80:10:79:7a";
-static BLEUUID JK_SERVICE_UUID("0000ffe0-0000-1000-8000-00805f9b34fb");
-static BLEUUID JK_NOTIFY_CHAR_UUID("0000ffe1-0000-1000-8000-00805f9b34fb");
+// Cấu hình 485 / UART giao tiếp JK-BMS trên chân 16 (RX) & 17 (TX) (dùng Serial1)
+static const int BMS_485_RX_PIN = 16;
+static const int BMS_485_TX_PIN = 17;
+static const int BMS_485_DE_RE_PIN = -1;
+static const uint32_t BMS_485_BAUD = 115200;
+static const uint32_t BMS_485_REQ_INTERVAL_MS = 2000;
 
 // Cấu hình RS485 giao tiếp biến tần Senergy 4kW (dùng Serial2)
 static const int RS485_RX_PIN = 26;
@@ -115,6 +109,7 @@ struct BmsTelemetry {
   float temp2C = 25.0f;
   uint16_t alarms = 0;
   uint32_t lastUpdateMs = 0;
+  uint32_t rxFrameCount = 0;
 };
 
 struct SenergyTelemetry {
@@ -146,16 +141,10 @@ SenergyTelemetry senergy;
 WebServer server(80);
 Preferences prefs;
 
-static BLEAdvertisedDevice* targetDevice = nullptr;
-static BLEClient* bleClient = nullptr;
-static BLERemoteCharacteristic* notifyChar = nullptr;
-static bool doConnect = false;
-static bool bleConnected = false;
-static volatile bool bleScanning = false;
-
 static uint8_t rxBuf[512];
 static size_t rxLen = 0;
 static bool twaiStarted = false;
+static uint32_t lastBmsReqMs = 0;
 static uint32_t lastCanTxMs = 0;
 static uint32_t lastRs485PollMs = 0;
 static uint32_t lastLogMs = 0;
@@ -340,7 +329,7 @@ uint16_t computeDynamicDischargePowerW(uint8_t &activeSlotOut) {
 }
 
 // =========================================================================
-// 5. MODBUS RTU CRC16 & GIAO TIẾP RS485 SENERGY 4KW
+// 5. MODBUS RTU CRC16 & GIAO TIẾP RS485 SENERGY 4KW (SERIAL2: 26/27)
 // =========================================================================
 uint16_t modbusCrc16(const uint8_t* buf, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -543,75 +532,8 @@ void applyRs485Baud(uint32_t newBaud) {
 }
 
 // =========================================================================
-// 6. LOGIC GIỚI HẠN SẠC / XẢ / ĐẨY LƯỚI & PHÂN TÍCH JK-BMS (0x4E 0x57)
+// 6. GIAO TIẾP JK-BMS QUA 485 / UART CHÂN 16 (RX) & 17 (TX) (SERIAL1)
 // =========================================================================
-void computeInverterLimits(float &reqChargeV, float &reqDischargeV,
-                           float &reqChargeA, float &reqDischargeA,
-                           uint8_t &reportedSoc, uint16_t &statusFlags,
-                           uint16_t &effectiveDischW) {
-  statusFlags = 0;
-
-  if (!bms.valid || (millis() - bms.lastUpdateMs > 15000)) {
-    reqChargeV = 27.2f;
-    reqDischargeV = 24.0f;
-    reqChargeA = 0.0f;
-    reqDischargeA = 0.0f;
-    effectiveDischW = 0;
-    reportedSoc = 50;
-    statusFlags |= 0x01;
-    g_activePolicyLabel = "Mat du lieu BMS -> An toan";
-    return;
-  }
-
-  uint8_t activeSlot = 0;
-  uint16_t targetDischW = computeDynamicDischargePowerW(activeSlot);
-
-  if (g_gridExportLimitW > 0 && senergy.online && senergy.gridPowerW > (float)g_gridExportLimitW) {
-    float excessW = senergy.gridPowerW - (float)g_gridExportLimitW;
-    targetDischW = (excessW >= targetDischW) ? 0 : (uint16_t)((float)targetDischW - excessW);
-    statusFlags |= 0x08;
-  }
-
-  effectiveDischW = targetDischW;
-  reqChargeV = g_chargeTargetVolt;
-  reqDischargeV = g_dischargeCutoffVolt;
-  reqChargeA = g_maxChargeCurrentA;
-  reqDischargeA = g_maxDischargeCurrentA;
-
-  if (bms.packVolt > 15.0f) {
-    float maxBySchedA = (float)targetDischW / bms.packVolt;
-    if (reqDischargeA > maxBySchedA) {
-      reqDischargeA = maxBySchedA;
-    }
-  }
-
-  if (g_opMode == 1 && bms.socPct < 25.0f) {
-    reqDischargeA = min(reqDischargeA, 15.0f);
-  }
-
-  float cellDiff = bms.maxCellV - bms.minCellV;
-  if (bms.maxCellV >= g_chargeTargetVolt / CELL_COUNT + 0.12f) {
-    reqChargeA = 0.0f;
-    statusFlags |= 0x02;
-  } else if (bms.maxCellV >= 3.45f) {
-    reqChargeA = min(reqChargeA, 20.0f);
-  } else if (cellDiff > 0.08f) {
-    reqChargeA = min(reqChargeA, 30.0f);
-  }
-
-  if (bms.minCellV <= 2.80f) {
-    reqDischargeA = 0.0f;
-    statusFlags |= 0x04;
-  } else if (bms.minCellV <= 2.95f) {
-    reqDischargeA = min(reqDischargeA, 30.0f);
-  }
-
-  int socInt = (int)roundf(constrain(bms.socPct, 0.0f, 100.0f));
-  if (socInt >= 100 && bms.maxCellV < 3.45f) socInt = 99;
-  if (bms.maxCellV >= 3.45f && bms.currentA >= -2.0f && bms.currentA <= 5.0f) socInt = 100;
-  reportedSoc = (uint8_t)constrain(socInt, 0, 100);
-}
-
 static inline uint16_t readU16BE(const uint8_t* p) {
   return (uint16_t)((uint16_t)p[0] << 8) | (uint16_t)p[1];
 }
@@ -712,6 +634,7 @@ void parseJkFrame(const uint8_t* frame, size_t len) {
   bms.powerW = bms.packVolt * bms.currentA;
   bms.valid = true;
   bms.lastUpdateMs = millis();
+  bms.rxFrameCount++;
 }
 
 void feedJkBytes(const uint8_t* data, size_t len) {
@@ -744,88 +667,116 @@ void feedJkBytes(const uint8_t* data, size_t len) {
   }
 }
 
-// =========================================================================
-// 7. BLE CLIENT JK-BMS & CAN BUS (SN65HVD230)
-// =========================================================================
-static void onJkBleNotify(BLERemoteCharacteristic* pChar, uint8_t* pData, size_t length, bool isNotify) {
-  (void)pChar;
-  (void)isNotify;
-  feedJkBytes(pData, length);
+void initBms485Serial() {
+  if (BMS_485_DE_RE_PIN >= 0) {
+    pinMode(BMS_485_DE_RE_PIN, OUTPUT);
+    digitalWrite(BMS_485_DE_RE_PIN, LOW);
+  }
+  Serial1.begin(BMS_485_BAUD, SERIAL_8N1, BMS_485_RX_PIN, BMS_485_TX_PIN);
 }
 
-class JkScanCallbacks : public BLEScanCallbacks {
-  void onResult(BLEAdvertisedDevice* advertisedDevice) override {
-    if (advertisedDevice == nullptr) return;
-    String name = advertisedDevice->getName().c_str();
-    String addr = advertisedDevice->getAddress().toString().c_str();
-    addr.toLowerCase();
-    String targetMac = String(JK_BLE_MAC_TARGET);
-    targetMac.toLowerCase();
+void requestJkBmsPoll() {
+  static const uint8_t reqCmd[] = {
+    0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
+    0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x68, 0x00, 0x00, 0x01, 0x29
+  };
+  if (BMS_485_DE_RE_PIN >= 0) {
+    digitalWrite(BMS_485_DE_RE_PIN, HIGH);
+    delayMicroseconds(100);
+  }
+  Serial1.write(reqCmd, sizeof(reqCmd));
+  Serial1.flush();
+  if (BMS_485_DE_RE_PIN >= 0) {
+    digitalWrite(BMS_485_DE_RE_PIN, LOW);
+  }
+}
 
-    bool matchMac = (targetMac.length() > 0 && addr == targetMac);
-    bool matchName = (strlen(JK_BLE_NAME_FILTER) > 0 && name.indexOf(JK_BLE_NAME_FILTER) >= 0);
+void pollBms485Serial() {
+  uint8_t tmp[128];
+  size_t n = 0;
+  while (Serial1.available() > 0 && n < sizeof(tmp)) {
+    tmp[n++] = (uint8_t)Serial1.read();
+  }
+  if (n > 0) {
+    feedJkBytes(tmp, n);
+  }
 
-    if (matchMac || matchName) {
-      targetDevice = new BLEAdvertisedDevice(*advertisedDevice);
-      doConnect = true;
-      bleScanning = false;
-      BLEDevice::getScan()->stop();
+  uint32_t now = millis();
+  if (now - lastBmsReqMs >= BMS_485_REQ_INTERVAL_MS) {
+    lastBmsReqMs = now;
+    requestJkBmsPoll();
+  }
+}
+
+// =========================================================================
+// 7. LOGIC GIỚI HẠN SẠC / XẢ / ĐẨY LƯỚI & CAN BUS (SN65HVD230)
+// =========================================================================
+void computeInverterLimits(float &reqChargeV, float &reqDischargeV,
+                           float &reqChargeA, float &reqDischargeA,
+                           uint8_t &reportedSoc, uint16_t &statusFlags,
+                           uint16_t &effectiveDischW) {
+  statusFlags = 0;
+
+  if (!bms.valid || (millis() - bms.lastUpdateMs > 15000)) {
+    reqChargeV = 27.2f;
+    reqDischargeV = 24.0f;
+    reqChargeA = 0.0f;
+    reqDischargeA = 0.0f;
+    effectiveDischW = 0;
+    reportedSoc = 50;
+    statusFlags |= 0x01;
+    g_activePolicyLabel = "Mat du lieu BMS (485) -> An toan";
+    return;
+  }
+
+  uint8_t activeSlot = 0;
+  uint16_t targetDischW = computeDynamicDischargePowerW(activeSlot);
+
+  if (g_gridExportLimitW > 0 && senergy.online && senergy.gridPowerW > (float)g_gridExportLimitW) {
+    float excessW = senergy.gridPowerW - (float)g_gridExportLimitW;
+    targetDischW = (excessW >= targetDischW) ? 0 : (uint16_t)((float)targetDischW - excessW);
+    statusFlags |= 0x08;
+  }
+
+  effectiveDischW = targetDischW;
+  reqChargeV = g_chargeTargetVolt;
+  reqDischargeV = g_dischargeCutoffVolt;
+  reqChargeA = g_maxChargeCurrentA;
+  reqDischargeA = g_maxDischargeCurrentA;
+
+  if (bms.packVolt > 15.0f) {
+    float maxBySchedA = (float)targetDischW / bms.packVolt;
+    if (reqDischargeA > maxBySchedA) {
+      reqDischargeA = maxBySchedA;
     }
   }
 
-  void onScanEnd(BLEScanResults results) override {
-    (void)results;
-    bleScanning = false;
+  if (g_opMode == 1 && bms.socPct < 25.0f) {
+    reqDischargeA = min(reqDischargeA, 15.0f);
   }
-};
 
-class JkClientCallbacks : public BLEClientCallbacks {
-  void onConnect(BLEClient* pclient) override { (void)pclient; bleConnected = true; }
-  void onDisconnect(BLEClient* pclient) override { (void)pclient; bleConnected = false; notifyChar = nullptr; }
-};
-
-static void startJkBleScan(uint32_t durationSec = 5) {
-  BLEScan* pScan = BLEDevice::getScan();
-  if (pScan == nullptr) return;
-  bleScanning = true;
-  pScan->start(durationSec, false);
-}
-
-bool connectToJkBle() {
-  if (targetDevice == nullptr) return false;
-  if (bleClient == nullptr) {
-    bleClient = BLEDevice::createClient();
-    bleClient->setClientCallbacks(new JkClientCallbacks());
+  float cellDiff = bms.maxCellV - bms.minCellV;
+  if (bms.maxCellV >= g_chargeTargetVolt / CELL_COUNT + 0.12f) {
+    reqChargeA = 0.0f;
+    statusFlags |= 0x02;
+  } else if (bms.maxCellV >= 3.45f) {
+    reqChargeA = min(reqChargeA, 20.0f);
+  } else if (cellDiff > 0.08f) {
+    reqChargeA = min(reqChargeA, 30.0f);
   }
-  if (!bleClient->connect(targetDevice)) {
-    delete targetDevice;
-    targetDevice = nullptr;
-    return false;
-  }
-  BLERemoteService* pSvc = bleClient->getService(JK_SERVICE_UUID);
-  if (pSvc == nullptr) { bleClient->disconnect(); return false; }
-  notifyChar = pSvc->getCharacteristic(JK_NOTIFY_CHAR_UUID);
-  if (notifyChar == nullptr) { bleClient->disconnect(); return false; }
-  if (notifyChar->canNotify()) notifyChar->registerForNotify(onJkBleNotify);
-  if (notifyChar->canWrite() || notifyChar->canWriteNoResponse()) {
-    const uint8_t reqCmd[] = {
-      0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
-      0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x68, 0x00, 0x00, 0x01, 0x29
-    };
-    notifyChar->writeValue((uint8_t*)reqCmd, sizeof(reqCmd), false);
-  }
-  return true;
-}
 
-void initJkBle() {
-  BLEDevice::init("ESP32_Senergy4K_OTA");
-  BLEScan* pScan = BLEDevice::getScan();
-  pScan->setAdvertisedDeviceCallbacks(new JkScanCallbacks());
-  pScan->setActiveScan(true);
-  pScan->setInterval(1349);
-  pScan->setWindow(449);
-  startJkBleScan(5);
+  if (bms.minCellV <= 2.80f) {
+    reqDischargeA = 0.0f;
+    statusFlags |= 0x04;
+  } else if (bms.minCellV <= 2.95f) {
+    reqDischargeA = min(reqDischargeA, 30.0f);
+  }
+
+  int socInt = (int)roundf(constrain(bms.socPct, 0.0f, 100.0f));
+  if (socInt >= 100 && bms.maxCellV < 3.45f) socInt = 99;
+  if (bms.maxCellV >= 3.45f && bms.currentA >= -2.0f && bms.currentA <= 5.0f) socInt = 100;
+  reportedSoc = (uint8_t)constrain(socInt, 0, 100);
 }
 
 bool initCanBus() {
@@ -949,8 +900,8 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
   <div class="grid">
     <div class="card">
-      <h2>Pin 8S 280Ah (JK-BMS B1A8S10P)</h2>
-      <div class="kv"><span>Trang thai BLE:</span><span id="bms_st" class="val err">Dang quet...</span></div>
+      <h2>Pin 8S 280Ah (BMS 485 RX16/TX17)</h2>
+      <div class="kv"><span>Trang thai BMS 485:</span><span id="bms_st" class="val err">Cho du lieu RX16...</span></div>
       <div class="kv"><span>Dien ap pack:</span><span id="bms_v" class="val">-- V</span></div>
       <div class="kv"><span>Dong dien (+Sac / -Xa):</span><span id="bms_i" class="val">-- A</span></div>
       <div class="kv"><span>Cong suat pin:</span><span id="bms_p" class="val">-- W</span></div>
@@ -1086,7 +1037,7 @@ async function refreshData(){
     const b = d.bms, s = d.senergy, c = d.config, t = d.time, w = d.wifi;
 
     const bst = document.getElementById('bms_st');
-    bst.textContent = b.valid ? 'Da ket noi (OK)' : 'Dang cho du lieu';
+    bst.textContent = b.valid ? ('485 OK #' + b.frames) : 'Cho du lieu RX16...';
     bst.className = 'val ' + (b.valid ? 'ok' : 'err');
     document.getElementById('bms_v').textContent = b.packV.toFixed(2) + ' V';
     document.getElementById('bms_i').textContent = b.currA.toFixed(2) + ' A';
@@ -1359,6 +1310,7 @@ void handleApiStatus() {
           ",\"ntp\":" + String(ntpOk ? "true" : "false") +
           ",\"h\":" + String(h) + ",\"m\":" + String(m) + "},";
   json += "\"bms\":{\"valid\":" + String(bms.valid ? "true" : "false") +
+          ",\"frames\":" + String(bms.rxFrameCount) +
           ",\"packV\":" + String(bms.packVolt, 2) +
           ",\"currA\":" + String(bms.currentA, 2) +
           ",\"pwrW\":" + String(bms.powerW, 1) +
@@ -1594,16 +1546,13 @@ void initWifiAndWeb() {
 void setup() {
   Serial.begin(115200);
   delay(300);
-  Serial.println("\n=== Senergy 4kW RS485 + WiFi Noi Bo (AP) + Mua Nang/Mua + OTA ===");
+  Serial.println("\n=== Senergy 4kW RS485 + BMS 485 (16/17) + WiFi Noi Bo (AP) + OTA ===");
 
   loadSettingsFromNvs();
+  initBms485Serial();
   applyRs485Baud(g_rs485Baud);
   initCanBus();
   initWifiAndWeb();
-
-  if (USE_BLE) {
-    initJkBle();
-  }
 }
 
 void loop() {
@@ -1614,16 +1563,7 @@ void loop() {
     ArduinoOTA.handle();
   }
 
-  if (USE_BLE) {
-    if (doConnect) {
-      doConnect = false;
-      if (!connectToJkBle()) {
-        startJkBleScan(5);
-      }
-    } else if (!bleConnected && !bleScanning) {
-      startJkBleScan(5);
-    }
-  }
+  pollBms485Serial();
 
   if (now - lastRs485PollMs >= 1500) {
     lastRs485PollMs = now;
@@ -1639,11 +1579,12 @@ void loop() {
     lastLogMs = now;
     uint8_t slot = 0;
     uint16_t disW = computeDynamicDischargePowerW(slot);
-    Serial.printf("STA=%s (%s) | AP=%s | BMS=%.2fV %.1fA SOC=%.0f%% | %s (%uW)\n",
+    Serial.printf("STA=%s (%s) | AP=%s | BMS485=%.2fV %.1fA SOC=%.0f%% (#%lu) | %s (%uW)\n",
                   g_activeWifiSsid.length() > 0 ? g_activeWifiSsid.c_str() : "OFF",
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "0.0.0.0",
                   WiFi.softAPIP().toString().c_str(),
                   bms.packVolt, bms.currentA, bms.socPct,
+                  (unsigned long)bms.rxFrameCount,
                   g_activePolicyLabel.c_str(), disW);
   }
 }
