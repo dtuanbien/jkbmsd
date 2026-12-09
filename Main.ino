@@ -34,7 +34,7 @@ const unsigned long CAN_MS  = 500;
 
 #define CAN_TX_PIN    GPIO_NUM_21
 #define CAN_RX_PIN    GPIO_NUM_22
-#define CAN_BAUD_KBPS 250
+#define CAN_BAUD_KBPS 500
 
 #define REG_CHARGE_VOLT_X10 0x0105
 #define REG_CHARGE_AH       0x0106
