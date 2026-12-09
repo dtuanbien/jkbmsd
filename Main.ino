@@ -19,7 +19,7 @@ const char* DEFAULT_WIFI_PASS = "76767676";
 const char* AP_SSID = "ESP32_SolarBMS";
 const char* AP_PASS = "12345678";
 
-const unsigned long POLL_MS = 6000;
+const unsigned long POLL_MS = 3000;
 const unsigned long CAN_MS  = 500;
 
 // ==========================================
@@ -83,7 +83,7 @@ struct SystemState {
   float batA = 0.0f;
   float batChgKwhToday = 0.0f;
   float batDisKwhToday = 0.0f;
-  bool  invertBatSign = true;
+  bool  invertBatSign = false;
   int   soc = 0;
   float cellV[8] = {0};
   float cellMinV = 0.0f;
@@ -655,7 +655,7 @@ void loadChargeSettingsFromFlash() {
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
   st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
-  st.invertBatSign  = prefs.getBool("inv_sign", true);
+  st.invertBatSign  = prefs.getBool("inv_sign", false);
   st.acChargeEnabled = prefs.getBool("ac_chg", false);
   st.pvKwhToday      = prefs.getFloat("pv_kwh", 0.0f);
   st.gridBuyKwhToday = prefs.getFloat("buy_kwh", 0.0f);
@@ -1024,8 +1024,10 @@ void sendMainPageStream() {
   html += F("<title>Senergy 4kW & JK-BMS</title>");
   html += F("<style>");
   html += F("*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:12px;max-width:680px;margin-inline:auto}");
-  html += F(".top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}");
-  html += ".ac-btn{padding:9px 14px;border-radius:10px;border:0;font-weight:700;font-size:13px;color:#fff;cursor:pointer;background:" + String(st.acChargeEnabled ? "#16a34a" : "#2563eb") + "}";
+  html += F(".top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}");
+  html += F(".top-btns{display:flex;gap:8px;align-items:center}");
+  html += ".ac-btn{padding:9px 12px;border-radius:10px;border:0;font-weight:700;font-size:12px;color:#fff;cursor:pointer;background:" + String(st.acChargeEnabled ? "#16a34a" : "#2563eb") + "}";
+  html += F(".inv-btn{padding:9px 12px;border-radius:10px;border:1px solid #33486e;font-weight:700;font-size:12px;color:#e2e8f0;background:#111c33;cursor:pointer}");
   html += F(".clk{background:#111c33;border:1px solid #24365c;padding:7px 11px;border-radius:10px;font-size:12px;font-weight:700;color:#cbd5e1}");
   html += F(".dash{display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:8px;margin-bottom:6px}");
   html += F(".col{display:flex;flex-direction:column;gap:8px}");
@@ -1066,14 +1068,18 @@ void sendMainPageStream() {
   html += F(".raw-box{background:#070d1a;border:1px dashed #33486e;border-radius:10px;padding:8px 10px;margin-top:7px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd5e1;line-height:1.5;word-break:break-word}");
   html += F(".row{display:flex;justify-content:space-between;align-items:center;margin:8px 0;gap:8px;font-size:13px}");
   html += F(".sec-title{display:block;color:#38bdf8;margin:11px 0 5px 0;font-weight:700;font-size:13px}");
-  html += F("input[type='number'],input[type='text']{width:96px;padding:6px 8px;border-radius:7px;border:1px solid #3b4d70;background:#070d1a;color:#fff}");
-  html += F("input[type='range']{flex:1;accent-color:#38bdf8}input[type='checkbox']{width:18px;height:18px}");
+  html += F("input[type='number'],input[type='text']{width:104px;padding:6px 8px;border-radius:7px;border:1px solid #3b4d70;background:#070d1a;color:#fff;text-align:right}");
+  html += F("input[type='text']{text-align:left}input[type='checkbox']{width:18px;height:18px}");
   html += F("a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:10px 12px;border-radius:9px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:9px;cursor:pointer}");
   html += F("a.sec{background:#334155}");
   html += F("</style></head><body>");
 
-  html += "<div class='top'><form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" +
-          String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form><div class='clk'>● " + String(clockBuf) + "</div></div>";
+  html += "<div class='top'><div class='top-btns'>"
+          "<form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" +
+          String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form>"
+          "<form method='POST' action='/toggle-inv' style='margin:0'><button class='inv-btn' type='submit'>" +
+          String(st.invertBatSign ? "↕ Đảo dòng: BẬT" : "↕ Đảo dòng: TẮT") + "</button></form>"
+          "</div><div class='clk'>● " + String(clockBuf) + "</div></div>";
 
   html += "<div class='dash'><div class='col'>"
           "<div class='mcard r-red'><div class='v-lg'>" + String(st.gridV, 0) + " V</div><div class='v-sm'>Điện áp lưới</div></div>"
@@ -1096,10 +1102,10 @@ void sendMainPageStream() {
 
   html += F("<div class='link-dots'>:<br>:</div>");
 
-  html += "<div class='bat-panel'><div class='bat-hdr'>🔋 " + String(std::fabs(st.batW), 0) + " W</div>"
+  html += "<div class='bat-panel'><div class='bat-hdr'>🔋 " + String(st.batW, 0) + " W</div>"
           "<div class='bat-3'>"
           "<div><div class='b-cyan'>" + String(st.batV, 2) + " V</div><div class='v-sm'>ĐIỆN ÁP</div>"
-          "<div class='b-grn' style='margin-top:8px'>" + String(std::fabs(st.batA), 2) + " A</div><div class='v-sm'>DÒNG ĐIỆN</div>"
+          "<div class='b-grn' style='margin-top:8px'>" + String(st.batA, 2) + " A</div><div class='v-sm'>DÒNG ĐIỆN</div>"
           "<div class='sub' style='margin-top:9px'><b>" + String(st.totalCapWh / 1000.0f, 1) + " kWh · " + String(st.batNominalAh, 0) + " Ah</b><div class='v-sm'>TỔNG DUNG LƯỢNG</div></div></div>"
           "<div class='bat-icon'><div class='bat-fill'>⚡</div></div>"
           "<div style='text-align:right'><div class='b-grn'>" + String(st.soc) + " %</div><div class='v-sm'>DUNG LƯỢNG</div>"
@@ -1140,16 +1146,10 @@ void sendMainPageStream() {
 
   html += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b>"
           "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b></div>"
-          "<span class='sec-title'>Chỉnh Áp sạc, Ah sạc & CS sạc hòa lưới</span>"
-          "<div class='row'><span>Áp sạc (V)</span><b id='chgV_txt'>" + String(st.chargeVoltV, 1) + " V</b></div>"
-          "<div class='row'><input id='chgV_rng' type='range' min='24.0' max='30.0' step='0.1' name='chg_v' value='" +
-          String(st.chargeVoltV, 1) + "' oninput='document.getElementById(\"chgV_txt\").innerText=parseFloat(this.value).toFixed(1)+\" V\"'></div>"
-          "<div class='row'><span>Ah sạc (10 - 100 Ah)</span><b id='chgAh_txt'>" + String(st.chargeAh) + " Ah</b></div>"
-          "<div class='row'><input id='chgAh_rng' type='range' min='10' max='100' step='1' name='chg_ah' value='" +
-          String(st.chargeAh) + "' oninput='document.getElementById(\"chgAh_txt\").innerText=this.value+\" Ah\"'></div>"
-          "<div class='row'><span>CS sạc hòa lưới (0 - 4000W)</span><b id='gridChgW_txt'>" + String(st.gridChargeMaxW) + " W</b></div>"
-          "<div class='row'><input id='gridChgW_rng' type='range' min='0' max='4000' step='50' name='grid_chg_w' value='" +
-          String(st.gridChargeMaxW) + "' oninput='document.getElementById(\"gridChgW_txt\").innerText=this.value+\" W\"'></div>";
+          "<span class='sec-title'>Áp sạc, Ah sạc & CS sạc hòa lưới</span>"
+          "<div class='row'><span>Áp sạc (24.0 - 30.0 V)</span><input type='number' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "'></div>"
+          "<div class='row'><span>Ah sạc (10 - 100 Ah)</span><input type='number' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "'></div>"
+          "<div class='row'><span>CS sạc hòa lưới (0 - 4000 W)</span><input type='number' min='0' max='4000' step='50' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "'></div>";
 
   html += "<span class='sec-title'>Lịch xả 1 (Chế độ Xả)</span>"
           "<div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " + String(st.dis1Enabled ? "checked" : "") + "></div>"
@@ -1175,7 +1175,7 @@ void sendMainPageStream() {
   html += F("<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Cập nhật OTA (.bin) qua trình duyệt</b>"
             "<input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'>"
             "<button class='act' type='submit'>Nạp OTA</button></form>"
-            "<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');['.dash','.bat-panel','.stat-panel','.bms-card'].forEach(function(s){var a=document.querySelector(s);var b=d.querySelector(s);if(a&&b)a.innerHTML=b.innerHTML;});var x1=document.querySelectorAll('.box')[0];var x2=d.querySelectorAll('.box')[0];if(x1&&x2)x1.innerHTML=x2.innerHTML;}).catch(function(){});},6000);</script>"
+            "<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');['.dash','.bat-panel','.stat-panel','.bms-card'].forEach(function(s){var a=document.querySelector(s);var b=d.querySelector(s);if(a&&b)a.innerHTML=b.innerHTML;});var x1=document.querySelectorAll('.box')[0];var x2=d.querySelectorAll('.box')[0];if(x1&&x2)x1.innerHTML=x2.innerHTML;}).catch(function(){});},3000);</script>"
             "</body></html>");
 
   server.send(200, "text/html; charset=utf-8", html);
@@ -1216,6 +1216,15 @@ void setupWeb() {
     } else {
       st.pendingPushCfg = true;
     }
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+
+  server.on("/toggle-inv", HTTP_POST, []() {
+    st.invertBatSign = !st.invertBatSign;
+    st.batA = -st.batA;
+    if (st.batV > 1.0f) st.batW = st.batV * st.batA;
+    saveChargeSettingsToFlash();
     server.sendHeader("Location", "/");
     server.send(303);
   });
