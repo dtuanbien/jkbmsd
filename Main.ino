@@ -23,8 +23,8 @@ const unsigned long CAN_MS  = 500;
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG
 // ==========================================
-#define RS485_RX_PIN 27
-#define RS485_TX_PIN 26
+#define RS485_RX_PIN 26
+#define RS485_TX_PIN 27
 #define RS485_BAUD   9600
 #define SENERGY_ID   1
 
@@ -32,8 +32,8 @@ const unsigned long CAN_MS  = 500;
 #define BMS_TX_PIN   17
 #define BMS_BAUD     115200
 
-#define CAN_TX_PIN    GPIO_NUM_5
-#define CAN_RX_PIN    GPIO_NUM_4
+#define CAN_TX_PIN    GPIO_NUM_21
+#define CAN_RX_PIN    GPIO_NUM_22
 #define CAN_BAUD_KBPS 250
 
 #define REG_CHARGE_VOLT_X10 0x0105
