@@ -1,3 +1,16 @@
+#include <cmath>
+#include <WebServer.h>
+
+WebServer server(80);
+
+static inline int minI(int a, int b) { return (a < b) ? a : b; }
+static inline int maxI(int a, int b) { return (a > b) ? a : b; }
+static inline int clampI(int v, int lo, int hi) { return maxI(lo, minI(hi, v)); }
+
+static inline float minF(float a, float b) { return (a < b) ? a : b; }
+static inline float maxF(float a, float b) { return (a > b) ? a : b; }
+static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(hi, v)); }
+
 void sendMainPageStream() {
   updateBatteryCapacityCalc();
   int activeDisW = getActiveDischargePowerW();
@@ -281,7 +294,7 @@ void sendMainPageStream() {
           "<input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'>"
           "<button class='act' type='submit'>Nạp OTA</button></form>"
           "<nav class='bnav'><a class='actv' href='#sec-3d'>🏠 Tổng quan</a><a href='#sec-stat'>📊 Thống kê</a><a href='#sec-info'>ℹ Thông tin</a></nav>"
-          "<script>setInterval(function(){if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/').then(function(r){return r.text();}).then(function(t){var d=new DOMParser().parseFromString(t,'text/html');['.hero3d','.two-col','.en-panel','.bms-card'].forEach(function(s){var a=document.querySelector(s);var b=d.querySelector(s);if(a&&b)a.innerHTML=b.innerHTML;});var x1=document.querySelectorAll('.box')[0];var x2=d.querySelectorAll('.box')[0];if(x1&&x2)x1.innerHTML=x2.innerHTML;}).catch(function(){});},3000);</script>"
+          "<script>window.__otaPaused=false;(function(){var f=document.querySelector(\"form[action='/update']\");if(f){var inp=f.querySelector(\"input[type='file']\");if(inp)inp.addEventListener('change',function(){window.__otaPaused=true;});f.addEventListener('submit',function(){window.__otaPaused=true;});}})();setInterval(function(){if(window.__otaPaused)return;if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/',{cache:'no-store'}).then(function(r){return r.text();}).then(function(t){if(window.__otaPaused)return;var d=new DOMParser().parseFromString(t,'text/html');['.hero3d','.two-col','.en-panel','.bms-card'].forEach(function(s){var a=document.querySelector(s);var b=d.querySelector(s);if(a&&b)a.innerHTML=b.innerHTML;});var x1=document.querySelectorAll('.box')[0];var x2=d.querySelectorAll('.box')[0];if(x1&&x2)x1.innerHTML=x2.innerHTML;}).catch(function(){});},3000);</script>"
           "</body></html>";
 
   server.send(200, "text/html; charset=utf-8", html);
