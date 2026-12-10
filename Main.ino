@@ -19,7 +19,7 @@ const char* DEFAULT_WIFI_PASS = "76767676";
 const char* AP_SSID = "ESP32_SolarBMS";
 const char* AP_PASS = "12345678";
 
-const unsigned long POLL_MS = 3000;
+const unsigned long POLL_MS = 2500;
 const unsigned long CAN_MS  = 500;
 
 // ==========================================
@@ -152,18 +152,18 @@ struct SystemState {
   uint32_t activeRs485Baud = RS485_BAUD;
   uint8_t  activeRs485Id   = SENERGY_ID;
   uint8_t  activeRs485Fc   = 0x03;
+  uint16_t activeRs485Base = 0x0000;
   int      lastRxBytes     = 0;
   String   rs485Diag       = "Đang chờ quét RS485";
   bool     pendingPushCfg  = false;
 };
 
 SystemState st;
-bool otaBusy = false;
+volatile bool otaBusy = false;
 unsigned long lastPoll = 0;
-unsigned long lastCan  = 0;
 unsigned long lastEnergyTick = 0;
 unsigned long lastWifiRetry = 0;
-unsigned long lastRs485Scan = 0;
+int rs485ScanStep = 0;
 
 const char* twaiStateToStr(twai_state_t s) {
   switch (s) {
@@ -185,7 +185,7 @@ void updateBatteryCapacityCalc() {
 
 int getActiveDischargePowerW() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 20)) {
+  if (!getLocalTime(&timeinfo, 10)) {
     if (st.dis1Enabled) return st.dis1PowerW;
     if (st.dis2Enabled) return st.dis2PowerW;
     return 0;
@@ -319,12 +319,12 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. GIAO TIẾP CAN (TWAI) CHUẨN PYLON 500KBPS
+// 5. GIAO TIẾP CAN (TWAI) CHUẨN PYLON 500KBPS - CHẠY CORE 0
 // ==========================================
 bool installTwaiWithBaud(int baudKbps) {
   twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_NORMAL);
-  g_cfg.tx_queue_len = 24;
-  g_cfg.rx_queue_len = 24;
+  g_cfg.tx_queue_len = 32;
+  g_cfg.rx_queue_len = 32;
   twai_filter_config_t f_cfg = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
   esp_err_t drvErr = ESP_FAIL;
@@ -422,6 +422,7 @@ void sendCanFrames() {
   int16_t  chgA10 = (int16_t)std::lround(safeChgA * 10.0f);
   int16_t  disA10 = (int16_t)std::lround(safeDisA * 10.0f);
 
+  // 0x351: Điện áp sạc, dòng sạc tối đa, dòng xả tối đa
   twai_message_t m351 = {};
   m351.identifier = 0x351;
   m351.data_length_code = 6;
@@ -432,6 +433,7 @@ void sendCanFrames() {
   m351.data[4] = disA10 & 0xFF;
   m351.data[5] = (disA10 >> 8) & 0xFF;
 
+  // 0x355: SOC & SOH
   uint16_t socVal = (uint16_t)clampI(st.soc, 1, 100);
   uint16_t sohVal = 100;
   twai_message_t m355 = {};
@@ -442,6 +444,7 @@ void sendCanFrames() {
   m355.data[2] = sohVal & 0xFF;
   m355.data[3] = (sohVal >> 8) & 0xFF;
 
+  // 0x356: Điện áp thực, dòng thực, nhiệt độ
   float useV = (st.batV > 10.0f) ? st.batV : 25.6f;
   int16_t v100 = (int16_t)std::lround(useV * 100.0f);
   int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
@@ -457,12 +460,27 @@ void sendCanFrames() {
   m356.data[4] = t10 & 0xFF;
   m356.data[5] = (t10 >> 8) & 0xFF;
 
-  uint8_t flags = 0xC0;
+  // 0x359: Cờ bảo vệ/cảnh báo chuẩn Pylon
   twai_message_t m359 = {};
   m359.identifier = 0x359;
   m359.data_length_code = 8;
-  m359.data[4] = flags;
+  m359.data[4] = 0x01; // Số module pin = 1
+  m359.data[5] = 0x50; // 'P'
+  m359.data[6] = 0x4E; // 'N'
 
+  // 0x35C: Cờ cho phép sạc/xả (0xC0 = Enable Charge + Enable Discharge)
+  uint8_t reqFlags = 0x00;
+  if (st.bmsMosChgOn) reqFlags |= 0x80;
+  if (st.bmsMosDisOn) reqFlags |= 0x40;
+  if (reqFlags == 0)  reqFlags = 0xC0;
+
+  twai_message_t m35c = {};
+  m35c.identifier = 0x35C;
+  m35c.data_length_code = 2;
+  m35c.data[0] = reqFlags;
+  m35c.data[1] = 0x00;
+
+  // 0x35E: Tên hãng PYLON
   twai_message_t m35e = {};
   m35e.identifier = 0x35E;
   m35e.data_length_code = 8;
@@ -475,18 +493,19 @@ void sendCanFrames() {
   m35e.data[6] = ' ';
   m35e.data[7] = ' ';
 
-  twai_message_t* msgs[5] = { &m351, &m355, &m356, &m359, &m35e };
-  const char* ids[5]      = { "351:", "355:", "356:", "359:", "35E:" };
+  twai_message_t* msgs[6] = { &m351, &m355, &m356, &m359, &m35c, &m35e };
+  const char* ids[6]      = { "351:", "355:", "356:", "359:", "35C:", "35E:" };
 
   esp_err_t firstErr = ESP_OK;
   const char* errId = "";
-  for (int i = 0; i < 5; i++) {
-    esp_err_t e = twai_transmit(msgs[i], pdMS_TO_TICKS(25));
+  for (int i = 0; i < 6; i++) {
+    esp_err_t e = twai_transmit(msgs[i], pdMS_TO_TICKS(20));
     if (e != ESP_OK) {
       firstErr = e;
       errId = ids[i];
       break;
     }
+    vTaskDelay(pdMS_TO_TICKS(3));
   }
 
   twai_status_info_t infoAfter;
@@ -508,13 +527,25 @@ void sendCanFrames() {
     st.canStateLabel = "LỖI GỬI KHUNG";
   }
 
+  // Xả bớt khung nhận từ inverter để không tràn RX queue
   twai_message_t rx;
   while (twai_receive(&rx, 0) == ESP_OK) {
   }
 }
 
+void canTaskCode(void* pvParameters) {
+  (void)pvParameters;
+  TickType_t lastWake = xTaskGetTickCount();
+  for (;;) {
+    if (!otaBusy && st.canReady) {
+      sendCanFrames();
+    }
+    vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(CAN_MS));
+  }
+}
+
 // ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW & DÒ 0x1300
+// 6. MODBUS RTU CHO SENERGY 4KW & DÒ NHANH KHÔNG NGHẼN
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -531,9 +562,9 @@ void setRs485Baud(uint32_t baud) {
   if (st.activeRs485Baud == baud) return;
   st.activeRs485Baud = baud;
   Serial485.end();
-  delay(10);
+  delay(5);
   Serial485.begin(baud, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  delay(10);
+  delay(5);
 }
 
 bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16_t* out) {
@@ -557,7 +588,7 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
   uint8_t resp[160];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (idx < need && (millis() - t0) < 220) {
+  while (idx < need && (millis() - t0) < 85) {
     if (Serial485.available()) {
       resp[idx++] = Serial485.read();
       t0 = millis();
@@ -592,26 +623,42 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   return readRegsOnce(id, reg, count, out);
 }
 
-bool scanSenergyRs485(uint16_t* out) {
-  const uint32_t bauds[] = {9600, 115200, 4800, 19200};
-  const uint8_t  ids[]   = {SENERGY_ID, 1, 2, 3, 4, 5, 10};
+// Dò tuần tự từng bước nhỏ để không làm treo Web hay CAN
+bool stepScanSenergyRs485(uint16_t* out) {
+  const uint32_t bauds[] = {9600, 115200};
+  const uint8_t  ids[]   = {1, 2, 3, 4, 5};
+  const uint16_t bases[] = {0x0000, 0x0100, 0x1000, 0x1300, 0x2000, 0x3000};
 
-  for (size_t b = 0; b < sizeof(bauds) / sizeof(bauds[0]); b++) {
-    setRs485Baud(bauds[b]);
-    for (size_t u = 0; u < sizeof(ids) / sizeof(ids[0]); u++) {
-      server.handleClient();
-      uint8_t id = ids[u];
-      if (readRegsOnceFc(id, 0x03, 0x0000, 10, out)) {
-        st.activeRs485Id = id;
-        st.activeRs485Fc = 0x03;
-        return true;
-      }
-      if (readRegsOnceFc(id, 0x04, 0x0000, 10, out)) {
-        st.activeRs485Id = id;
-        st.activeRs485Fc = 0x04;
-        return true;
-      }
-      delay(10);
+  const int nBaud = 2;
+  const int nId   = 5;
+  const int nBase = 6;
+  const int totalCombos = nBaud * nId * nBase;
+
+  for (int attempt = 0; attempt < 3; attempt++) {
+    int idx = rs485ScanStep % totalCombos;
+    rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
+
+    int bIdx    = idx / (nId * nBase);
+    int rem     = idx % (nId * nBase);
+    int idIdx   = rem / nBase;
+    int baseIdx = rem % nBase;
+
+    uint32_t baud = bauds[bIdx];
+    uint8_t  id   = ids[idIdx];
+    uint16_t base = bases[baseIdx];
+
+    setRs485Baud(baud);
+    if (readRegsOnceFc(id, 0x03, base, 10, out)) {
+      st.activeRs485Id   = id;
+      st.activeRs485Fc   = 0x03;
+      st.activeRs485Base = base;
+      return true;
+    }
+    if (readRegsOnceFc(id, 0x04, base, 10, out)) {
+      st.activeRs485Id   = id;
+      st.activeRs485Fc   = 0x04;
+      st.activeRs485Base = base;
+      return true;
     }
   }
   setRs485Baud(RS485_BAUD);
@@ -638,14 +685,14 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
     uint8_t resp[8];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < 8 && (millis() - t0) < 220) {
+    while (idx < 8 && (millis() - t0) < 110) {
       if (Serial485.available()) resp[idx++] = Serial485.read();
     }
     if (idx == 8 && resp[0] == targetId && resp[1] == 0x06) {
       uint16_t rCrc = ((uint16_t)resp[7] << 8) | resp[6];
       if (modbusCRC(resp, 6) == rCrc) return true;
     }
-    delay(20);
+    delay(10);
   }
   return false;
 }
@@ -736,11 +783,11 @@ void applySenergyChargeSettings() {
   uint16_t ahVal   = (uint16_t)st.chargeAh;
 
   writeSingleReg(st.activeRs485Id, REG_CHARGE_VOLT_X10, rawVolt);
-  delay(15);
+  delay(10);
   writeSingleReg(st.activeRs485Id, REG_CHARGE_AH, ahVal);
-  delay(15);
+  delay(10);
   writeSingleReg(st.activeRs485Id, REG_GRID_CHARGE_W, (uint16_t)st.gridChargeMaxW);
-  delay(15);
+  delay(10);
   writeSingleReg(st.activeRs485Id, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
   st.pendingPushCfg = false;
 }
@@ -811,10 +858,9 @@ void updateEnergyCounters() {
 
 void pollSenergy() {
   uint16_t r[12] = {0};
-  bool ok = readRegs(st.activeRs485Id, 0x0000, 10, r);
-  if (!ok && (millis() - lastRs485Scan >= 30000 || lastRs485Scan == 0)) {
-    lastRs485Scan = millis();
-    ok = scanSenergyRs485(r);
+  bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 10, r);
+  if (!ok) {
+    ok = stepScanSenergyRs485(r);
   }
   if (!ok) {
     st.rs485Connected = false;
@@ -844,9 +890,9 @@ void pollSenergy() {
     for (int k = 0; k < 16; k++) st.raw1300[k] = pBuf[k];
   }
 
-  char hexBuf[8];
-  snprintf(hexBuf, sizeof(hexBuf), "0x%04X", st.probeRegBase);
-  st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) + ")";
+  char hexBuf[16];
+  snprintf(hexBuf, sizeof(hexBuf), "0x%04X/0x%04X", st.activeRs485Base, st.probeRegBase);
+  st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) + ", FC=" + String(st.activeRs485Fc) + ")";
 
   updateEnergyCounters();
 
@@ -881,7 +927,7 @@ void applyJKBmsCurrentLimits() {
     0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00
   };
   sendJKFrameWithCrc(cmdChg, 19);
-  delay(35);
+  delay(25);
 
   uint8_t cmdDis[21] = {
     0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
@@ -905,7 +951,7 @@ void pollJKBMS() {
   uint8_t buf[350];
   size_t len = 0;
   unsigned long t0 = millis();
-  while (len < sizeof(buf) && (millis() - t0) < 160) {
+  while (len < sizeof(buf) && (millis() - t0) < 130) {
     if (SerialBMS.available()) {
       buf[len++] = SerialBMS.read();
       t0 = millis();
@@ -949,9 +995,9 @@ void initWifiWithFallback() {
 
   WiFi.begin(st.wifiSsid.c_str(), st.wifiPass.c_str());
   unsigned long t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 5000) {
+  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 4000) {
     server.handleClient();
-    delay(50);
+    delay(40);
   }
 
   if (WiFi.status() == WL_CONNECTED) {
@@ -1430,6 +1476,9 @@ void setup() {
   SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
 
   st.canReady = initCanBus();
+  if (st.canReady) {
+    xTaskCreatePinnedToCore(canTaskCode, "CanPylonTask", 4096, nullptr, 3, nullptr, 0);
+  }
   applySenergyChargeSettings();
   applySenergyDischargeSchedules();
 }
@@ -1444,10 +1493,6 @@ void loop() {
     return;
   }
 
-  if (now - lastCan >= CAN_MS) {
-    lastCan = now;
-    sendCanFrames();
-  }
   if (now - lastPoll >= POLL_MS) {
     lastPoll = now;
     pollJKBMS();
