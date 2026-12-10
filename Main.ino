@@ -242,10 +242,17 @@ void updateBatteryCapacityCalc() {
   st.remainCapWh = st.totalCapWh * ratio;
 }
 
-void syncFallbackPowersFromBms() {
+void syncBatteryPowerFromBms() {
   if (st.bmsConnected && st.batV > 1.0f) {
     st.batW = st.batV * st.batA;
   }
+}
+
+void clearInverterPowersWhenOffline() {
+  st.pvW = 0.0f;
+  st.gridW = 0.0f;
+  st.loadW = 0.0f;
+  st.backupLoadW = 0.0f;
 }
 
 int getActiveDischargePowerW() {
@@ -376,7 +383,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
     st.cellDeltaMv = (mx - mn) * 1000.0f;
   }
 
-  syncFallbackPowersFromBms();
+  syncBatteryPowerFromBms();
   updateBatteryCapacityCalc();
 }
 
@@ -1018,7 +1025,8 @@ void pollSenergy() {
 
   if (!ok) {
     st.rs485Connected = false;
-    syncFallbackPowersFromBms();
+    clearInverterPowersWhenOffline();
+    syncBatteryPowerFromBms();
     updateEnergyCounters();
     if (st.lastRxBytes == 0) {
       st.rs485Diag = "Không nhận byte hợp lệ (đã lọc nhiễu; kiểm tra A+/B-, TXD/RXD, GND)";
@@ -1050,7 +1058,7 @@ void pollSenergy() {
   snprintf(hexBuf, sizeof(hexBuf), "0x%04X/0x%04X", st.activeRs485Base, st.probeRegBase);
   st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) + ", FC=" + String(st.activeRs485Fc) + ")";
 
-  syncFallbackPowersFromBms();
+  syncBatteryPowerFromBms();
   updateEnergyCounters();
 
   if (wasDisconnected && st.pendingPushCfg) {
@@ -1195,7 +1203,7 @@ void maintainWifiConnection(unsigned long now) {
 // 9. WEB GIÁM SÁT 3D & ĐIỀU KHIỂN
 // ==========================================
 void sendMainPageStream() {
-  syncFallbackPowersFromBms();
+  syncBatteryPowerFromBms();
   updateBatteryCapacityCalc();
   int activeDisW = getActiveDischargePowerW();
 
@@ -1546,7 +1554,7 @@ void setupWeb() {
   server.on("/toggle-inv", HTTP_POST, []() {
     st.invertBatSign = !st.invertBatSign;
     st.batA = -st.batA;
-    syncFallbackPowersFromBms();
+    syncBatteryPowerFromBms();
     saveChargeSettingsToFlash();
     server.sendHeader("Location", "/");
     server.send(303);
