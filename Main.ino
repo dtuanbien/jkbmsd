@@ -538,7 +538,7 @@ void canTaskCode(void* pvParameters) {
 }
 
 // ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW - LỌC 0xFF, ƯU TIÊN 9600BPS & TIMEOUT 90MS
+// 6. MODBUS RTU CHO SENERGY 4KW - LỌC SẠCH 0xFF, ƯU TIÊN 9600BPS & TIMEOUT 90MS
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -576,9 +576,9 @@ void setRs485Baud(uint32_t baud) {
   if (st.activeRs485Baud == baud) return;
   st.activeRs485Baud = baud;
   Serial485.end();
-  delay(4);
+  delay(5);
   Serial485.begin(baud, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  delay(4);
+  delay(5);
 }
 
 bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16_t* out) {
@@ -597,6 +597,7 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
   Serial485.write(frame, 8);
   Serial485.flush();
+  delay(20); // Cho bus RS485 ổn định trước khi đọc phản hồi
 
   size_t need = 5 + count * 2;
   if (need > 160) need = 160;
@@ -605,20 +606,24 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
   unsigned long t0 = millis();
   while (idx < sizeof(resp) && (millis() - t0) < 90) {
     if (Serial485.available()) {
-      resp[idx++] = Serial485.read();
+      uint8_t b = (uint8_t)Serial485.read();
+      // Bỏ qua byte 0xFF rác khi chưa bắt được byte đầu khung hợp lệ (ID 1..247)
+      if (idx == 0 && (b == 0xFF || b == 0x00)) {
+        continue;
+      }
+      resp[idx++] = b;
       t0 = millis();
       if (idx >= need && (millis() - t0) >= 4) break;
     }
   }
-  st.lastRxBytes = (int)idx;
 
-  if (idx == 0) return false;
-
-  // Bỏ qua chuỗi toàn 0xFF (nhiễu đường truyền / mức nhàn rỗi)
-  if (isAllFfBuffer(resp, idx)) {
+  // Nếu toàn bộ buffer nhận được chỉ là 0xFF thì coi như không có phản hồi hợp lệ
+  if (idx == 0 || isAllFfBuffer(resp, idx)) {
     st.lastRxBytes = 0;
     return false;
   }
+
+  st.lastRxBytes = (int)idx;
 
   // Chỉ nhận diện khung Modbus Exception hợp lệ (không phải 0xFF)
   if (idx >= 5 && resp[0] >= 1 && resp[0] <= 247 &&
@@ -681,7 +686,7 @@ bool stepScanSenergyRs485(uint16_t* out) {
   const int nBase = 6;
   const int totalCombos = nBaud * nId * nBase;
 
-  for (int attempt = 0; attempt < 8; attempt++) {
+  for (int attempt = 0; attempt < 6; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
@@ -913,7 +918,7 @@ void pollSenergy() {
   if (!ok) {
     st.rs485Connected = false;
     if (st.lastRxBytes == 0) {
-      st.rs485Diag = "Không nhận byte nào (kiểm tra A+/B-, TXD/RXD, GND_S)";
+      st.rs485Diag = "Không nhận byte hợp lệ (đã lọc 0xFF; kiểm tra A+/B-, TXD/RXD, GND)";
     }
     return;
   }
