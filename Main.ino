@@ -56,7 +56,6 @@ static inline float minF(float a, float b) { return (a < b) ? a : b; }
 static inline float maxF(float a, float b) { return (a > b) ? a : b; }
 static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(hi, v)); }
 
-// Dưới 1000W hiển thị W; từ 1000W trở lên nhảy sang kW
 String formatPowerKwOrW(float watts) {
   float absW = std::fabs(watts);
   char buf[16];
@@ -139,20 +138,8 @@ struct SystemState {
   float bmsMaxChargeA = 100.0f;
   float bmsMaxDischargeA = 100.0f;
 
-  // Block 0x1300 (R0..R15) và dải 0x2000..0x2010
   uint16_t raw1300[16] = {0};
   bool     has1300 = false;
-
-  uint16_t reg2000 = 0;
-  uint16_t reg2002 = 0;
-  uint16_t reg2006 = 0;
-  uint16_t reg2008 = 0;
-  uint16_t reg200A = 0;
-  uint16_t reg200C = 0;
-  uint16_t reg200E = 0;
-  uint16_t reg2010 = 0;
-  bool     has2000 = false;
-
   uint16_t probeRegBase = 0x1300;
   uint32_t rs485TxCount = 0;
   uint32_t rs485OkCount = 0;
@@ -178,7 +165,7 @@ struct SystemState {
   uint8_t  activeRs485Fc   = 0x03;
   uint16_t activeRs485Base = 0x1300;
   int      lastRxBytes     = 0;
-  String   rs485Diag       = "Đang đọc 0x1300 & 0x2000";
+  String   rs485Diag       = "Đang chờ quét RS485";
   bool     pendingPushCfg  = false;
 };
 
@@ -187,6 +174,7 @@ volatile bool otaBusy = false;
 unsigned long lastPoll = 0;
 unsigned long lastEnergyTick = 0;
 unsigned long lastWifiRetry = 0;
+int rs485ScanStep = 0;
 
 const char* twaiStateToStr(twai_state_t s) {
   switch (s) {
@@ -473,4 +461,1098 @@ void sendCanFrames() {
 
   float useV = (st.batV > 10.0f) ? st.batV : 25.6f;
   int16_t v100 = (int16_t)std::lround(useV * 100.0f);
-  int16_t a10  = (int16_t)std::
+  int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
+  int16_t t10  = (int16_t)std::lround(st.packTempC * 10.0f);
+
+  twai_message_t m356 = {};
+  m356.identifier = 0x356;
+  m356.data_length_code = 6;
+  m356.data[0] = v100 & 0xFF;
+  m356.data[1] = (v100 >> 8) & 0xFF;
+  m356.data[2] = a10 & 0xFF;
+  m356.data[3] = (a10 >> 8) & 0xFF;
+  m356.data[4] = t10 & 0xFF;
+  m356.data[5] = (t10 >> 8) & 0xFF;
+
+  twai_message_t m359 = {};
+  m359.identifier = 0x359;
+  m359.data_length_code = 8;
+  m359.data[4] = 0x01;
+  m359.data[5] = 0x50;
+  m359.data[6] = 0x4E;
+
+  uint8_t reqFlags = 0x00;
+  if (st.bmsMosChgOn) reqFlags |= 0x80;
+  if (st.bmsMosDisOn) reqFlags |= 0x40;
+  if (reqFlags == 0)  reqFlags = 0xC0;
+
+  twai_message_t m35c = {};
+  m35c.identifier = 0x35C;
+  m35c.data_length_code = 2;
+  m35c.data[0] = reqFlags;
+  m35c.data[1] = 0x00;
+
+  twai_message_t m35e = {};
+  m35e.identifier = 0x35E;
+  m35e.data_length_code = 8;
+  m35e.data[0] = 'P';
+  m35e.data[1] = 'Y';
+  m35e.data[2] = 'L';
+  m35e.data[3] = 'O';
+  m35e.data[4] = 'N';
+  m35e.data[5] = ' ';
+  m35e.data[6] = ' ';
+  m35e.data[7] = ' ';
+
+  twai_message_t* msgs[6] = { &m351, &m355, &m356, &m359, &m35c, &m35e };
+  const char* ids[6]      = { "351:", "355:", "356:", "359:", "35C:", "35E:" };
+
+  esp_err_t firstErr = ESP_OK;
+  const char* errId = "";
+  for (int i = 0; i < 6; i++) {
+    esp_err_t e = twai_transmit(msgs[i], pdMS_TO_TICKS(20));
+    if (e != ESP_OK) {
+      firstErr = e;
+      errId = ids[i];
+      break;
+    }
+    vTaskDelay(pdMS_TO_TICKS(3));
+  }
+
+  twai_status_info_t infoAfter;
+  if (twai_get_status_info(&infoAfter) == ESP_OK) {
+    st.canTxErrCnt = infoAfter.tx_error_counter;
+    st.canRxErrCnt = infoAfter.rx_error_counter;
+    st.canTwaiState = twaiStateToStr(infoAfter.state);
+  }
+
+  bool okAll = (firstErr == ESP_OK);
+  st.canTxOk = okAll;
+  if (okAll) {
+    st.canTxCount++;
+    st.canLastErr = "OK (" + st.canTwaiState + ")";
+    st.canStateLabel = (st.canTxErrCnt > 20) ? "PHÁT (NHIỄU BUS)" : "ĐANG PHÁT PYLON";
+  } else {
+    st.canErrCount++;
+    st.canLastErr = String(errId) + esp_err_to_name(firstErr) + " [" + String((int)firstErr) + "] (" + st.canTwaiState + ")";
+    st.canStateLabel = "LỖI GỬI KHUNG";
+  }
+
+  twai_message_t rx;
+  while (twai_receive(&rx, 0) == ESP_OK) {
+  }
+}
+
+void canTaskCode(void* pvParameters) {
+  (void)pvParameters;
+  TickType_t lastWake = xTaskGetTickCount();
+  for (;;) {
+    if (!otaBusy && st.canReady) {
+      sendCanFrames();
+    }
+    vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(CAN_MS));
+  }
+}
+
+// ==========================================
+// 6. MODBUS RTU CHO SENERGY 4KW
+// ==========================================
+uint16_t modbusCRC(const uint8_t* p, size_t len) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= p[i];
+    for (int b = 0; b < 8; b++) {
+      crc = (crc & 1) ? ((crc >> 1) ^ 0xA001) : (crc >> 1);
+    }
+  }
+  return crc;
+}
+
+bool isAllFfBuffer(const uint8_t* p, size_t len) {
+  if (!p || len == 0) return false;
+  for (size_t i = 0; i < len; i++) {
+    if (p[i] != 0xFF) return false;
+  }
+  return true;
+}
+
+String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 12) {
+  String s = "";
+  size_t n = (len < maxShow) ? len : maxShow;
+  for (size_t i = 0; i < n; i++) {
+    char hb[4];
+    snprintf(hb, sizeof(hb), "%02X", p[i]);
+    s += hb;
+    if (i + 1 < n) s += " ";
+  }
+  if (len > maxShow) s += " ...";
+  return s;
+}
+
+void setRs485Baud(uint32_t baud) {
+  if (st.activeRs485Baud == baud) return;
+  st.activeRs485Baud = baud;
+  Serial485.end();
+  delay(5);
+  Serial485.begin(baud, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  delay(5);
+}
+
+bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16_t* out) {
+  while (Serial485.available()) Serial485.read();
+  st.rs485TxCount++;
+
+  uint8_t frame[8] = {
+    id, fc,
+    (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
+    (uint8_t)(count >> 8), (uint8_t)(count & 0xFF),
+    0, 0
+  };
+  uint16_t crc = modbusCRC(frame, 6);
+  frame[6] = crc & 0xFF;
+  frame[7] = crc >> 8;
+
+  Serial485.write(frame, 8);
+  Serial485.flush();
+  delay(20);
+
+  size_t need = 5 + count * 2;
+  if (need > 160) need = 160;
+  uint8_t resp[160];
+  size_t idx = 0;
+  unsigned long t0 = millis();
+  while (idx < sizeof(resp) && (millis() - t0) < 90) {
+    if (Serial485.available()) {
+      uint8_t b = (uint8_t)Serial485.read();
+      if (idx == 0 && (b == 0xFF || b == 0x00 || b == 0xC0)) {
+        continue;
+      }
+      resp[idx++] = b;
+      t0 = millis();
+      if (idx >= need && (millis() - t0) >= 4) break;
+    }
+  }
+
+  if (idx == 0 || isAllFfBuffer(resp, idx)) {
+    st.lastRxBytes = 0;
+    return false;
+  }
+
+  st.lastRxBytes = (int)idx;
+
+  if (idx >= 5 && resp[0] >= 1 && resp[0] <= 247 &&
+      resp[1] != 0xFF && (resp[1] & 0x80) != 0 && resp[2] <= 0x10) {
+    uint16_t exCrc = ((uint16_t)resp[4] << 8) | resp[3];
+    bool crcOk = (modbusCRC(resp, 3) == exCrc);
+    st.rs485Diag = "EX ID:" + String(resp[0]) + " FC:0x" + String(resp[1], HEX) +
+                   " Err:" + String(resp[2]) + (crcOk ? "" : " (CRC?)") +
+                   " [" + formatHexShort(resp, idx) + "]";
+    return false;
+  }
+
+  if (idx < need) {
+    st.rs485Diag = "Khung ngắn (" + String(idx) + "/" + String(need) + "B) ID:" + String(id) +
+                   " FC:" + String(fc) + " [" + formatHexShort(resp, idx) + "]";
+    return false;
+  }
+
+  if (resp[0] != id || resp[1] != fc) {
+    st.rs485Diag = "Lệch header ID:" + String(resp[0]) + " FC:" + String(resp[1]) +
+                   " [" + formatHexShort(resp, idx) + "]";
+    return false;
+  }
+
+  uint16_t rCrc = ((uint16_t)resp[need - 1] << 8) | resp[need - 2];
+  if (modbusCRC(resp, need - 2) != rCrc) {
+    st.rs485Diag = "Sai CRC (ID:" + String(id) + " FC:" + String(fc) + " B:" + String(idx) +
+                   ") [" + formatHexShort(resp, idx) + "]";
+    return false;
+  }
+
+  for (uint16_t i = 0; i < count; i++) {
+    out[i] = ((uint16_t)resp[3 + i * 2] << 8) | resp[4 + i * 2];
+  }
+  return true;
+}
+
+bool readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
+  if (readRegsOnceFc(id, st.activeRs485Fc, reg, count, out)) return true;
+  uint8_t altFc = (st.activeRs485Fc == 0x03) ? 0x04 : 0x03;
+  if (readRegsOnceFc(id, altFc, reg, count, out)) {
+    st.activeRs485Fc = altFc;
+    return true;
+  }
+  return false;
+}
+
+bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
+  return readRegsOnce(id, reg, count, out);
+}
+
+bool stepScanSenergyRs485(uint16_t* out) {
+  const uint32_t bauds[] = {9600, 115200};
+  const uint8_t  ids[]   = {1, 2, 3, 4, 5};
+  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x1000, 0x2000, 0x3000};
+
+  const int nBaud = 2;
+  const int nId   = 5;
+  const int nBase = 6;
+  const int totalCombos = nBaud * nId * nBase;
+
+  for (int attempt = 0; attempt < 4; attempt++) {
+    server.handleClient();
+    int idx = rs485ScanStep % totalCombos;
+    rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
+
+    int bIdx    = idx / (nId * nBase);
+    int rem     = idx % (nId * nBase);
+    int idIdx   = rem / nBase;
+    int baseIdx = rem % nBase;
+
+    uint32_t baud = bauds[bIdx];
+    uint8_t  id   = ids[idIdx];
+    uint16_t base = bases[baseIdx];
+
+    setRs485Baud(baud);
+    if (readRegsOnceFc(id, 0x03, base, 10, out)) {
+      st.activeRs485Id   = id;
+      st.activeRs485Fc   = 0x03;
+      st.activeRs485Base = base;
+      return true;
+    }
+    if (readRegsOnceFc(id, 0x04, base, 10, out)) {
+      st.activeRs485Id   = id;
+      st.activeRs485Fc   = 0x04;
+      st.activeRs485Base = base;
+      return true;
+    }
+  }
+  setRs485Baud(RS485_BAUD);
+  return false;
+}
+
+bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
+  uint8_t targetId = (st.rs485Connected) ? st.activeRs485Id : id;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    while (Serial485.available()) Serial485.read();
+    uint8_t frame[8] = {
+      targetId, 0x06,
+      (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
+      (uint8_t)(val >> 8), (uint8_t)(val & 0xFF),
+      0, 0
+    };
+    uint16_t crc = modbusCRC(frame, 6);
+    frame[6] = crc & 0xFF;
+    frame[7] = crc >> 8;
+
+    Serial485.write(frame, 8);
+    Serial485.flush();
+
+    uint8_t resp[8];
+    size_t idx = 0;
+    unsigned long t0 = millis();
+    while (idx < 8 && (millis() - t0) < 110) {
+      if (Serial485.available()) resp[idx++] = Serial485.read();
+    }
+    if (idx == 8 && resp[0] == targetId && resp[1] == 0x06) {
+      uint16_t rCrc = ((uint16_t)resp[7] << 8) | resp[6];
+      if (modbusCRC(resp, 6) == rCrc) return true;
+    }
+    delay(10);
+  }
+  return false;
+}
+
+void loadChargeSettingsFromFlash() {
+  prefs.begin("senergy_cfg", true);
+  st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
+  st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
+  st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
+  st.invertBatSign  = prefs.getBool("inv_sign", false);
+  st.acChargeEnabled = prefs.getBool("ac_chg", false);
+  st.pvKwhToday      = prefs.getFloat("pv_kwh", 0.0f);
+  st.gridBuyKwhToday = prefs.getFloat("buy_kwh", 0.0f);
+  st.gridSellKwhToday = prefs.getFloat("sell_kwh", 0.0f);
+  st.loadKwhToday    = prefs.getFloat("load_kwh", 0.0f);
+  st.batChgKwhToday  = prefs.getFloat("bchg_kwh", 0.0f);
+  st.batDisKwhToday  = prefs.getFloat("bdis_kwh", 0.0f);
+  st.kwhPriceVnd     = clampF(prefs.getFloat("kwh_vnd", 2200.0f), 500.0f, 10000.0f);
+  st.probeRegBase    = (uint16_t)prefs.getUShort("probe_reg", 0x1300);
+
+  st.dis1Enabled    = prefs.getBool("d1_en", true);
+  st.dis1StartHour  = clampI((int)prefs.getInt("d1_s", 7), 0, 23);
+  st.dis1EndHour    = clampI((int)prefs.getInt("d1_e", 16), 0, 23);
+  st.dis1PowerW     = clampI((int)prefs.getInt("d1_w", 0), 0, 4000);
+
+  st.dis2Enabled    = prefs.getBool("d2_en", false);
+  st.dis2StartHour  = clampI((int)prefs.getInt("d2_s", 18), 0, 23);
+  st.dis2EndHour    = clampI((int)prefs.getInt("d2_e", 23), 0, 23);
+  st.dis2PowerW     = clampI((int)prefs.getInt("d2_w", 1500), 0, 4000);
+
+  st.invDischargeMaxW = clampI((int)prefs.getInt("dis_max_w", 2000), 0, 4000);
+  st.invDischargeCutV = clampF(prefs.getFloat("dis_cut_v", 25.2f), 18.0f, 28.5f);
+  st.gridExportLimitW = clampI((int)prefs.getInt("exp_w", 0), 0, 4000);
+  st.bmsMaxChargeA    = clampF(prefs.getFloat("bms_ca", 100.0f), 0.0f, 200.0f);
+  st.bmsMaxDischargeA = clampF(prefs.getFloat("bms_da", 100.0f), 0.0f, 200.0f);
+  prefs.end();
+}
+
+void saveChargeSettingsToFlash() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putFloat("chg_v", st.chargeVoltV);
+  prefs.putInt("chg_ah", st.chargeAh);
+  prefs.putInt("grid_chg_w", st.gridChargeMaxW);
+  prefs.putBool("inv_sign", st.invertBatSign);
+  prefs.putBool("ac_chg", st.acChargeEnabled);
+  prefs.putFloat("kwh_vnd", st.kwhPriceVnd);
+  prefs.putUShort("probe_reg", st.probeRegBase);
+
+  prefs.putBool("d1_en", st.dis1Enabled);
+  prefs.putInt("d1_s", st.dis1StartHour);
+  prefs.putInt("d1_e", st.dis1EndHour);
+  prefs.putInt("d1_w", st.dis1PowerW);
+
+  prefs.putBool("d2_en", st.dis2Enabled);
+  prefs.putInt("d2_s", st.dis2StartHour);
+  prefs.putInt("d2_e", st.dis2EndHour);
+  prefs.putInt("d2_w", st.dis2PowerW);
+
+  prefs.putInt("dis_max_w", st.invDischargeMaxW);
+  prefs.putFloat("dis_cut_v", st.invDischargeCutV);
+  prefs.putInt("exp_w", st.gridExportLimitW);
+  prefs.putFloat("bms_ca", st.bmsMaxChargeA);
+  prefs.putFloat("bms_da", st.bmsMaxDischargeA);
+  prefs.end();
+}
+
+void saveEnergyStatsToFlash() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putFloat("pv_kwh", st.pvKwhToday);
+  prefs.putFloat("buy_kwh", st.gridBuyKwhToday);
+  prefs.putFloat("sell_kwh", st.gridSellKwhToday);
+  prefs.putFloat("load_kwh", st.loadKwhToday);
+  prefs.putFloat("bchg_kwh", st.batChgKwhToday);
+  prefs.putFloat("bdis_kwh", st.batDisKwhToday);
+  prefs.end();
+}
+
+void applySenergyChargeSettings() {
+  if (!st.rs485Connected) {
+    st.pendingPushCfg = true;
+    return;
+  }
+  st.chargeVoltV = clampF(st.chargeVoltV, 24.0f, 30.0f);
+  st.chargeAh = clampI(st.chargeAh, 10, 100);
+  st.gridChargeMaxW = clampI(st.gridChargeMaxW, 0, 4000);
+
+  uint16_t rawVolt = (uint16_t)std::lround(st.chargeVoltV * 10.0f);
+  uint16_t ahVal   = (uint16_t)st.chargeAh;
+
+  writeSingleReg(st.activeRs485Id, REG_CHARGE_VOLT_X10, rawVolt);
+  delay(10);
+  writeSingleReg(st.activeRs485Id, REG_CHARGE_AH, ahVal);
+  delay(10);
+  writeSingleReg(st.activeRs485Id, REG_GRID_CHARGE_W, (uint16_t)st.gridChargeMaxW);
+  delay(10);
+  writeSingleReg(st.activeRs485Id, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
+  st.pendingPushCfg = false;
+}
+
+void applySenergyDischargeSchedules() {
+  if (!st.rs485Connected) {
+    st.pendingPushCfg = true;
+    return;
+  }
+  const uint16_t REG_DISCHG_MAX_W   = 0x0101;
+  const uint16_t REG_DISCHG_CUT_X10 = 0x0103;
+  const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
+
+  const uint16_t REG_DIS1_EN        = 0x0110;
+  const uint16_t REG_DIS1_START_H   = 0x0111;
+  const uint16_t REG_DIS1_END_H     = 0x0112;
+  const uint16_t REG_DIS1_PWR_W     = 0x0113;
+
+  const uint16_t REG_DIS2_EN        = 0x0114;
+  const uint16_t REG_DIS2_START_H   = 0x0115;
+  const uint16_t REG_DIS2_END_H     = 0x0116;
+  const uint16_t REG_DIS2_PWR_W     = 0x0117;
+
+  const uint16_t REG_CUR_DIS_PWR_W  = 0x0118;
+
+  int activeW = getActiveDischargePowerW();
+
+  writeSingleReg(st.activeRs485Id, REG_DISCHG_MAX_W,   (uint16_t)clampI(st.invDischargeMaxW, 0, 4000));
+  writeSingleReg(st.activeRs485Id, REG_DISCHG_CUT_X10, (uint16_t)(clampF(st.invDischargeCutV, 18.0f, 28.5f) * 10.0f));
+  writeSingleReg(st.activeRs485Id, REG_EXPORT_LIMIT_W, (uint16_t)clampI(st.gridExportLimitW, 0, 4000));
+
+  writeSingleReg(st.activeRs485Id, REG_DIS1_EN,      st.dis1Enabled ? 1 : 0);
+  writeSingleReg(st.activeRs485Id, REG_DIS1_START_H, (uint16_t)clampI(st.dis1StartHour, 0, 23));
+  writeSingleReg(st.activeRs485Id, REG_DIS1_END_H,   (uint16_t)clampI(st.dis1EndHour, 0, 23));
+  writeSingleReg(st.activeRs485Id, REG_DIS1_PWR_W,   (uint16_t)clampI(st.dis1PowerW, 0, 4000));
+
+  writeSingleReg(st.activeRs485Id, REG_DIS2_EN,      st.dis2Enabled ? 1 : 0);
+  writeSingleReg(st.activeRs485Id, REG_DIS2_START_H, (uint16_t)clampI(st.dis2StartHour, 0, 23));
+  writeSingleReg(st.activeRs485Id, REG_DIS2_END_H,   (uint16_t)clampI(st.dis2EndHour, 0, 23));
+  writeSingleReg(st.activeRs485Id, REG_DIS2_PWR_W,   (uint16_t)clampI(st.dis2PowerW, 0, 4000));
+
+  writeSingleReg(st.activeRs485Id, REG_CUR_DIS_PWR_W,  (uint16_t)clampI(activeW, 0, 4000));
+  st.pendingPushCfg = false;
+}
+
+void updateEnergyCounters() {
+  unsigned long now = millis();
+  if (lastEnergyTick == 0) {
+    lastEnergyTick = now;
+    return;
+  }
+  float dtHours = (float)(now - lastEnergyTick) / 3600000.0f;
+  lastEnergyTick = now;
+  if (dtHours <= 0.0f || dtHours > 0.25f) return;
+
+  if (st.pvW > 0.0f)    st.pvKwhToday += (st.pvW / 1000.0f) * dtHours;
+  if (st.gridW > 0.0f)  st.gridBuyKwhToday += (st.gridW / 1000.0f) * dtHours;
+  if (st.gridW < 0.0f)  st.gridSellKwhToday += (std::fabs(st.gridW) / 1000.0f) * dtHours;
+  if (st.loadW > 0.0f)  st.loadKwhToday += (st.loadW / 1000.0f) * dtHours;
+  if (st.batW > 0.0f)   st.batChgKwhToday += (st.batW / 1000.0f) * dtHours;
+  if (st.batW < 0.0f)   st.batDisKwhToday += (std::fabs(st.batW) / 1000.0f) * dtHours;
+
+  if (st.gridV > 50.0f) {
+    st.gridA = std::fabs(st.gridW) / st.gridV;
+    st.loadA = st.loadW / st.gridV;
+  }
+}
+
+void pollSenergy() {
+  uint16_t r[12] = {0};
+  bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 10, r);
+  if (!ok) {
+    ok = stepScanSenergyRs485(r);
+  }
+  if (!ok) {
+    st.rs485Connected = false;
+    syncFallbackPowersFromBms();
+    updateEnergyCounters();
+    if (st.lastRxBytes == 0) {
+      st.rs485Diag = "Không nhận byte hợp lệ (đã lọc nhiễu; kiểm tra A+/B-, TXD/RXD, GND)";
+    }
+    return;
+  }
+
+  bool wasDisconnected = !st.rs485Connected;
+  st.rs485Connected = true;
+  st.rs485OkCount++;
+
+  // Nếu R0 là 0xFFFF (65535) khi chưa có PV thì giữ 0W
+  st.pvW         = (r[0] == 0xFFFF) ? 0.0f : (float)r[0];
+  st.gridW       = (r[1] == 0xFFFF) ? 0.0f : (float)((int16_t)r[1]);
+  st.loadW       = (float)r[2];
+  st.backupLoadW = (float)r[3];
+  if (!st.bmsConnected) st.batW = (float)((int16_t)r[4]);
+  if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
+  if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
+  int16_t rawInvT = (int16_t)r[7];
+  if (rawInvT > -200 && rawInvT < 1200) st.invTempC = (float)rawInvT * 0.1f;
+
+  uint16_t pBuf[16] = {0};
+  if (readRegsOnce(st.activeRs485Id, st.probeRegBase, 16, pBuf)) {
+    st.has1300 = true;
+    for (int k = 0; k < 16; k++) st.raw1300[k] = pBuf[k];
+  }
+
+  char hexBuf[16];
+  snprintf(hexBuf, sizeof(hexBuf), "0x%04X/0x%04X", st.activeRs485Base, st.probeRegBase);
+  st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) + ", FC=" + String(st.activeRs485Fc) + ")";
+
+  syncFallbackPowersFromBms();
+  updateEnergyCounters();
+
+  if (wasDisconnected && st.pendingPushCfg) {
+    applySenergyChargeSettings();
+    applySenergyDischargeSchedules();
+  }
+}
+
+// ==========================================
+// 7. GIAO TIẾP UART JK-BMS & GỬI DÒNG
+// ==========================================
+void sendJKFrameWithCrc(uint8_t* frame, size_t lenWithoutCrc) {
+  uint32_t sum = 0;
+  for (size_t i = 0; i < lenWithoutCrc; i++) sum += frame[i];
+  frame[lenWithoutCrc]     = (sum >> 8) & 0xFF;
+  frame[lenWithoutCrc + 1] = sum & 0xFF;
+
+  while (SerialBMS.available()) SerialBMS.read();
+  SerialBMS.write(frame, lenWithoutCrc + 2);
+  SerialBMS.flush();
+}
+
+void applyJKBmsCurrentLimits() {
+  uint16_t chgA = (uint16_t)clampF(st.bmsMaxChargeA, 0.0f, 200.0f);
+  uint16_t disA = (uint16_t)clampF(st.bmsMaxDischargeA, 0.0f, 200.0f);
+
+  uint8_t cmdChg[21] = {
+    0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x03, 0x01,
+    (uint8_t)(chgA >> 8), (uint8_t)(chgA & 0xFF),
+    0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00
+  };
+  sendJKFrameWithCrc(cmdChg, 19);
+  delay(25);
+
+  uint8_t cmdDis[21] = {
+    0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x03, 0x02,
+    (uint8_t)(disA >> 8), (uint8_t)(disA & 0xFF),
+    0x00, 0x00, 0x00, 0x00, 0x68, 0x00, 0x00
+  };
+  sendJKFrameWithCrc(cmdDis, 19);
+}
+
+void pollJKBMS() {
+  uint8_t req[21] = {
+    0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
+    0x06, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x68, 0x00, 0x00, 0x01, 0x29
+  };
+  while (SerialBMS.available()) SerialBMS.read();
+  SerialBMS.write(req, sizeof(req));
+  SerialBMS.flush();
+
+  uint8_t buf[350];
+  size_t len = 0;
+  unsigned long t0 = millis();
+  while (len < sizeof(buf) && (millis() - t0) < 130) {
+    if (SerialBMS.available()) {
+      buf[len++] = SerialBMS.read();
+      t0 = millis();
+    }
+  }
+  if (len >= 60 && buf[0] == 0x4E && buf[1] == 0x57) {
+    st.bmsConnected = true;
+    parseJKPacket(buf, len);
+  } else {
+    st.bmsConnected = false;
+  }
+}
+
+// ==========================================
+// 8. LƯU & ĐỔI WIFI QUA AP DỰ PHÒNG
+// ==========================================
+void loadSavedWifi() {
+  prefs.begin("solar_wifi", true);
+  st.wifiSsid = prefs.getString("ssid", DEFAULT_WIFI_SSID);
+  st.wifiPass = prefs.getString("pass", DEFAULT_WIFI_PASS);
+  prefs.end();
+}
+
+void saveWifiToFlash(const String& ssid, const String& pass) {
+  prefs.begin("solar_wifi", false);
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", pass);
+  prefs.end();
+}
+
+void initWifiWithFallback() {
+  loadSavedWifi();
+  updateBatteryCapacityCalc();
+
+  WiFi.persistent(false);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  st.activeIp = WiFi.softAPIP().toString();
+
+  WiFi.begin(st.wifiSsid.c_str(), st.wifiPass.c_str());
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 4000) {
+    server.handleClient();
+    delay(40);
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    st.staConnected = true;
+    st.activeIp = WiFi.localIP().toString();
+    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+  } else {
+    st.staConnected = false;
+    lastWifiRetry = millis();
+  }
+}
+
+void maintainWifiConnection(unsigned long now) {
+  if (otaBusy) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!st.staConnected) {
+      st.staConnected = true;
+      st.activeIp = WiFi.localIP().toString();
+      configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+    }
+    return;
+  }
+
+  st.staConnected = false;
+  st.activeIp = WiFi.softAPIP().toString();
+  if (now - lastWifiRetry >= 15000) {
+    lastWifiRetry = now;
+    WiFi.disconnect();
+    WiFi.begin(st.wifiSsid.c_str(), st.wifiPass.c_str());
+  }
+}
+
+// ==========================================
+// 9. WEB GIÁM SÁT 3D & ĐIỀU KHIỂN
+// ==========================================
+void sendMainPageStream() {
+  syncFallbackPowersFromBms();
+  updateBatteryCapacityCalc();
+  int activeDisW = getActiveDischargePowerW();
+
+  struct tm ti;
+  char clockBuf[16] = "--:--:--";
+  if (getLocalTime(&ti, 10)) {
+    snprintf(clockBuf, sizeof(clockBuf), "%02d:%02d:%02d", ti.tm_hour, ti.tm_min, ti.tm_sec);
+  }
+
+  char probeHex[8];
+  snprintf(probeHex, sizeof(probeHex), "0x%04X", st.probeRegBase);
+
+  String cells = "";
+  for (int i = 0; i < 8; i++) {
+    cells += "<div class='c'>C" + String(i + 1) + "<b>" + String(st.cellV[i], 3) + "V</b></div>";
+  }
+
+  String rawList = "";
+  for (int i = 0; i < 16; i++) {
+    rawList += "R" + String(i) + "=" + String(st.raw1300[i]);
+    if (i < 15) rawList += " | ";
+  }
+
+  String rs485Line = "RS485 (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) +
+    ", GPIO 26/27): " + st.rs485Diag +
+    " | Gửi: " + String(st.rs485TxCount) + " | OK: " + String(st.rs485OkCount);
+
+  String canBadgeTxt = "CAN Pylon (" + String(CAN_BAUD_KBPS) + "kbps): " + st.canStateLabel +
+    " | Mã: " + st.canLastErr +
+    " | TX:" + String(st.canTxCount) + " | ERR:" + String(st.canErrCount) +
+    " | TEC:" + String(st.canTxErrCnt) + " | REC:" + String(st.canRxErrCnt);
+
+  String netInfo = st.staConnected
+    ? ("Wi-Fi: " + st.wifiSsid + " (" + st.activeIp + ")")
+    : ("AP dự phòng: " + String(AP_SSID) + " (192.168.4.1)");
+  String bmsInfo = st.bmsConnected
+    ? ("JK-BMS UART: MOS Sạc " + String(st.bmsMosChgOn ? "BẬT" : "TẮT") + " | Xả " + String(st.bmsMosDisOn ? "BẬT" : "TẮT"))
+    : "JK-BMS UART: Chờ dữ liệu (GPIO 16/17)";
+
+  String pvTopTxt     = formatPowerKwOrW(st.pvW);
+  String gridLabel    = (st.gridW < -5.0f) ? "LƯỚI · BÁN" : ((st.gridW > 5.0f) ? "LƯỚI · MUA" : "LƯỚI · 0 W");
+  String gridValTxt   = formatPowerKwOrW(st.gridW);
+  String loadValTxt   = formatPowerKwOrW(st.loadW);
+  String batPwrTxt    = formatPowerKwOrW(st.batW);
+  String activeDisTxt = formatPowerKwOrW((float)activeDisW);
+
+  String batStateShort = (st.batA > 0.1f)
+    ? ("PIN · SẠC " + batPwrTxt)
+    : ((st.batA < -0.1f) ? ("PIN · XẢ " + batPwrTxt) : "PIN · 0 W");
+
+  String batStatePill = (st.batA > 0.1f)
+    ? ("Đang sạc +" + String(st.batA, 2) + "A (" + batPwrTxt + ")")
+    : ((st.batA < -0.1f) ? ("Đang xả " + String(st.batA, 2) + "A (" + batPwrTxt + ")") : "Đứng yên 0.00A (0 W)");
+
+  int litBars = clampI((st.soc + 9) / 10, 0, 10);
+  String batBars = "";
+  for (int b = 0; b < 10; b++) {
+    batBars += "<span class='bseg" + String(b < litBars ? " on" : "") + "'></span>";
+  }
+
+  float estSavedVnd = maxF(0.0f, (st.pvKwhToday + st.gridSellKwhToday) * st.kwhPriceVnd);
+  float estGridVnd  = maxF(0.0f, st.gridBuyKwhToday * st.kwhPriceVnd);
+
+  int pvFlow   = (st.pvW > 15.0f) ? 1 : 0;
+  int gridFlow = (st.gridW < -15.0f) ? -1 : ((st.gridW > 15.0f) ? 1 : 0);
+  int loadFlow = (st.loadW > 15.0f) ? 1 : 0;
+  int batFlow  = (st.batA > 0.15f) ? 1 : ((st.batA < -0.15f) ? -1 : 0);
+
+  String html;
+  html.reserve(16500);
+
+  html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
+  html += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
+  html += "<title>Senergy 4kW 3D & JK-BMS</title>";
+  html += "<style>";
+  html += "*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#070c17;color:#f1f5f9;margin:0;padding:12px 12px 72px 12px;max-width:680px;margin-inline:auto}";
+  html += ".top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}";
+  html += ".top-btns{display:flex;gap:8px;align-items:center}";
+  html += ".inv-btn{padding:8px 11px;border-radius:10px;border:1px solid #33486e;font-weight:700;font-size:12px;color:#e2e8f0;background:#111c33;cursor:pointer}";
+  html += ".clk{background:#111c33;border:1px solid #24365c;padding:6px 10px;border-radius:10px;font-size:12px;font-weight:700;color:#cbd5e1}";
+  html += ".hero3d{position:relative;background:radial-gradient(circle at 50% 42%,#15284c 0%,#0b1426 62%,#070c17 100%);border:1px solid #1e3154;border-radius:18px;padding:10px 8px 14px 8px;margin-bottom:12px;overflow:hidden}";
+  html += ".hz-top{text-align:center;margin-bottom:2px}";
+  html += ".hz-num{font-size:28px;font-weight:900;letter-spacing:-0.5px;color:#fff;line-height:1.1}";
+  html += ".hz-lbl{font-size:11px;font-weight:800;letter-spacing:1.2px;color:#fbbf24;margin-top:2px}";
+  html += ".hero-mid{display:grid;grid-template-columns:84px 1fr 84px;align-items:center;gap:4px;margin-top:2px}";
+  html += ".side-stat{text-align:center;z-index:2}";
+  html += ".side-num{font-size:18px;font-weight:900;color:#fff;line-height:1.1}";
+  html += ".side-sub{font-size:10px;font-weight:800;letter-spacing:.7px;color:#94a3b8;margin-top:3px}";
+  html += ".iso-svg{width:100%;height:auto;display:block;filter:drop-shadow(0 12px 18px rgba(0,0,0,.45))}";
+  html += ".bat-bot{text-align:center;margin-top:2px}";
+  html += ".bat-pct{font-size:28px;font-weight:900;color:#fff;line-height:1.1}";
+  html += ".bat-sub{font-size:11px;font-weight:800;letter-spacing:1px;color:#4ade80;margin-top:2px}";
+  html += ".mini-tags{display:flex;justify-content:center;gap:6px;flex-wrap:wrap;margin-top:8px}";
+  html += ".mtag{font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;background:#0d1b30;border:1px solid #23385e;color:#cbd5e1}";
+  html += ".two-col{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}";
+  html += ".card2{background:#111827;border:1px solid #222f47;border-radius:16px;padding:13px}";
+  html += ".c2-head{font-size:13px;font-weight:700;color:#e2e8f0;display:flex;align-items:center;gap:6px}";
+  html += ".dot-y{width:8px;height:8px;border-radius:50%;background:#f59e0b;display:inline-block}";
+  html += ".dot-g{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block}";
+  html += ".c2-big{font-size:26px;font-weight:900;color:#fff;margin:8px 0 6px 0;line-height:1.1}";
+  html += ".c2-big small{font-size:13px;font-weight:600;color:#94a3b8}";
+  html += ".bseg-row{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin:10px 0 8px 0}";
+  html += ".bseg{height:12px;border-radius:3px;background:#1e293b}";
+  html += ".bseg.on{background:#10b981;box-shadow:0 0 6px rgba(16,185,129,.45)}";
+  html += ".c2-foot{font-size:12px;font-weight:700;color:#cbd5e1}";
+  html += ".en-panel{background:#111827;border:1px solid #222f47;border-radius:16px;padding:13px;margin-bottom:12px}";
+  html += ".en-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}";
+  html += ".en-badge{background:#064e3b;color:#34d399;font-size:11px;font-weight:800;padding:4px 9px;border-radius:8px;margin-top:4px;display:inline-block}";
+  html += ".en-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}";
+  html += ".en-tile{background:#0b1220;border:1px solid #1e293b;border-radius:12px;padding:10px 8px}";
+  html += ".en-t-lbl{font-size:11px;color:#94a3b8;font-weight:600}";
+  html += ".en-t-val{font-size:19px;font-weight:900;color:#fff;margin-top:4px}";
+  html += ".en-t-val small{font-size:11px;font-weight:600;color:#94a3b8}";
+  html += ".money-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}";
+  html += ".m-item{background:#0b1220;border:1px solid #1e293b;border-radius:11px;padding:8px;text-align:center}";
+  html += ".m-item span{display:block;font-size:10px;color:#94a3b8;text-transform:uppercase}.m-item b{display:block;font-size:14px;margin-top:2px}";
+  html += ".bms-card{background:#111827;border:1px solid #222f47;border-radius:16px;padding:13px;margin-bottom:12px}";
+  html += ".cells{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-top:10px}";
+  html += ".c{background:#0b1220;border:1px solid #1e293b;border-radius:10px;padding:7px 4px;text-align:center;font-size:11px;color:#cbd5e1}";
+  html += ".c b{display:block;color:#38bdf8;font-size:14px;margin-top:2px}";
+  html += ".box{background:#111827;border:1px solid #222f47;border-radius:14px;padding:12px;margin-bottom:12px}";
+  html += ".lbl{font-size:13px;color:#94a3b8;font-weight:600}.sub{font-size:12px;color:#cbd5e1;margin-top:5px}";
+  html += ".diag-box{background:#081426;border:1px solid #0284c7;border-radius:10px;padding:8px 10px;margin:7px 0;font-size:12px;color:#7dd3fc;font-weight:700;line-height:1.35}";
+  html += ".can-pill{background:#081f18;border:1px solid #16a34a;border-radius:10px;padding:8px 10px;margin:7px 0;font-size:12px;color:#86efac;font-weight:700;line-height:1.35}";
+  html += ".raw-box{background:#0b1220;border:1px dashed #33486e;border-radius:10px;padding:8px 10px;margin-top:7px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd5e1;line-height:1.45;word-break:break-word}";
+  html += ".row{display:flex;justify-content:space-between;align-items:center;margin:8px 0;gap:8px;font-size:13px}";
+  html += ".sec-title{display:block;color:#38bdf8;margin:11px 0 5px 0;font-weight:700;font-size:13px}";
+  html += "input[type='number'],input[type='text']{width:104px;padding:6px 8px;border-radius:7px;border:1px solid #3b4d70;background:#0b1220;color:#fff;text-align:right}";
+  html += "input[type='text']{text-align:left}input[type='checkbox']{width:18px;height:18px}";
+  html += "a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:10px 12px;border-radius:9px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:9px;cursor:pointer}";
+  html += "a.sec{background:#334155}";
+  html += ".bnav{position:fixed;left:0;right:0;bottom:0;background:#0c1322;border-top:1px solid #1e293b;display:grid;grid-template-columns:repeat(3,1fr);padding:7px 6px;z-index:20}";
+  html += ".bnav a{text-align:center;text-decoration:none;color:#94a3b8;font-size:11px;font-weight:700}";
+  html += ".bnav a.actv{color:#38bdf8}";
+  html += "</style></head><body>";
+
+  html += "<div class='top'><div class='top-btns'>"
+          "<form method='POST' action='/toggle-inv' style='margin:0'><button class='inv-btn' type='submit'>" +
+          String(st.invertBatSign ? "↕ Đảo dòng: BẬT" : "↕ Đảo dòng: TẮT") + "</button></form>"
+          "</div><div class='clk'>● " + String(clockBuf) + "</div></div>";
+
+  html += "<div id='sec-3d' class='hero3d'>"
+          "<div class='hz-top'><div class='hz-num'>" + pvTopTxt + "</div><div class='hz-lbl'>MẶT TRỜI</div></div>"
+          "<div class='hero-mid'>"
+          "<div class='side-stat'><div class='side-num'>" + gridValTxt + "</div><div class='side-sub'>" + gridLabel + "</div></div>";
+
+  html += "<svg class='iso-svg' viewBox='0 0 360 225' xmlns='http://www.w3.org/2000/svg'>"
+          "<defs>"
+          "<linearGradient id='roofG' x1='0' y1='0' x2='1' y2='1'>"
+          "<stop offset='0%' stop-color='#27467a'/><stop offset='100%' stop-color='#142547'/></linearGradient>"
+          "<linearGradient id='wallL' x1='0' y1='0' x2='0' y2='1'>"
+          "<stop offset='0%' stop-color='#253554'/><stop offset='100%' stop-color='#152036'/></linearGradient>"
+          "<linearGradient id='wallR' x1='0' y1='0' x2='0' y2='1'>"
+          "<stop offset='0%' stop-color='#1b2740'/><stop offset='100%' stop-color='#0f1729'/></linearGradient>"
+          "<linearGradient id='panelG' x1='0' y1='0' x2='1' y2='1'>"
+          "<stop offset='0%' stop-color='#2563eb'/><stop offset='100%' stop-color='#0ea5e9'/></linearGradient>"
+          "</defs>"
+          "<polygon points='180,52 332,126 180,200 28,126' fill='#0c182e' stroke='#264575' stroke-width='1.3'/>"
+          "<line x1='104' y1='89' x2='256' y2='163' stroke='#1b3257' stroke-width='0.9'/>"
+          "<line x1='256' y1='89' x2='104' y2='163' stroke='#1b3257' stroke-width='0.9'/>"
+          "<line x1='142' y1='70' x2='294' y2='144' stroke='#1b3257' stroke-width='0.8'/>"
+          "<line x1='66' y1='107' x2='218' y2='181' stroke='#1b3257' stroke-width='0.8'/>"
+          "<line x1='54' y1='42' x2='54' y2='124' stroke='#94a3b8' stroke-width='3' stroke-linecap='round'/>"
+          "<line x1='40' y1='56' x2='68' y2='56' stroke='#cbd5e1' stroke-width='2.4'/>"
+          "<line x1='44' y1='70' x2='64' y2='70' stroke='#cbd5e1' stroke-width='2'/>"
+          "<circle cx='54' cy='125' r='4' fill='#38bdf8'/>"
+          "<polygon points='108,104 166,74 166,132 108,158' fill='url(#wallL)' stroke='#37517d' stroke-width='1'/>"
+          "<polygon points='166,74 236,108 236,162 166,132' fill='url(#wallR)' stroke='#2d4369' stroke-width='1'/>"
+          "<polygon points='96,102 166,46 184,56 114,112' fill='url(#roofG)' stroke='#60a5fa' stroke-width='1.1'/>"
+          "<polygon points='166,46 248,96 236,108 166,74' fill='#1e335c' stroke='#3b82f6' stroke-width='1'/>"
+          "<polygon points='122,120 142,110 142,126 122,136' fill='#0d172a' stroke='#475569' stroke-width='0.9'/>"
+          "<polygon points='194,118 214,127 214,143 194,134' fill='#0d172a' stroke='#475569' stroke-width='0.9'/>"
+          "<polygon points='112,96 164,56 176,63 124,103' fill='url(#panelG)' stroke='#93c5fd' stroke-width='1'/>"
+          "<line x1='129' y1='83' x2='141' y2='90' stroke='#bfdbfe' stroke-width='0.8'/>"
+          "<line x1='146' y1='70' x2='158' y2='77' stroke='#bfdbfe' stroke-width='0.8'/>"
+          "<line x1='120' y1='88' x2='168' y2='59' stroke='#bfdbfe' stroke-width='0.7'/>"
+          "<rect x='152' y='105' width='24' height='22' rx='4' fill='#0f172a' stroke='#22c55e' stroke-width='1.6'/>"
+          "<circle cx='164' cy='116' r='4' fill='#4ade80'/>"
+          "<polygon points='242,122 284,102 284,154 242,174' fill='#16243d' stroke='#22c55e' stroke-width='1.3'/>"
+          "<polygon points='284,102 304,112 304,162 284,154' fill='#0e182b' stroke='#16a34a' stroke-width='1.2'/>"
+          "<rect x='250' y='114' width='24' height='7' rx='2' fill='#070d1a' stroke='#34d399' stroke-width='0.9'/>"
+          "<rect x='253' y='116' width='18' height='3' fill='#4ade80'/>"
+          "<circle cx='294' cy='136' r='3.5' fill='#38bdf8'/>"
+          "<path id='pPv' d='M 148,78 L 164,92 L 164,105' fill='none' stroke='#f59e0b' stroke-width='2.2' stroke-dasharray='4 4'/>"
+          "<path id='pGrid' d='M 54,125 L 106,150 L 152,124' fill='none' stroke='#38bdf8' stroke-width='2.2' stroke-dasharray='4 4'/>"
+          "<path id='pBat' d='M 176,124 L 222,146 L 242,138' fill='none' stroke='#22c55e' stroke-width='2.4' stroke-dasharray='4 4'/>"
+          "<path id='pLoad' d='M 214,134 L 288,168' fill='none' stroke='#fb923c' stroke-width='2' stroke-dasharray='4 4'/>"
+          "<circle r='3.6' fill='#fbbf24' opacity='" + String(pvFlow ? "1" : "0.15") + "'><animateMotion dur='1.6s' repeatCount='indefinite' keyPoints='" + String(pvFlow ? "0;1" : "0;0") + "' keyTimes='0;1'><mpath href='#pPv'/></animateMotion></circle>"
+          "<circle r='3.6' fill='#38bdf8' opacity='" + String(gridFlow != 0 ? "1" : "0.15") + "'><animateMotion dur='1.8s' repeatCount='indefinite' keyPoints='" + String(gridFlow < 0 ? "1;0" : "0;1") + "' keyTimes='0;1'><mpath href='#pGrid'/></animateMotion></circle>"
+          "<circle r='3.8' fill='#4ade80' opacity='" + String(batFlow != 0 ? "1" : "0.15") + "'><animateMotion dur='1.7s' repeatCount='indefinite' keyPoints='" + String(batFlow < 0 ? "1;0" : "0;1") + "' keyTimes='0;1'><mpath href='#pBat'/></animateMotion></circle>"
+          "<circle r='3.4' fill='#fb923c' opacity='" + String(loadFlow ? "1" : "0.15") + "'><animateMotion dur='1.5s' repeatCount='indefinite' keyPoints='" + String(loadFlow ? "0;1" : "0;0") + "' keyTimes='0;1'><mpath href='#pLoad'/></animateMotion></circle>"
+          "</svg>";
+
+  html += "<div class='side-stat'><div class='side-num'>" + loadValTxt + "</div><div class='side-sub'>TẢI</div></div>"
+          "</div>"
+          "<div class='bat-bot'><div class='bat-pct'>" + String(st.soc) + "%</div><div class='bat-sub'>" + batStateShort + "</div></div>"
+          "<div class='mini-tags'>"
+          "<span class='mtag'>" + String(st.rs485Connected ? "RS485 OK" : "RS485 CHỜ") + "</span>"
+          "<span class='mtag'>CAN " + String(CAN_BAUD_KBPS) + "K: " + String(st.canTxOk ? "OK" : "ERR") + "</span>"
+          "<span class='mtag'>Inv: " + String(st.invTempC, 1) + "°C</span>"
+          "<span class='mtag'>Xả lịch: " + activeDisTxt + "</span>"
+          "</div></div>";
+
+  html += "<div id='sec-stat' class='two-col'>"
+          "<div class='card2'><div class='c2-head'><span class='dot-y'></span>Mặt trời hôm nay</div>"
+          "<div class='c2-big'>" + String(st.pvKwhToday, 1) + " <small>kWh</small></div>"
+          "<svg viewBox='0 0 140 36' style='width:100%;height:36px;display:block;margin:8px 0'>"
+          "<polyline fill='none' stroke='#f59e0b' stroke-width='2.2' points='2,32 28,28 54,22 78,15 102,18 122,7 138,14'/>"
+          "</svg>"
+          "<div class='c2-foot'>Công suất: " + pvTopTxt + "</div></div>"
+
+          "<div class='card2'><div class='c2-head'><span class='dot-g'></span>Pin (8S 280Ah)</div>"
+          "<div class='c2-big'>" + batPwrTxt + "</div>"
+          "<div class='bseg-row'>" + batBars + "</div>"
+          "<div class='c2-foot'>" + String(st.soc) + "% · " + String(st.batV, 1) + " V · " + String(std::fabs(st.batA), 1) + " A " +
+          String(st.batA > 0.1f ? "sạc" : (st.batA < -0.1f ? "xả" : "chờ")) + "</div></div></div>";
+
+  html += "<div class='en-panel'><div class='en-top'><div>"
+          "<div style='font-size:18px;font-weight:800;color:#fff'>Năng lượng hôm nay</div>"
+          "<div class='en-badge'>" + String(st.remainCapWh / 1000.0f, 1) + " kWh còn · " + String(st.packTempC, 1) + "°C</div>"
+          "</div><div style='text-align:right;font-size:12px;color:#94a3b8'><b>" + batStatePill + "</b><br>Lệch " + String(st.cellDeltaMv, 0) + " mV</div></div>"
+          "<div class='en-grid'>"
+          "<div class='en-tile'><div class='en-t-lbl'>☀ Mặt trời</div><div class='en-t-val'>" + String(st.pvKwhToday, 1) + " <small>kWh</small></div></div>"
+          "<div class='en-tile'><div class='en-t-lbl'>🔋 Sạc pin</div><div class='en-t-val'>" + String(st.batChgKwhToday, 1) + " <small>kWh</small></div></div>"
+          "<div class='en-tile'><div class='en-t-lbl'>🔋 Xả pin</div><div class='en-t-val'>" + String(st.batDisKwhToday, 1) + " <small>kWh</small></div></div>"
+          "<div class='en-tile'><div class='en-t-lbl'>⬇ Mua lưới</div><div class='en-t-val'>" + String(st.gridBuyKwhToday, 1) + " <small>kWh</small></div></div>"
+          "<div class='en-tile'><div class='en-t-lbl'>⬆ Bán lưới</div><div class='en-t-val'>" + String(st.gridSellKwhToday, 1) + " <small>kWh</small></div></div>"
+          "<div class='en-tile'><div class='en-t-lbl'>🏠 Tải dùng</div><div class='en-t-val'>" + String(st.loadKwhToday, 1) + " <small>kWh</small></div></div>"
+          "</div>"
+          "<div class='money-grid'>"
+          "<div class='m-item'><span>Ước tính tiết kiệm (PV+Bán)</span><b style='color:#4ade80'>" + String(estSavedVnd, 0) + " đ</b></div>"
+          "<div class='m-item'><span>Ước tính mua lưới</span><b style='color:#f87171'>" + String(estGridVnd, 0) + " đ</b></div>"
+          "</div></div>";
+
+  html += "<div id='sec-info' class='bms-card'><div style='display:flex;justify-content:space-between;align-items:center'>"
+          "<b>Chi tiết 8 Cell JK-BMS</b><span class='lbl'>" + String(st.bmsConnected ? "UART OK" : "Chờ UART") + "</span></div>"
+          "<div class='cells'>" + cells + "</div></div>";
+
+  html += "<div class='box'><div class='lbl'>Chẩn đoán RS485, CAN (" + String(CAN_BAUD_KBPS) + "kbps) & Thanh ghi (" + String(probeHex) + ")</div>"
+          "<div class='diag-box'>" + rs485Line + "</div>"
+          "<div class='can-pill'>" + canBadgeTxt + "</div>"
+          "<div class='raw-box'><b>Raw " + String(probeHex) + " (R0..R15):</b><br>" + rawList + "</div>"
+          "<div class='sub' style='margin-top:7px'>" + bmsInfo + "</div>"
+          "<div class='sub'>" + netInfo + "</div>"
+          "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>";
+
+  html += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b>"
+          "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W (" + activeDisTxt + ")</b></div>"
+          "<span class='sec-title'>Áp sạc, Ah sạc & CS sạc hòa lưới</span>"
+          "<div class='row'><span>Áp sạc (24.0 - 30.0 V)</span><input type='number' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "'></div>"
+          "<div class='row'><span>Ah sạc (10 - 100 Ah)</span><input type='number' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "'></div>"
+          "<div class='row'><span>CS sạc hòa lưới (0 - 4000 W)</span><input type='number' min='0' max='4000' step='50' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "'></div>";
+
+  html += "<span class='sec-title'>Lịch xả 1 (Chế độ Xả)</span>"
+          "<div class='row'><span>Bật lịch xả 1</span><input type='checkbox' name='d1_en' value='1' " + String(st.dis1Enabled ? "checked" : "") + "></div>"
+          "<div class='row'><span>Giờ xả 1 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d1_s' value='" + String(st.dis1StartHour) + "' style='width:54px'> <input type='number' min='0' max='23' name='d1_e' value='" + String(st.dis1EndHour) + "' style='width:54px'></div></div>"
+          "<div class='row'><span>Công suất xả 1 (W)</span><input type='number' min='0' max='4000' name='d1_w' value='" + String(st.dis1PowerW) + "'></div>";
+
+  html += "<span class='sec-title'>Lịch xả 2 (Chế độ Xả)</span>"
+          "<div class='row'><span>Bật lịch xả 2</span><input type='checkbox' name='d2_en' value='1' " + String(st.dis2Enabled ? "checked" : "") + "></div>"
+          "<div class='row'><span>Giờ xả 2 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:54px'> <input type='number' min='0' max='23' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:54px'></div></div>"
+          "<div class='row'><span>Công suất xả 2 (W)</span><input type='number' min='0' max='4000' name='d2_w' value='" + String(st.dis2PowerW) + "'></div>";
+
+  html += "<span class='sec-title'>Ngưỡng, giới hạn, đơn giá & Dò thanh ghi RS485</span>"
+          "<div class='row'><span>Đơn giá điện (đ/kWh)</span><input type='number' min='500' max='10000' step='50' name='kwh_vnd' value='" + String(st.kwhPriceVnd, 0) + "'></div>"
+          "<div class='row'><span>Vùng thanh ghi dò (Hex)</span><input type='text' name='probe_reg' value='" + String(probeHex) + "'></div>"
+          "<div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div>"
+          "<div class='row'><span>CS xả tối đa (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div>"
+          "<div class='row'><span>Điện áp dừng xả (V)</span><input type='number' step='0.1' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div>"
+          "<div class='row'><span>Dòng sạc BMS (A)</span><input type='number' step='1' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "'></div>"
+          "<div class='row'><span>Dòng xả BMS (A)</span><input type='number' step='1' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "'></div>"
+          "<div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " + String(st.invertBatSign ? "checked" : "") + "></div>"
+          "<button class='act' type='submit'>Lưu & Gửi xuống thiết bị</button></form>";
+
+  html += "<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>Cập nhật OTA (.bin) qua trình duyệt</b>"
+          "<input type='file' name='update' accept='.bin' required style='width:100%;margin-top:6px'>"
+          "<button class='act' type='submit'>Nạp OTA</button></form>"
+          "<nav class='bnav'><a class='actv' href='#sec-3d'>🏠 Tổng quan</a><a href='#sec-stat'>📊 Thống kê</a><a href='#sec-info'>ℹ Thông tin</a></nav>"
+          "<script>window.__otaPaused=false;(function(){var f=document.querySelector(\"form[action='/update']\");if(f){var inp=f.querySelector(\"input[type='file']\");if(inp)inp.addEventListener('change',function(){window.__otaPaused=true;});f.addEventListener('submit',function(){window.__otaPaused=true;});}})();setInterval(function(){if(window.__otaPaused)return;if(document.activeElement&&['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName))return;fetch('/',{cache:'no-store'}).then(function(r){return r.text();}).then(function(t){if(window.__otaPaused)return;var d=new DOMParser().parseFromString(t,'text/html');['.hero3d','.two-col','.en-panel','.bms-card'].forEach(function(s){var a=document.querySelector(s);var b=d.querySelector(s);if(a&&b)a.innerHTML=b.innerHTML;});var x1=document.querySelectorAll('.box')[0];var x2=d.querySelectorAll('.box')[0];if(x1&&x2)x1.innerHTML=x2.innerHTML;}).catch(function(){});},3000);</script>"
+          "</body></html>";
+
+  server.send(200, "text/html; charset=utf-8", html);
+}
+
+String renderWifiPage() {
+  String h = "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
+  h += "<meta name='viewport' content='width=device-width,initial-scale=1'><title>Cài đặt Wi-Fi</title>";
+  h += "<style>body{font-family:sans-serif;background:#070d1a;color:#f1f5f9;margin:0;padding:12px}";
+  h += ".box{background:#0f192e;border:1px solid #24365c;border-radius:12px;padding:12px}";
+  h += "label{display:block;font-size:13px;color:#94a3b8;margin-top:10px}";
+  h += "input{width:100%;box-sizing:border-box;padding:8px;margin-top:4px;border-radius:8px;border:1px solid #3b4d70;background:#070d1a;color:#fff}";
+  h += "button,a{display:block;text-align:center;text-decoration:none;padding:9px 12px;border-radius:8px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;box-sizing:border-box;margin-top:12px}";
+  h += "a{background:#334155}</style></head><body><h3>Cài lại Wi-Fi nhà cho ESP32</h3>";
+  h += "<form class='box' method='POST' action='/wifi-save'>";
+  h += "<div style='font-size:13px;color:#38bdf8'>Wi-Fi nội bộ dự phòng: ESP32_SolarBMS (192.168.4.1)</div>";
+  h += "<label>Tên Wi-Fi mới (SSID)</label><input type='text' name='ssid' value='" + st.wifiSsid + "' required>";
+  h += "<label>Mật khẩu Wi-Fi mới</label><input type='text' name='pass' value='" + st.wifiPass + "'>";
+  h += "<button type='submit'>Lưu Wi-Fi & Khởi động lại</button>";
+  h += "<a href='/'>Quay lại trang giám sát</a></form></body></html>";
+  return h;
+}
+
+void setupWeb() {
+  server.on("/ping", HTTP_GET, []() {
+    server.send(200, "text/plain; charset=utf-8", "OK - ESP32 WebServer đang chạy!");
+  });
+
+  server.on("/", HTTP_GET, []() {
+    sendMainPageStream();
+  });
+
+  server.on("/toggle-inv", HTTP_POST, []() {
+    st.invertBatSign = !st.invertBatSign;
+    st.batA = -st.batA;
+    syncFallbackPowersFromBms();
+    saveChargeSettingsToFlash();
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+
+  server.on("/save", HTTP_POST, []() {
+    if (server.hasArg("chg_v"))      st.chargeVoltV    = server.arg("chg_v").toFloat();
+    if (server.hasArg("chg_ah"))     st.chargeAh       = server.arg("chg_ah").toInt();
+    if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = server.arg("grid_chg_w").toInt();
+    if (server.hasArg("kwh_vnd"))    st.kwhPriceVnd    = clampF(server.arg("kwh_vnd").toFloat(), 500.0f, 10000.0f);
+    st.invertBatSign = server.hasArg("inv_sign");
+
+    if (server.hasArg("probe_reg")) {
+      String pr = server.arg("probe_reg");
+      pr.trim();
+      long parsed = strtol(pr.c_str(), nullptr, 0);
+      if (parsed >= 0 && parsed <= 0xFFFF) {
+        st.probeRegBase = (uint16_t)parsed;
+      }
+    }
+
+    st.dis1Enabled = server.hasArg("d1_en");
+    if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
+    if (server.hasArg("d1_e")) st.dis1EndHour   = server.arg("d1_e").toInt();
+    if (server.hasArg("d1_w")) st.dis1PowerW    = server.arg("d1_w").toInt();
+
+    st.dis2Enabled = server.hasArg("d2_en");
+    if (server.hasArg("d2_s")) st.dis2StartHour = server.arg("d2_s").toInt();
+    if (server.hasArg("d2_e")) st.dis2EndHour   = server.arg("d2_e").toInt();
+    if (server.hasArg("d2_w")) st.dis2PowerW    = server.arg("d2_w").toInt();
+
+    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = server.arg("dis_max_w").toInt();
+    if (server.hasArg("dis_cut_v")) st.invDischargeCutV = server.arg("dis_cut_v").toFloat();
+    if (server.hasArg("exp_w"))     st.gridExportLimitW = server.arg("exp_w").toInt();
+    if (server.hasArg("bms_ca"))    st.bmsMaxChargeA    = server.arg("bms_ca").toFloat();
+    if (server.hasArg("bms_da"))    st.bmsMaxDischargeA = server.arg("bms_da").toFloat();
+
+    saveChargeSettingsToFlash();
+    saveEnergyStatsToFlash();
+    applySenergyChargeSettings();
+    applySenergyDischargeSchedules();
+    applyJKBmsCurrentLimits();
+
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+
+  server.on("/wifi", HTTP_GET, []() {
+    server.send(200, "text/html; charset=utf-8", renderWifiPage());
+  });
+
+  server.on("/wifi-save", HTTP_POST, []() {
+    String newSsid = server.arg("ssid");
+    String newPass = server.arg("pass");
+    newSsid.trim();
+    if (newSsid.length() > 0) {
+      saveWifiToFlash(newSsid, newPass);
+      server.send(200, "text/html; charset=utf-8",
+        "<h3>Đã lưu Wi-Fi mới! ESP32 đang khởi động lại...</h3><p>Hãy đợi 10-15 giây rồi kiểm tra kết nối.</p>");
+      delay(1000);
+      ESP.restart();
+    } else {
+      server.send(400, "text/plain; charset=utf-8", "Tên Wi-Fi không được để trống.");
+    }
+  });
+
+  server.on("/update", HTTP_POST, []() {
+    bool ok = !Update.hasError() && Update.isFinished();
+    otaBusy = false;
+    server.send(200, "text/plain; charset=utf-8",
+      ok ? "OTA Thành công, đang khởi động lại..." : ("OTA Lỗi: " + String(Update.errorString())));
+    if (ok) {
+      delay(800);
+      ESP.restart();
+    }
+  }, []() {
+    HTTPUpload& up = server.upload();
+    if (up.status == UPLOAD_FILE_START) {
+      otaBusy = true;
+      Update.abort();
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+        otaBusy = false;
+      }
+    } else if (up.status == UPLOAD_FILE_WRITE) {
+      if (Update.isRunning()) {
+        Update.write(up.buf, up.currentSize);
+      }
+    } else if (up.status == UPLOAD_FILE_END) {
+      if (Update.isRunning()) {
+        Update.end(true);
+      }
+      otaBusy = false;
+    } else if (up.status == UPLOAD_FILE_ABORTED) {
+      Update.abort();
+      otaBusy = false;
+    }
+  });
+
+  server.begin();
+}
+
+void setup() {
+  Serial.begin(115200);
+  loadChargeSettingsFromFlash();
+  initWifiWithFallback();
+  setupWeb();
+
+  Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+
+  st.canReady = initCanBus();
+  if (st.canReady) {
+    xTaskCreatePinnedToCore(canTaskCode, "CanPylonTask", 4096, nullptr, 3, nullptr, 0);
+  }
+  applySenergyChargeSettings();
+  applySenergyDischargeSchedules();
+}
+
+void loop() {
+  server.handleClient();
+
+  unsigned long now = millis();
+  maintainWifiConnection(now);
+  if (otaBusy) {
+    delay(1);
+    return;
+  }
+
+  if (now - lastPoll >= POLL_MS) {
+    lastPoll = now;
+    pollJKBMS();
+    pollSenergy();
+    st.staConnected = (WiFi.status() == WL_CONNECTED);
+    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  }
+}
