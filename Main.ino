@@ -538,7 +538,7 @@ void canTaskCode(void* pvParameters) {
 }
 
 // ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW - DÒ NHANH & BẮT KHUNG NGẮN/LỖI
+// 6. MODBUS RTU CHO SENERGY 4KW - LỌC 0xFF, ƯU TIÊN 9600BPS & TIMEOUT 90MS
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -549,6 +549,14 @@ uint16_t modbusCRC(const uint8_t* p, size_t len) {
     }
   }
   return crc;
+}
+
+bool isAllFfBuffer(const uint8_t* p, size_t len) {
+  if (!p || len == 0) return false;
+  for (size_t i = 0; i < len; i++) {
+    if (p[i] != 0xFF) return false;
+  }
+  return true;
 }
 
 String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 12) {
@@ -568,9 +576,9 @@ void setRs485Baud(uint32_t baud) {
   if (st.activeRs485Baud == baud) return;
   st.activeRs485Baud = baud;
   Serial485.end();
-  delay(3);
+  delay(4);
   Serial485.begin(baud, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  delay(3);
+  delay(4);
 }
 
 bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16_t* out) {
@@ -595,7 +603,7 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
   uint8_t resp[160];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (idx < sizeof(resp) && (millis() - t0) < 55) {
+  while (idx < sizeof(resp) && (millis() - t0) < 90) {
     if (Serial485.available()) {
       resp[idx++] = Serial485.read();
       t0 = millis();
@@ -606,7 +614,15 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
   if (idx == 0) return false;
 
-  if (idx >= 5 && (resp[1] & 0x80) != 0) {
+  // Bỏ qua chuỗi toàn 0xFF (nhiễu đường truyền / mức nhàn rỗi)
+  if (isAllFfBuffer(resp, idx)) {
+    st.lastRxBytes = 0;
+    return false;
+  }
+
+  // Chỉ nhận diện khung Modbus Exception hợp lệ (không phải 0xFF)
+  if (idx >= 5 && resp[0] >= 1 && resp[0] <= 247 &&
+      resp[1] != 0xFF && (resp[1] & 0x80) != 0 && resp[2] <= 0x10) {
     uint16_t exCrc = ((uint16_t)resp[4] << 8) | resp[3];
     bool crcOk = (modbusCRC(resp, 3) == exCrc);
     st.rs485Diag = "EX ID:" + String(resp[0]) + " FC:0x" + String(resp[1], HEX) +
@@ -654,6 +670,7 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   return readRegsOnce(id, reg, count, out);
 }
 
+// Ưu tiên 9600bps trước, sau đó mới tới 115200bps
 bool stepScanSenergyRs485(uint16_t* out) {
   const uint32_t bauds[] = {9600, 115200};
   const uint8_t  ids[]   = {1, 2, 3, 4, 5};
