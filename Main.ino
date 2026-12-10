@@ -422,7 +422,6 @@ void sendCanFrames() {
   int16_t  chgA10 = (int16_t)std::lround(safeChgA * 10.0f);
   int16_t  disA10 = (int16_t)std::lround(safeDisA * 10.0f);
 
-  // 0x351: Điện áp sạc, dòng sạc tối đa, dòng xả tối đa
   twai_message_t m351 = {};
   m351.identifier = 0x351;
   m351.data_length_code = 6;
@@ -433,7 +432,6 @@ void sendCanFrames() {
   m351.data[4] = disA10 & 0xFF;
   m351.data[5] = (disA10 >> 8) & 0xFF;
 
-  // 0x355: SOC & SOH
   uint16_t socVal = (uint16_t)clampI(st.soc, 1, 100);
   uint16_t sohVal = 100;
   twai_message_t m355 = {};
@@ -444,7 +442,6 @@ void sendCanFrames() {
   m355.data[2] = sohVal & 0xFF;
   m355.data[3] = (sohVal >> 8) & 0xFF;
 
-  // 0x356: Điện áp thực, dòng thực, nhiệt độ
   float useV = (st.batV > 10.0f) ? st.batV : 25.6f;
   int16_t v100 = (int16_t)std::lround(useV * 100.0f);
   int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
@@ -460,15 +457,13 @@ void sendCanFrames() {
   m356.data[4] = t10 & 0xFF;
   m356.data[5] = (t10 >> 8) & 0xFF;
 
-  // 0x359: Cờ bảo vệ/cảnh báo chuẩn Pylon
   twai_message_t m359 = {};
   m359.identifier = 0x359;
   m359.data_length_code = 8;
-  m359.data[4] = 0x01; // Số module pin = 1
-  m359.data[5] = 0x50; // 'P'
-  m359.data[6] = 0x4E; // 'N'
+  m359.data[4] = 0x01;
+  m359.data[5] = 0x50;
+  m359.data[6] = 0x4E;
 
-  // 0x35C: Cờ cho phép sạc/xả (0xC0 = Enable Charge + Enable Discharge)
   uint8_t reqFlags = 0x00;
   if (st.bmsMosChgOn) reqFlags |= 0x80;
   if (st.bmsMosDisOn) reqFlags |= 0x40;
@@ -480,7 +475,6 @@ void sendCanFrames() {
   m35c.data[0] = reqFlags;
   m35c.data[1] = 0x00;
 
-  // 0x35E: Tên hãng PYLON
   twai_message_t m35e = {};
   m35e.identifier = 0x35E;
   m35e.data_length_code = 8;
@@ -527,7 +521,6 @@ void sendCanFrames() {
     st.canStateLabel = "LỖI GỬI KHUNG";
   }
 
-  // Xả bớt khung nhận từ inverter để không tràn RX queue
   twai_message_t rx;
   while (twai_receive(&rx, 0) == ESP_OK) {
   }
@@ -613,7 +606,6 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
   if (idx == 0) return false;
 
-  // Bắt khung phản hồi ngắn / Modbus Exception (thường 5 byte: ID, FC|0x80, EX_CODE, CRC_L, CRC_H)
   if (idx >= 5 && (resp[1] & 0x80) != 0) {
     uint16_t exCrc = ((uint16_t)resp[4] << 8) | resp[3];
     bool crcOk = (modbusCRC(resp, 3) == exCrc);
@@ -623,7 +615,6 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
     return false;
   }
 
-  // Nếu có byte trả về nhưng ít hơn gói chuẩn hoặc sai ID/FC, ghi nhận ngay để nhìn thấy
   if (idx < need) {
     st.rs485Diag = "Khung ngắn (" + String(idx) + "/" + String(need) + "B) ID:" + String(id) +
                    " FC:" + String(fc) + " [" + formatHexShort(resp, idx) + "]";
@@ -663,14 +654,13 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   return readRegsOnce(id, reg, count, out);
 }
 
-// Dò nhanh 8 bước mỗi chu kỳ poll, ưu tiên ID 1 và 9600/115200
 bool stepScanSenergyRs485(uint16_t* out) {
   const uint32_t bauds[] = {9600, 115200};
-  const uint8_t  ids[]   = {1, 2, 3};
+  const uint8_t  ids[]   = {1, 2, 3, 4, 5};
   const uint16_t bases[] = {0x0000, 0x0100, 0x1000, 0x1300, 0x2000, 0x3000};
 
   const int nBaud = 2;
-  const int nId   = 3;
+  const int nId   = 5;
   const int nBase = 6;
   const int totalCombos = nBaud * nId * nBase;
 
@@ -704,6 +694,242 @@ bool stepScanSenergyRs485(uint16_t* out) {
   }
   setRs485Baud(RS485_BAUD);
   return false;
+}
+
+bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
+  uint8_t targetId = (st.rs485Connected) ? st.activeRs485Id : id;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    while (Serial485.available()) Serial485.read();
+    uint8_t frame[8] = {
+      targetId, 0x06,
+      (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
+      (uint8_t)(val >> 8), (uint8_t)(val & 0xFF),
+      0, 0
+    };
+    uint16_t crc = modbusCRC(frame, 6);
+    frame[6] = crc & 0xFF;
+    frame[7] = crc >> 8;
+
+    Serial485.write(frame, 8);
+    Serial485.flush();
+
+    uint8_t resp[8];
+    size_t idx = 0;
+    unsigned long t0 = millis();
+    while (idx < 8 && (millis() - t0) < 110) {
+      if (Serial485.available()) resp[idx++] = Serial485.read();
+    }
+    if (idx == 8 && resp[0] == targetId && resp[1] == 0x06) {
+      uint16_t rCrc = ((uint16_t)resp[7] << 8) | resp[6];
+      if (modbusCRC(resp, 6) == rCrc) return true;
+    }
+    delay(10);
+  }
+  return false;
+}
+
+void loadChargeSettingsFromFlash() {
+  prefs.begin("senergy_cfg", true);
+  st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
+  st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
+  st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
+  st.invertBatSign  = prefs.getBool("inv_sign", false);
+  st.acChargeEnabled = prefs.getBool("ac_chg", false);
+  st.pvKwhToday      = prefs.getFloat("pv_kwh", 0.0f);
+  st.gridBuyKwhToday = prefs.getFloat("buy_kwh", 0.0f);
+  st.gridSellKwhToday = prefs.getFloat("sell_kwh", 0.0f);
+  st.loadKwhToday    = prefs.getFloat("load_kwh", 0.0f);
+  st.batChgKwhToday  = prefs.getFloat("bchg_kwh", 0.0f);
+  st.batDisKwhToday  = prefs.getFloat("bdis_kwh", 0.0f);
+  st.kwhPriceVnd     = clampF(prefs.getFloat("kwh_vnd", 2200.0f), 500.0f, 10000.0f);
+  st.probeRegBase    = (uint16_t)prefs.getUShort("probe_reg", 0x1300);
+
+  st.dis1Enabled    = prefs.getBool("d1_en", true);
+  st.dis1StartHour  = clampI((int)prefs.getInt("d1_s", 7), 0, 23);
+  st.dis1EndHour    = clampI((int)prefs.getInt("d1_e", 16), 0, 23);
+  st.dis1PowerW     = clampI((int)prefs.getInt("d1_w", 0), 0, 4000);
+
+  st.dis2Enabled    = prefs.getBool("d2_en", false);
+  st.dis2StartHour  = clampI((int)prefs.getInt("d2_s", 18), 0, 23);
+  st.dis2EndHour    = clampI((int)prefs.getInt("d2_e", 23), 0, 23);
+  st.dis2PowerW     = clampI((int)prefs.getInt("d2_w", 1500), 0, 4000);
+
+  st.invDischargeMaxW = clampI((int)prefs.getInt("dis_max_w", 2000), 0, 4000);
+  st.invDischargeCutV = clampF(prefs.getFloat("dis_cut_v", 25.2f), 18.0f, 28.5f);
+  st.gridExportLimitW = clampI((int)prefs.getInt("exp_w", 0), 0, 4000);
+  st.bmsMaxChargeA    = clampF(prefs.getFloat("bms_ca", 100.0f), 0.0f, 200.0f);
+  st.bmsMaxDischargeA = clampF(prefs.getFloat("bms_da", 100.0f), 0.0f, 200.0f);
+  prefs.end();
+}
+
+void saveChargeSettingsToFlash() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putFloat("chg_v", st.chargeVoltV);
+  prefs.putInt("chg_ah", st.chargeAh);
+  prefs.putInt("grid_chg_w", st.gridChargeMaxW);
+  prefs.putBool("inv_sign", st.invertBatSign);
+  prefs.putBool("ac_chg", st.acChargeEnabled);
+  prefs.putFloat("kwh_vnd", st.kwhPriceVnd);
+  prefs.putUShort("probe_reg", st.probeRegBase);
+
+  prefs.putBool("d1_en", st.dis1Enabled);
+  prefs.putInt("d1_s", st.dis1StartHour);
+  prefs.putInt("d1_e", st.dis1EndHour);
+  prefs.putInt("d1_w", st.dis1PowerW);
+
+  prefs.putBool("d2_en", st.dis2Enabled);
+  prefs.putInt("d2_s", st.dis2StartHour);
+  prefs.putInt("d2_e", st.dis2EndHour);
+  prefs.putInt("d2_w", st.dis2PowerW);
+
+  prefs.putInt("dis_max_w", st.invDischargeMaxW);
+  prefs.putFloat("dis_cut_v", st.invDischargeCutV);
+  prefs.putInt("exp_w", st.gridExportLimitW);
+  prefs.putFloat("bms_ca", st.bmsMaxChargeA);
+  prefs.putFloat("bms_da", st.bmsMaxDischargeA);
+  prefs.end();
+}
+
+void saveEnergyStatsToFlash() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putFloat("pv_kwh", st.pvKwhToday);
+  prefs.putFloat("buy_kwh", st.gridBuyKwhToday);
+  prefs.putFloat("sell_kwh", st.gridSellKwhToday);
+  prefs.putFloat("load_kwh", st.loadKwhToday);
+  prefs.putFloat("bchg_kwh", st.batChgKwhToday);
+  prefs.putFloat("bdis_kwh", st.batDisKwhToday);
+  prefs.end();
+}
+
+void applySenergyChargeSettings() {
+  if (!st.rs485Connected) {
+    st.pendingPushCfg = true;
+    return;
+  }
+  st.chargeVoltV = clampF(st.chargeVoltV, 24.0f, 30.0f);
+  st.chargeAh = clampI(st.chargeAh, 10, 100);
+  st.gridChargeMaxW = clampI(st.gridChargeMaxW, 0, 4000);
+
+  uint16_t rawVolt = (uint16_t)std::lround(st.chargeVoltV * 10.0f);
+  uint16_t ahVal   = (uint16_t)st.chargeAh;
+
+  writeSingleReg(st.activeRs485Id, REG_CHARGE_VOLT_X10, rawVolt);
+  delay(10);
+  writeSingleReg(st.activeRs485Id, REG_CHARGE_AH, ahVal);
+  delay(10);
+  writeSingleReg(st.activeRs485Id, REG_GRID_CHARGE_W, (uint16_t)st.gridChargeMaxW);
+  delay(10);
+  writeSingleReg(st.activeRs485Id, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
+  st.pendingPushCfg = false;
+}
+
+void applySenergyDischargeSchedules() {
+  if (!st.rs485Connected) {
+    st.pendingPushCfg = true;
+    return;
+  }
+  const uint16_t REG_DISCHG_MAX_W   = 0x0101;
+  const uint16_t REG_DISCHG_CUT_X10 = 0x0103;
+  const uint16_t REG_EXPORT_LIMIT_W = 0x0108;
+
+  const uint16_t REG_DIS1_EN        = 0x0110;
+  const uint16_t REG_DIS1_START_H   = 0x0111;
+  const uint16_t REG_DIS1_END_H     = 0x0112;
+  const uint16_t REG_DIS1_PWR_W     = 0x0113;
+
+  const uint16_t REG_DIS2_EN        = 0x0114;
+  const uint16_t REG_DIS2_START_H   = 0x0115;
+  const uint16_t REG_DIS2_END_H     = 0x0116;
+  const uint16_t REG_DIS2_PWR_W     = 0x0117;
+
+  const uint16_t REG_CUR_DIS_PWR_W  = 0x0118;
+
+  int activeW = getActiveDischargePowerW();
+
+  writeSingleReg(st.activeRs485Id, REG_DISCHG_MAX_W,   (uint16_t)clampI(st.invDischargeMaxW, 0, 4000));
+  writeSingleReg(st.activeRs485Id, REG_DISCHG_CUT_X10, (uint16_t)(clampF(st.invDischargeCutV, 18.0f, 28.5f) * 10.0f));
+  writeSingleReg(st.activeRs485Id, REG_EXPORT_LIMIT_W, (uint16_t)clampI(st.gridExportLimitW, 0, 4000));
+
+  writeSingleReg(st.activeRs485Id, REG_DIS1_EN,      st.dis1Enabled ? 1 : 0);
+  writeSingleReg(st.activeRs485Id, REG_DIS1_START_H, (uint16_t)clampI(st.dis1StartHour, 0, 23));
+  writeSingleReg(st.activeRs485Id, REG_DIS1_END_H,   (uint16_t)clampI(st.dis1EndHour, 0, 23));
+  writeSingleReg(st.activeRs485Id, REG_DIS1_PWR_W,   (uint16_t)clampI(st.dis1PowerW, 0, 4000));
+
+  writeSingleReg(st.activeRs485Id, REG_DIS2_EN,      st.dis2Enabled ? 1 : 0);
+  writeSingleReg(st.activeRs485Id, REG_DIS2_START_H, (uint16_t)clampI(st.dis2StartHour, 0, 23));
+  writeSingleReg(st.activeRs485Id, REG_DIS2_END_H,   (uint16_t)clampI(st.dis2EndHour, 0, 23));
+  writeSingleReg(st.activeRs485Id, REG_DIS2_PWR_W,   (uint16_t)clampI(st.dis2PowerW, 0, 4000));
+
+  writeSingleReg(st.activeRs485Id, REG_CUR_DIS_PWR_W,  (uint16_t)clampI(activeW, 0, 4000));
+  st.pendingPushCfg = false;
+}
+
+void updateEnergyCounters() {
+  unsigned long now = millis();
+  if (lastEnergyTick == 0) {
+    lastEnergyTick = now;
+    return;
+  }
+  float dtHours = (float)(now - lastEnergyTick) / 3600000.0f;
+  lastEnergyTick = now;
+  if (dtHours <= 0.0f || dtHours > 0.25f) return;
+
+  if (st.pvW > 0.0f)    st.pvKwhToday += (st.pvW / 1000.0f) * dtHours;
+  if (st.gridW > 0.0f)  st.gridBuyKwhToday += (st.gridW / 1000.0f) * dtHours;
+  if (st.gridW < 0.0f)  st.gridSellKwhToday += (std::fabs(st.gridW) / 1000.0f) * dtHours;
+  if (st.loadW > 0.0f)  st.loadKwhToday += (st.loadW / 1000.0f) * dtHours;
+  if (st.batW > 0.0f)   st.batChgKwhToday += (st.batW / 1000.0f) * dtHours;
+  if (st.batW < 0.0f)   st.batDisKwhToday += (std::fabs(st.batW) / 1000.0f) * dtHours;
+
+  if (st.gridV > 50.0f) {
+    st.gridA = std::fabs(st.gridW) / st.gridV;
+    st.loadA = st.loadW / st.gridV;
+  }
+}
+
+void pollSenergy() {
+  uint16_t r[12] = {0};
+  bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 10, r);
+  if (!ok) {
+    ok = stepScanSenergyRs485(r);
+  }
+  if (!ok) {
+    st.rs485Connected = false;
+    if (st.lastRxBytes == 0) {
+      st.rs485Diag = "Không nhận byte nào (kiểm tra A+/B-, TXD/RXD, GND_S)";
+    }
+    return;
+  }
+
+  bool wasDisconnected = !st.rs485Connected;
+  st.rs485Connected = true;
+  st.rs485OkCount++;
+
+  st.pvW         = (float)r[0];
+  st.gridW       = (float)((int16_t)r[1]);
+  st.loadW       = (float)r[2];
+  st.backupLoadW = (float)r[3];
+  if (!st.bmsConnected) st.batW = (float)((int16_t)r[4]);
+  if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
+  if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
+  int16_t rawInvT = (int16_t)r[7];
+  if (rawInvT > -200 && rawInvT < 1200) st.invTempC = (float)rawInvT * 0.1f;
+
+  uint16_t pBuf[16] = {0};
+  if (readRegsOnce(st.activeRs485Id, st.probeRegBase, 16, pBuf)) {
+    st.has1300 = true;
+    for (int k = 0; k < 16; k++) st.raw1300[k] = pBuf[k];
+  }
+
+  char hexBuf[16];
+  snprintf(hexBuf, sizeof(hexBuf), "0x%04X/0x%04X", st.activeRs485Base, st.probeRegBase);
+  st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) + ", FC=" + String(st.activeRs485Fc) + ")";
+
+  updateEnergyCounters();
+
+  if (wasDisconnected && st.pendingPushCfg) {
+    applySenergyChargeSettings();
+    applySenergyDischargeSchedules();
   }
 }
 
