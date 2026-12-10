@@ -242,17 +242,13 @@ void updateBatteryCapacityCalc() {
   st.remainCapWh = st.totalCapWh * ratio;
 }
 
-void syncBatteryPowerFromBms() {
+void syncFallbackPowersFromBms() {
   if (st.bmsConnected && st.batV > 1.0f) {
     st.batW = st.batV * st.batA;
+    if (!st.rs485Connected && st.batA < -0.1f) {
+      st.loadW = std::fabs(st.batW);
+    }
   }
-}
-
-void clearInverterPowersWhenOffline() {
-  st.pvW = 0.0f;
-  st.gridW = 0.0f;
-  st.loadW = 0.0f;
-  st.backupLoadW = 0.0f;
 }
 
 int getActiveDischargePowerW() {
@@ -383,7 +379,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
     st.cellDeltaMv = (mx - mn) * 1000.0f;
   }
 
-  syncBatteryPowerFromBms();
+  syncFallbackPowersFromBms();
   updateBatteryCapacityCalc();
 }
 
@@ -651,80 +647,95 @@ void setRs485Baud(uint32_t baud) {
 }
 
 bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16_t* out) {
-  while (Serial485.available()) Serial485.read();
-  st.rs485TxCount++;
+  for (int retry = 0; retry < 2; retry++) {
+    while (Serial485.available()) Serial485.read();
+    st.rs485TxCount++;
 
-  uint8_t frame[8] = {
-    id, fc,
-    (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
-    (uint8_t)(count >> 8), (uint8_t)(count & 0xFF),
-    0, 0
-  };
-  uint16_t crc = modbusCRC(frame, 6);
-  frame[6] = crc & 0xFF;
-  frame[7] = crc >> 8;
+    uint8_t frame[8] = {
+      id, fc,
+      (uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF),
+      (uint8_t)(count >> 8), (uint8_t)(count & 0xFF),
+      0, 0
+    };
+    uint16_t crc = modbusCRC(frame, 6);
+    frame[6] = crc & 0xFF;
+    frame[7] = crc >> 8;
 
-  Serial485.write(frame, 8);
-  Serial485.flush();
-  delay(20);
+    Serial485.write(frame, 8);
+    Serial485.flush();
+    delay(20);
 
-  size_t need = 5 + count * 2;
-  if (need > 160) need = 160;
-  uint8_t resp[160];
-  size_t idx = 0;
-  unsigned long t0 = millis();
-  while (idx < sizeof(resp) && (millis() - t0) < 110) {
-    if (Serial485.available()) {
-      uint8_t b = (uint8_t)Serial485.read();
-      if (idx == 0 && (b == 0xFF || b == 0x00 || b == 0xC0)) {
+    size_t need = 5 + count * 2;
+    if (need > 160) need = 160;
+    uint8_t resp[160];
+    size_t idx = 0;
+    unsigned long t0 = millis();
+    while (idx < sizeof(resp) && (millis() - t0) < 120) {
+      if (Serial485.available()) {
+        uint8_t b = (uint8_t)Serial485.read();
+        if (idx == 0 && (b == 0xFF || b == 0x00 || b == 0xC0)) {
+          continue;
+        }
+        resp[idx++] = b;
+        t0 = millis();
+        if (idx >= need && (millis() - t0) >= 4) break;
+      }
+    }
+
+    if (idx == 0 || isAllFfBuffer(resp, idx)) {
+      st.lastRxBytes = 0;
+      if (retry == 0) {
+        delay(12);
         continue;
       }
-      resp[idx++] = b;
-      t0 = millis();
-      if (idx >= need && (millis() - t0) >= 4) break;
+      return false;
     }
-  }
 
-  if (idx == 0 || isAllFfBuffer(resp, idx)) {
-    st.lastRxBytes = 0;
-    return false;
-  }
+    st.lastRxBytes = (int)idx;
 
-  st.lastRxBytes = (int)idx;
+    if (idx >= 5 && resp[0] >= 1 && resp[0] <= 247 &&
+        resp[1] != 0xFF && (resp[1] & 0x80) != 0 && resp[2] <= 0x10) {
+      uint16_t exCrc = ((uint16_t)resp[4] << 8) | resp[3];
+      bool crcOk = (modbusCRC(resp, 3) == exCrc);
+      st.rs485Diag = "EX ID:" + String(resp[0]) + " FC:0x" + String(resp[1], HEX) +
+                     " Err:" + String(resp[2]) + (crcOk ? "" : " (CRC?)") +
+                     " [" + formatHexShort(resp, idx) + "]";
+      return false;
+    }
 
-  if (idx >= 5 && resp[0] >= 1 && resp[0] <= 247 &&
-      resp[1] != 0xFF && (resp[1] & 0x80) != 0 && resp[2] <= 0x10) {
-    uint16_t exCrc = ((uint16_t)resp[4] << 8) | resp[3];
-    bool crcOk = (modbusCRC(resp, 3) == exCrc);
-    st.rs485Diag = "EX ID:" + String(resp[0]) + " FC:0x" + String(resp[1], HEX) +
-                   " Err:" + String(resp[2]) + (crcOk ? "" : " (CRC?)") +
-                   " [" + formatHexShort(resp, idx) + "]";
-    return false;
-  }
+    if (idx < need) {
+      st.rs485Diag = "Khung ngắn (" + String(idx) + "/" + String(need) + "B) ID:" + String(id) +
+                     " FC:" + String(fc) + " [" + formatHexShort(resp, idx) + "]";
+      if (retry == 0) {
+        delay(12);
+        continue;
+      }
+      return false;
+    }
 
-  if (idx < need) {
-    st.rs485Diag = "Khung ngắn (" + String(idx) + "/" + String(need) + "B) ID:" + String(id) +
-                   " FC:" + String(fc) + " [" + formatHexShort(resp, idx) + "]";
-    return false;
-  }
+    if (resp[0] != id || resp[1] != fc) {
+      st.rs485Diag = "Lệch header ID:" + String(resp[0]) + " FC:" + String(resp[1]) +
+                     " [" + formatHexShort(resp, idx) + "]";
+      return false;
+    }
 
-  if (resp[0] != id || resp[1] != fc) {
-    st.rs485Diag = "Lệch header ID:" + String(resp[0]) + " FC:" + String(resp[1]) +
-                   " [" + formatHexShort(resp, idx) + "]";
-    return false;
-  }
+    uint16_t rCrc = ((uint16_t)resp[need - 1] << 8) | resp[need - 2];
+    if (modbusCRC(resp, need - 2) != rCrc) {
+      st.rs485Diag = "Sai CRC (ID:" + String(id) + " FC:" + String(fc) + " B:" + String(idx) +
+                     ") [" + formatHexShort(resp, idx) + "]";
+      if (retry == 0) {
+        delay(12);
+        continue;
+      }
+      return false;
+    }
 
-  uint16_t rCrc = ((uint16_t)resp[need - 1] << 8) | resp[need - 2];
-  if (modbusCRC(resp, need - 2) != rCrc) {
-    st.rs485Diag = "Sai CRC (ID:" + String(id) + " FC:" + String(fc) + " B:" + String(idx) +
-                   ") [" + formatHexShort(resp, idx) + "]";
-    return false;
+    for (uint16_t i = 0; i < count; i++) {
+      out[i] = ((uint16_t)resp[3 + i * 2] << 8) | resp[4 + i * 2];
+    }
+    return true;
   }
-
-  for (uint16_t i = 0; i < count; i++) {
-    out[i] = ((uint16_t)resp[3 + i * 2] << 8) | resp[4 + i * 2];
-  }
-  return true;
+  return false;
 }
 
 bool readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
@@ -742,7 +753,7 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 }
 
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
-  setRs485Baud(RS485_BAUD);
+  setRs485Baud(st.activeRs485Baud);
   totalRegs = clampI(totalRegs, 8, 64);
   const int chunk = 8;
   uint16_t buf[8] = {0};
@@ -777,14 +788,14 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
 bool stepScanSenergyRs485(uint16_t* out) {
   const uint32_t bauds[] = {9600, 115200};
   const uint8_t  ids[]   = {1, 2, 3, 4, 5};
-  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x1000, 0x2000, 0x3000};
+  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x1000, 0x1100, 0x1200, 0x2000, 0x3000, 0x4000};
 
   const int nBaud = 2;
   const int nId   = 5;
-  const int nBase = 6;
+  const int nBase = 9;
   const int totalCombos = nBaud * nId * nBase;
 
-  for (int attempt = 0; attempt < 3; attempt++) {
+  for (int attempt = 0; attempt < 6; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
@@ -812,7 +823,6 @@ bool stepScanSenergyRs485(uint16_t* out) {
       return true;
     }
   }
-  setRs485Baud(RS485_BAUD);
   return false;
 }
 
@@ -1009,24 +1019,61 @@ void updateEnergyCounters() {
   }
 }
 
-void pollSenergy() {
-  setRs485Baud(RS485_BAUD);
-  uint16_t r[12] = {0};
-  bool ok = readRegs(SENERGY_ID, 0x1300, 10, r);
-  if (ok) {
-    st.activeRs485Id   = SENERGY_ID;
-    st.activeRs485Base = 0x1300;
-  } else {
-    ok = readRegs(st.activeRs485Id, st.activeRs485Base, 10, r);
-    if (!ok) {
-      ok = stepScanSenergyRs485(r);
+static inline bool isReasonablePowerW(float w) {
+  return (std::fabs(w) <= 6000.0f);
+}
+
+void extractPvAndGridFromRegs(const uint16_t* r, size_t len) {
+  if (!r || len == 0) return;
+
+  // Mặc định theo cấu trúc R0 = PV, R1 = Grid
+  float pvVal = (r[0] == 0xFFFF) ? 0.0f : (float)r[0];
+  float gridVal = (len > 1 && r[1] == 0xFFFF) ? 0.0f : ((len > 1) ? (float)((int16_t)r[1]) : 0.0f);
+
+  // Nếu R0 bằng 0 hoặc 0xFFFF, dò thêm các thanh ghi trong khối để tìm CS PV hợp lệ
+  if (pvVal <= 1.0f) {
+    for (size_t i = 1; i < len; i++) {
+      if (r[i] != 0 && r[i] != 0xFFFF && r[i] > 10 && r[i] <= 5500) {
+        pvVal = (float)r[i];
+        break;
+      }
     }
+  }
+
+  // Nếu R1 bằng 0 hoặc 0xFFFF, dò thêm các thanh ghi có dấu (int16_t) hợp lệ cho CS lưới
+  if (std::fabs(gridVal) <= 1.0f && len > 2) {
+    for (size_t i = 2; i < len; i++) {
+      if (r[i] != 0 && r[i] != 0xFFFF) {
+        int16_t sv = (int16_t)r[i];
+        if (std::abs((int)sv) >= 5 && std::abs((int)sv) <= 5500 && (float)sv != pvVal) {
+          gridVal = (float)sv;
+          break;
+        }
+      }
+    }
+  }
+
+  if (isReasonablePowerW(pvVal)) st.pvW = pvVal;
+  if (isReasonablePowerW(gridVal)) st.gridW = gridVal;
+}
+
+void pollSenergy() {
+  uint16_t r[16] = {0};
+  bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 12, r);
+  if (!ok) {
+    ok = readRegs(SENERGY_ID, 0x1300, 12, r);
+    if (ok) {
+      st.activeRs485Id   = SENERGY_ID;
+      st.activeRs485Base = 0x1300;
+    }
+  }
+  if (!ok) {
+    ok = stepScanSenergyRs485(r);
   }
 
   if (!ok) {
     st.rs485Connected = false;
-    clearInverterPowersWhenOffline();
-    syncBatteryPowerFromBms();
+    syncFallbackPowersFromBms();
     updateEnergyCounters();
     if (st.lastRxBytes == 0) {
       st.rs485Diag = "Không nhận byte hợp lệ (đã lọc nhiễu; kiểm tra A+/B-, TXD/RXD, GND)";
@@ -1038,11 +1085,17 @@ void pollSenergy() {
   st.rs485Connected = true;
   st.rs485OkCount++;
 
-  st.pvW         = (r[0] == 0xFFFF) ? 0.0f : (float)r[0];
-  st.gridW       = (r[1] == 0xFFFF) ? 0.0f : (float)((int16_t)r[1]);
-  st.loadW       = (r[2] == 0xFFFF) ? 0.0f : (float)r[2];
-  st.backupLoadW = (r[3] == 0xFFFF) ? 0.0f : (float)r[3];
-  if (!st.bmsConnected) st.batW = (r[4] == 0xFFFF) ? 0.0f : (float)((int16_t)r[4]);
+  extractPvAndGridFromRegs(r, 12);
+
+  if (r[2] != 0xFFFF && isReasonablePowerW((float)r[2]) && (float)r[2] > 0.0f) {
+    st.loadW = (float)r[2];
+  }
+  if (r[3] != 0xFFFF && isReasonablePowerW((float)r[3])) {
+    st.backupLoadW = (float)r[3];
+  }
+  if (!st.bmsConnected && r[4] != 0xFFFF && isReasonablePowerW((float)((int16_t)r[4]))) {
+    st.batW = (float)((int16_t)r[4]);
+  }
   if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
   if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
   int16_t rawInvT = (int16_t)r[7];
@@ -1054,11 +1107,11 @@ void pollSenergy() {
     for (int k = 0; k < 16; k++) st.raw1300[k] = pBuf[k];
   }
 
-  char hexBuf[16];
+  char hexBuf[24];
   snprintf(hexBuf, sizeof(hexBuf), "0x%04X/0x%04X", st.activeRs485Base, st.probeRegBase);
   st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) + ", FC=" + String(st.activeRs485Fc) + ")";
 
-  syncBatteryPowerFromBms();
+  syncFallbackPowersFromBms();
   updateEnergyCounters();
 
   if (wasDisconnected && st.pendingPushCfg) {
@@ -1203,7 +1256,7 @@ void maintainWifiConnection(unsigned long now) {
 // 9. WEB GIÁM SÁT 3D & ĐIỀU KHIỂN
 // ==========================================
 void sendMainPageStream() {
-  syncBatteryPowerFromBms();
+  syncFallbackPowersFromBms();
   updateBatteryCapacityCalc();
   int activeDisW = getActiveDischargePowerW();
 
@@ -1554,7 +1607,7 @@ void setupWeb() {
   server.on("/toggle-inv", HTTP_POST, []() {
     st.invertBatSign = !st.invertBatSign;
     st.batA = -st.batA;
-    syncBatteryPowerFromBms();
+    syncFallbackPowersFromBms();
     saveChargeSettingsToFlash();
     server.sendHeader("Location", "/");
     server.send(303);
