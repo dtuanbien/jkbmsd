@@ -25,8 +25,8 @@ const unsigned long CAN_MS  = 500;
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG
 // ==========================================
-#define RS485_RX_PIN 27
-#define RS485_TX_PIN 26
+#define RS485_RX_PIN 26
+#define RS485_TX_PIN 27
 #define RS485_BAUD   9600
 #define SENERGY_ID   1
 
@@ -55,6 +55,17 @@ static inline int clampI(int v, int lo, int hi) { return maxI(lo, minI(hi, v)); 
 static inline float minF(float a, float b) { return (a < b) ? a : b; }
 static inline float maxF(float a, float b) { return (a > b) ? a : b; }
 static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(hi, v)); }
+
+String formatPowerKwOrW(float watts) {
+  float absW = std::fabs(watts);
+  char buf[16];
+  if (absW < 1000.0f) {
+    snprintf(buf, sizeof(buf), "%.2f kW", absW / 1000.0f);
+    return String(buf);
+  }
+  snprintf(buf, sizeof(buf), "%.1f kW", absW / 1000.0f);
+  return String(buf);
+}
 
 // ==========================================
 // 3. DỮ LIỆU ĐO ĐẠC, SẠC & 2 LỊCH XẢ (8S 280AH)
@@ -181,6 +192,15 @@ void updateBatteryCapacityCalc() {
   float ratio    = (float)clampI(st.soc, 0, 100) / 100.0f;
   st.remainCapAh = st.batNominalAh * ratio;
   st.remainCapWh = st.totalCapWh * ratio;
+}
+
+void syncFallbackPowersFromBms() {
+  if (st.bmsConnected && st.batV > 1.0f) {
+    st.batW = st.batV * st.batA;
+    if (!st.rs485Connected && st.batA < -0.1f) {
+      st.loadW = std::fabs(st.batW);
+    }
+  }
 }
 
 int getActiveDischargePowerW() {
@@ -311,10 +331,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
     st.cellDeltaMv = (mx - mn) * 1000.0f;
   }
 
-  if (st.batV > 1.0f) {
-    st.batW = st.batV * st.batA;
-  }
-
+  syncFallbackPowersFromBms();
   updateBatteryCapacityCalc();
 }
 
@@ -538,7 +555,7 @@ void canTaskCode(void* pvParameters) {
 }
 
 // ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW - LỌC SẠCH 0xFF, ƯU TIÊN 9600BPS & TIMEOUT 90MS
+// 6. MODBUS RTU CHO SENERGY 4KW
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -597,7 +614,7 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
   Serial485.write(frame, 8);
   Serial485.flush();
-  delay(20); // Cho bus RS485 ổn định trước khi đọc phản hồi
+  delay(20);
 
   size_t need = 5 + count * 2;
   if (need > 160) need = 160;
@@ -607,8 +624,7 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
   while (idx < sizeof(resp) && (millis() - t0) < 90) {
     if (Serial485.available()) {
       uint8_t b = (uint8_t)Serial485.read();
-      // Bỏ qua byte 0xFF rác khi chưa bắt được byte đầu khung hợp lệ (ID 1..247)
-      if (idx == 0 && (b == 0xFF || b == 0x00)) {
+      if (idx == 0 && (b == 0xFF || b == 0x00 || b == 0xC0)) {
         continue;
       }
       resp[idx++] = b;
@@ -617,7 +633,6 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
     }
   }
 
-  // Nếu toàn bộ buffer nhận được chỉ là 0xFF thì coi như không có phản hồi hợp lệ
   if (idx == 0 || isAllFfBuffer(resp, idx)) {
     st.lastRxBytes = 0;
     return false;
@@ -625,7 +640,6 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
   st.lastRxBytes = (int)idx;
 
-  // Chỉ nhận diện khung Modbus Exception hợp lệ (không phải 0xFF)
   if (idx >= 5 && resp[0] >= 1 && resp[0] <= 247 &&
       resp[1] != 0xFF && (resp[1] & 0x80) != 0 && resp[2] <= 0x10) {
     uint16_t exCrc = ((uint16_t)resp[4] << 8) | resp[3];
@@ -675,7 +689,6 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   return readRegsOnce(id, reg, count, out);
 }
 
-// Ưu tiên 9600bps trước, sau đó mới tới 115200bps
 bool stepScanSenergyRs485(uint16_t* out) {
   const uint32_t bauds[] = {9600, 115200};
   const uint8_t  ids[]   = {1, 2, 3, 4, 5};
@@ -686,7 +699,7 @@ bool stepScanSenergyRs485(uint16_t* out) {
   const int nBase = 6;
   const int totalCombos = nBaud * nId * nBase;
 
-  for (int attempt = 0; attempt < 6; attempt++) {
+  for (int attempt = 0; attempt < 4; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
@@ -917,8 +930,10 @@ void pollSenergy() {
   }
   if (!ok) {
     st.rs485Connected = false;
+    syncFallbackPowersFromBms();
+    updateEnergyCounters();
     if (st.lastRxBytes == 0) {
-      st.rs485Diag = "Không nhận byte hợp lệ (đã lọc 0xFF; kiểm tra A+/B-, TXD/RXD, GND)";
+      st.rs485Diag = "Không nhận byte hợp lệ (đã lọc nhiễu; kiểm tra A+/B-, TXD/RXD, GND)";
     }
     return;
   }
@@ -947,6 +962,7 @@ void pollSenergy() {
   snprintf(hexBuf, sizeof(hexBuf), "0x%04X/0x%04X", st.activeRs485Base, st.probeRegBase);
   st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) + ", FC=" + String(st.activeRs485Fc) + ")";
 
+  syncFallbackPowersFromBms();
   updateEnergyCounters();
 
   if (wasDisconnected && st.pendingPushCfg) {
@@ -1087,6 +1103,7 @@ void maintainWifiConnection(unsigned long now) {
 // 9. WEB GIÁM SÁT 3D & ĐIỀU KHIỂN
 // ==========================================
 void sendMainPageStream() {
+  syncFallbackPowersFromBms();
   updateBatteryCapacityCalc();
   int activeDisW = getActiveDischargePowerW();
 
@@ -1126,21 +1143,20 @@ void sendMainPageStream() {
     ? ("JK-BMS UART: MOS Sạc " + String(st.bmsMosChgOn ? "BẬT" : "TẮT") + " | Xả " + String(st.bmsMosDisOn ? "BẬT" : "TẮT"))
     : "JK-BMS UART: Chờ dữ liệu (GPIO 16/17)";
 
-  String pvTopTxt = (st.pvW >= 1000.0f)
-    ? (String(st.pvW / 1000.0f, 2) + " kW")
-    : (String(st.pvW, 0) + " W");
-
-  String gridLabel = (st.gridW < -5.0f) ? "LƯỚI · BÁN" : ((st.gridW > 5.0f) ? "LƯỚI · MUA" : "LƯỚI · 0W");
-  String gridValTxt = String(std::fabs(st.gridW), 0) + " W";
-  String loadValTxt = String(st.loadW, 0) + " W";
+  String pvTopTxt   = formatPowerKwOrW(st.pvW);
+  String gridLabel  = (st.gridW < -5.0f) ? "LƯỚI · BÁN" : ((st.gridW > 5.0f) ? "LƯỚI · MUA" : "LƯỚI · 0.00 kW");
+  String gridValTxt = formatPowerKwOrW(st.gridW);
+  String loadValTxt = formatPowerKwOrW(st.loadW);
+  String batPwrTxt  = formatPowerKwOrW(st.batW);
+  String activeDisTxt = formatPowerKwOrW((float)activeDisW);
 
   String batStateShort = (st.batA > 0.1f)
-    ? ("PIN · SẠC " + String(std::fabs(st.batW) / 1000.0f, 2) + " kW")
-    : ((st.batA < -0.1f) ? ("PIN · XẢ " + String(std::fabs(st.batW) / 1000.0f, 2) + " kW") : "PIN · ĐỨNG YÊN");
+    ? ("PIN · SẠC " + batPwrTxt)
+    : ((st.batA < -0.1f) ? ("PIN · XẢ " + batPwrTxt) : "PIN · 0.00 kW");
 
   String batStatePill = (st.batA > 0.1f)
-    ? ("Đang sạc +" + String(st.batA, 2) + "A")
-    : ((st.batA < -0.1f) ? ("Đang xả " + String(st.batA, 2) + "A") : "Đứng yên 0.00A");
+    ? ("Đang sạc +" + String(st.batA, 2) + "A (" + batPwrTxt + ")")
+    : ((st.batA < -0.1f) ? ("Đang xả " + String(st.batA, 2) + "A (" + batPwrTxt + ")") : "Đứng yên 0.00A (0.00 kW)");
 
   int litBars = clampI((st.soc + 9) / 10, 0, 10);
   String batBars = "";
@@ -1166,7 +1182,6 @@ void sendMainPageStream() {
   html += "*{box-sizing:border-box}body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#070c17;color:#f1f5f9;margin:0;padding:12px 12px 72px 12px;max-width:680px;margin-inline:auto}";
   html += ".top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}";
   html += ".top-btns{display:flex;gap:8px;align-items:center}";
-  html += ".ac-btn{padding:8px 12px;border-radius:10px;border:0;font-weight:700;font-size:12px;color:#fff;cursor:pointer;background:" + String(st.acChargeEnabled ? "#16a34a" : "#2563eb") + "}";
   html += ".inv-btn{padding:8px 11px;border-radius:10px;border:1px solid #33486e;font-weight:700;font-size:12px;color:#e2e8f0;background:#111c33;cursor:pointer}";
   html += ".clk{background:#111c33;border:1px solid #24365c;padding:6px 10px;border-radius:10px;font-size:12px;font-weight:700;color:#cbd5e1}";
   html += ".hero3d{position:relative;background:radial-gradient(circle at 50% 42%,#15284c 0%,#0b1426 62%,#070c17 100%);border:1px solid #1e3154;border-radius:18px;padding:10px 8px 14px 8px;margin-bottom:12px;overflow:hidden}";
@@ -1175,7 +1190,7 @@ void sendMainPageStream() {
   html += ".hz-lbl{font-size:11px;font-weight:800;letter-spacing:1.2px;color:#fbbf24;margin-top:2px}";
   html += ".hero-mid{display:grid;grid-template-columns:84px 1fr 84px;align-items:center;gap:4px;margin-top:2px}";
   html += ".side-stat{text-align:center;z-index:2}";
-  html += ".side-num{font-size:20px;font-weight:900;color:#fff;line-height:1.1}";
+  html += ".side-num{font-size:18px;font-weight:900;color:#fff;line-height:1.1}";
   html += ".side-sub{font-size:10px;font-weight:800;letter-spacing:.7px;color:#94a3b8;margin-top:3px}";
   html += ".iso-svg{width:100%;height:auto;display:block;filter:drop-shadow(0 12px 18px rgba(0,0,0,.45))}";
   html += ".bat-bot{text-align:center;margin-top:2px}";
@@ -1188,7 +1203,7 @@ void sendMainPageStream() {
   html += ".c2-head{font-size:13px;font-weight:700;color:#e2e8f0;display:flex;align-items:center;gap:6px}";
   html += ".dot-y{width:8px;height:8px;border-radius:50%;background:#f59e0b;display:inline-block}";
   html += ".dot-g{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block}";
-  html += ".c2-big{font-size:28px;font-weight:900;color:#fff;margin:8px 0 6px 0;line-height:1.1}";
+  html += ".c2-big{font-size:26px;font-weight:900;color:#fff;margin:8px 0 6px 0;line-height:1.1}";
   html += ".c2-big small{font-size:13px;font-weight:600;color:#94a3b8}";
   html += ".bseg-row{display:grid;grid-template-columns:repeat(10,1fr);gap:3px;margin:10px 0 8px 0}";
   html += ".bseg{height:12px;border-radius:3px;background:#1e293b}";
@@ -1226,8 +1241,6 @@ void sendMainPageStream() {
   html += "</style></head><body>";
 
   html += "<div class='top'><div class='top-btns'>"
-          "<form method='POST' action='/toggle-ac' style='margin:0'><button class='ac-btn' type='submit'>" +
-          String(st.acChargeEnabled ? "⚡ Đang Bật Sạc AC" : "⚡ Bật Sạc AC") + "</button></form>"
           "<form method='POST' action='/toggle-inv' style='margin:0'><button class='inv-btn' type='submit'>" +
           String(st.invertBatSign ? "↕ Đảo dòng: BẬT" : "↕ Đảo dòng: TẮT") + "</button></form>"
           "</div><div class='clk'>● " + String(clockBuf) + "</div></div>";
@@ -1291,7 +1304,7 @@ void sendMainPageStream() {
           "<span class='mtag'>" + String(st.rs485Connected ? "RS485 OK" : "RS485 CHỜ") + "</span>"
           "<span class='mtag'>CAN " + String(CAN_BAUD_KBPS) + "K: " + String(st.canTxOk ? "OK" : "ERR") + "</span>"
           "<span class='mtag'>Inv: " + String(st.invTempC, 1) + "°C</span>"
-          "<span class='mtag'>Xả lịch: " + String(activeDisW) + "W</span>"
+          "<span class='mtag'>Xả lịch: " + activeDisTxt + "</span>"
           "</div></div>";
 
   html += "<div id='sec-stat' class='two-col'>"
@@ -1300,12 +1313,12 @@ void sendMainPageStream() {
           "<svg viewBox='0 0 140 36' style='width:100%;height:36px;display:block;margin:8px 0'>"
           "<polyline fill='none' stroke='#f59e0b' stroke-width='2.2' points='2,32 28,28 54,22 78,15 102,18 122,7 138,14'/>"
           "</svg>"
-          "<div class='c2-foot'>Công suất: " + String(st.pvW, 0) + " W</div></div>"
+          "<div class='c2-foot'>Công suất: " + pvTopTxt + "</div></div>"
 
           "<div class='card2'><div class='c2-head'><span class='dot-g'></span>Pin (8S 280Ah)</div>"
-          "<div class='c2-big'>" + String(st.soc) + "<small>%</small></div>"
+          "<div class='c2-big'>" + batPwrTxt + "</div>"
           "<div class='bseg-row'>" + batBars + "</div>"
-          "<div class='c2-foot'>" + String(st.batV, 1) + " V · " + String(std::fabs(st.batA), 1) + " A " +
+          "<div class='c2-foot'>" + String(st.soc) + "% · " + String(st.batV, 1) + " V · " + String(std::fabs(st.batA), 1) + " A " +
           String(st.batA > 0.1f ? "sạc" : (st.batA < -0.1f ? "xả" : "chờ")) + "</div></div></div>";
 
   html += "<div class='en-panel'><div class='en-top'><div>"
@@ -1338,7 +1351,7 @@ void sendMainPageStream() {
           "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>";
 
   html += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b>"
-          "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W</b></div>"
+          "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W (" + activeDisTxt + ")</b></div>"
           "<span class='sec-title'>Áp sạc, Ah sạc & CS sạc hòa lưới</span>"
           "<div class='row'><span>Áp sạc (24.0 - 30.0 V)</span><input type='number' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "'></div>"
           "<div class='row'><span>Ah sạc (10 - 100 Ah)</span><input type='number' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "'></div>"
@@ -1402,22 +1415,10 @@ void setupWeb() {
     sendMainPageStream();
   });
 
-  server.on("/toggle-ac", HTTP_POST, []() {
-    st.acChargeEnabled = !st.acChargeEnabled;
-    saveChargeSettingsToFlash();
-    if (st.rs485Connected) {
-      writeSingleReg(st.activeRs485Id, REG_AC_CHARGE_EN, st.acChargeEnabled ? 1 : 0);
-    } else {
-      st.pendingPushCfg = true;
-    }
-    server.sendHeader("Location", "/");
-    server.send(303);
-  });
-
   server.on("/toggle-inv", HTTP_POST, []() {
     st.invertBatSign = !st.invertBatSign;
     st.batA = -st.batA;
-    if (st.batV > 1.0f) st.batW = st.batV * st.batA;
+    syncFallbackPowersFromBms();
     saveChargeSettingsToFlash();
     server.sendHeader("Location", "/");
     server.send(303);
