@@ -704,8 +704,8 @@ bool stepScanSenergyRs485(uint16_t* out) {
   }
   setRs485Baud(RS485_BAUD);
   return false;
+  }
 }
-
 
 // ==========================================
 // 7. GIAO TIẾP UART JK-BMS & GỬI DÒNG
