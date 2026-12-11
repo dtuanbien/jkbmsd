@@ -73,7 +73,7 @@ String formatPowerKwOrW(float watts) {
     snprintf(buf, sizeof(buf), "%.0f W", absW);
     return String(buf);
   }
-  snprintf(buf, sizeof(buf), "%.1f kW", absW / 1000.0f);
+  snprintf(buf, sizeof(buf), "%.2f kW", absW / 1000.0f);
   return String(buf);
 }
 
@@ -104,7 +104,7 @@ struct SystemState {
   float batA = 0.0f;
   float batChgKwhToday = 0.0f;
   float batDisKwhToday = 0.0f;
-  bool  invertBatSign = false;
+  bool  invertBatSign = true;
   int   soc = 0;
   float cellV[8] = {0};
   float cellMinV = 0.0f;
@@ -252,9 +252,11 @@ void updateBatteryCapacityCalc() {
 void syncFallbackPowersFromBms() {
   if (st.bmsConnected && st.batV > 1.0f) {
     st.batW = st.batV * st.batA;
-    if (!st.rs485Connected && st.batA < -0.1f) {
-      st.loadW = std::fabs(st.batW);
-    }
+  }
+  if (!st.rs485Connected) {
+    st.pvW = 0.0f;
+    st.gridW = 0.0f;
+    st.loadW = 0.0f;
   }
 }
 
@@ -449,7 +451,6 @@ void sendCanFrames() {
     return;
   }
 
-  // Xả bộ đệm RX tránh nghẽn
   twai_message_t rx;
   int drained = 0;
   while (drained++ < 10 && twai_receive(&rx, 0) == ESP_OK) {}
@@ -488,7 +489,6 @@ void sendCanFrames() {
     return;
   }
 
-  // Giữ khung CAN Pylon bám theo cấu hình/trạng thái hiện tại (điện áp cài trên JK)
   float chgV = (st.bmsPackOvpV > 20.0f) ? st.bmsPackOvpV : st.chargeVoltV;
   float disV = (st.bmsPackUvpV > 18.0f) ? st.bmsPackUvpV : st.invDischargeCutV;
   float chgA = st.bmsConnected ? minF((float)st.chargeAh, st.bmsReadChgMaxA) : (float)st.chargeAh;
@@ -502,7 +502,6 @@ void sendCanFrames() {
   bool anyFail = false;
   uint8_t d[8];
 
-  // 0x351: Charge Volt (0.1V), Charge Current (0.1A), Discharge Current (0.1A), Discharge Volt (0.1V)
   memset(d, 0, 8);
   putLe16(&d[0], (int16_t)std::lround(chgV * 10.0f));
   putLe16(&d[2], (int16_t)std::lround(chgA * 10.0f));
@@ -511,14 +510,12 @@ void sendCanFrames() {
   canSendPylonFrame(0x351, d, 8, &anyFail);
   vTaskDelay(pdMS_TO_TICKS(3));
 
-  // 0x355: SOC & SOH
   memset(d, 0, 8);
   putLe16(&d[0], (int16_t)clampI(st.soc, 1, 100));
   putLe16(&d[2], 100);
   canSendPylonFrame(0x355, d, 4, &anyFail);
   vTaskDelay(pdMS_TO_TICKS(3));
 
-  // 0x356: Voltage (0.01V), Current (0.1A), Temp (0.1C)
   float packV = (st.batV > 10.0f) ? st.batV : 25.6f;
   memset(d, 0, 8);
   putLe16(&d[0], (int16_t)std::lround(packV * 100.0f));
@@ -527,7 +524,6 @@ void sendCanFrames() {
   canSendPylonFrame(0x356, d, 6, &anyFail);
   vTaskDelay(pdMS_TO_TICKS(3));
 
-  // 0x359: Khung trạng thái/định danh 'PN' chạy ổn định trên Senergy 4kW Green
   memset(d, 0, 8);
   d[4] = 1;
   d[5] = 'P';
@@ -535,14 +531,12 @@ void sendCanFrames() {
   canSendPylonFrame(0x359, d, 7, &anyFail);
   vTaskDelay(pdMS_TO_TICKS(3));
 
-  // 0x35C: Cho phép sạc (0x80) và xả (0x40)
   memset(d, 0, 8);
   if (chgA > 0.1f) d[0] |= 0x80;
   if (disA > 0.1f) d[0] |= 0x40;
   canSendPylonFrame(0x35C, d, 2, &anyFail);
   vTaskDelay(pdMS_TO_TICKS(3));
 
-  // 0x35E: PYLON
   const uint8_t pylonName[8] = {'P', 'Y', 'L', 'O', 'N', ' ', ' ', ' '};
   canSendPylonFrame(0x35E, pylonName, 8, &anyFail);
 
@@ -568,7 +562,7 @@ void canTaskCode(void* pvParameters) {
 }
 
 // ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW
+// 6. MODBUS RTU CHO SENERGY 4KW (PV, LƯỚI & TẢI)
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -655,14 +649,14 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
     Serial485.write(frame, 8);
     Serial485.flush();
-    delay(40);
+    delay(45);
 
     size_t need = 5 + count * 2;
     if (need > 160) need = 160;
     uint8_t resp[160];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < sizeof(resp) && (millis() - t0) < 150) {
+    while (idx < sizeof(resp) && (millis() - t0) < 160) {
       if (Serial485.available()) {
         uint8_t b = (uint8_t)Serial485.read();
         if (idx == 0 && b == 0xFF) {
@@ -781,14 +775,14 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
 bool stepScanSenergyRs485(uint16_t* out) {
   const uint32_t bauds[] = {9600};
   const uint8_t  ids[]   = {1, 2, 247};
-  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x0200, 0x1000, 0x3000};
+  const uint16_t bases[] = {0x1300, 0x1000, 0x0100, 0x0000, 0x0200, 0x3000};
 
   const int nBaud = 1;
   const int nId   = 3;
   const int nBase = 6;
   const int totalCombos = nBaud * nId * nBase;
 
-  for (int attempt = 0; attempt < 4; attempt++) {
+  for (int attempt = 0; attempt < 6; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
@@ -803,12 +797,19 @@ bool stepScanSenergyRs485(uint16_t* out) {
     uint16_t base = bases[baseIdx];
 
     setRs485Baud(baud);
-    uint16_t part[4] = {0};
-    if (readRegsOnceFc(id, 0x04, base, 2, part) || readRegsOnceFc(id, 0x03, base, 2, part)) {
-      out[0] = part[0];
-      out[1] = part[1];
+    uint16_t part[6] = {0};
+    if (readRegsOnceFc(id, 0x04, base, 6, part)) {
+      st.activeRs485Fc   = 0x04;
       st.activeRs485Id   = id;
       st.activeRs485Base = base;
+      memcpy(out, part, sizeof(part));
+      return true;
+    }
+    if (readRegsOnceFc(id, 0x03, base, 6, part)) {
+      st.activeRs485Fc   = 0x03;
+      st.activeRs485Id   = id;
+      st.activeRs485Base = base;
+      memcpy(out, part, sizeof(part));
       return true;
     }
   }
@@ -852,7 +853,7 @@ void loadChargeSettingsFromFlash() {
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
   st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
-  st.invertBatSign  = prefs.getBool("inv_sign", false);
+  st.invertBatSign  = prefs.getBool("inv_sign", true);
   st.acChargeEnabled = prefs.getBool("ac_chg", false);
   st.pvKwhToday      = prefs.getFloat("pv_kwh", 0.0f);
   st.gridBuyKwhToday = prefs.getFloat("buy_kwh", 0.0f);
@@ -1012,40 +1013,32 @@ static inline bool isReasonablePowerW(float w) {
   return (std::fabs(w) <= 6000.0f);
 }
 
-void extractPvAndGridFromRegs(const uint16_t* r, size_t len) {
-  if (!r || len == 0) return;
+void mapSenergyPowersFromRegs(const uint16_t* r, size_t len) {
+  if (!r || len < 3) return;
 
+  // Chuẩn khối công suất Senergy: r[0] = PV (W), r[1] = Lưới có dấu (+ mua / - bán), r[2] = Tải (W)
   float pvVal   = (r[0] == 0xFFFF) ? 0.0f : (float)r[0];
-  float gridVal = (len > 1 && r[1] == 0xFFFF) ? 0.0f : ((len > 1) ? (float)((int16_t)r[1]) : 0.0f);
+  float gridVal = (r[1] == 0xFFFF) ? 0.0f : (float)((int16_t)r[1]);
+  float loadVal = (r[2] == 0xFFFF) ? 0.0f : (float)r[2];
 
-  if (pvVal <= 0.5f) {
-    for (size_t i = 1; i < len; i++) {
-      if (r[i] != 0 && r[i] != 0xFFFF && r[i] >= 1 && r[i] <= 5500) {
+  // Nếu r[0] là 0 nhưng các thanh ghi sau có công suất PV dương thì dò tự động
+  if (pvVal <= 0.5f && len > 3) {
+    for (size_t i = 3; i < len; i++) {
+      if (r[i] != 0 && r[i] != 0xFFFF && r[i] >= 5 && r[i] <= 5500) {
         pvVal = (float)r[i];
         break;
       }
     }
   }
 
-  if (std::fabs(gridVal) <= 0.5f && len > 2) {
-    for (size_t i = 2; i < len; i++) {
-      if (r[i] != 0 && r[i] != 0xFFFF) {
-        int16_t sv = (int16_t)r[i];
-        if (std::abs((int)sv) >= 1 && std::abs((int)sv) <= 5500 && (float)sv != pvVal) {
-          gridVal = (float)sv;
-          break;
-        }
-      }
-    }
-  }
-
-  if (isReasonablePowerW(pvVal)) st.pvW = pvVal;
+  if (isReasonablePowerW(pvVal))   st.pvW   = (pvVal >= 0.0f) ? pvVal : 0.0f;
   if (isReasonablePowerW(gridVal)) st.gridW = gridVal;
+  if (isReasonablePowerW(loadVal)) st.loadW = (loadVal >= 0.0f) ? loadVal : 0.0f;
 }
 
 void pollSenergy() {
   uint16_t r[16] = {0};
-  bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 4, r);
+  bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 6, r);
   if (!ok) {
     ok = stepScanSenergyRs485(r);
   }
@@ -1064,11 +1057,10 @@ void pollSenergy() {
   st.rs485Connected = true;
   st.rs485OkCount++;
 
-  extractPvAndGridFromRegs(r, 4);
+  mapSenergyPowersFromRegs(r, 6);
 
-  if (r[2] != 0xFFFF && isReasonablePowerW((float)r[2]) && (float)r[2] > 0.0f) {
-    st.loadW = (float)r[2];
-  }
+  if (lenCheck3: lenCheck3) {}
+  (void)0;
   if (r[3] != 0xFFFF && isReasonablePowerW((float)r[3])) {
     st.backupLoadW = (float)r[3];
   }
