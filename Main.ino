@@ -278,7 +278,7 @@ int getActiveDischargePowerW() {
 }
 
 // ==========================================
-// 4. PHÂN TÍCH GÓI DỮ LIỆU JK-BMS
+// 4. PHÂN TÍCH GÓI DỮ LIỆU JK-BMS (GIỮ NGUYÊN)
 // ==========================================
 void parseJKPacket(const uint8_t* buf, size_t len) {
   if (!buf || len < 20) return;
@@ -603,7 +603,7 @@ void canTaskCode(void* pvParameters) {
 }
 
 // ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW & DÒ THANH GHI
+// 6. MODBUS RTU CHO SENERGY 4KW - TẬP TRUNG PV & LƯỚI
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -788,14 +788,14 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
 bool stepScanSenergyRs485(uint16_t* out) {
   const uint32_t bauds[] = {9600, 115200};
   const uint8_t  ids[]   = {1, 2, 3, 4, 5};
-  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x1000, 0x1100, 0x1200, 0x2000, 0x3000, 0x4000};
+  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x0200, 0x1000, 0x1100, 0x1200, 0x2000, 0x3000, 0x4000};
 
   const int nBaud = 2;
   const int nId   = 5;
-  const int nBase = 9;
+  const int nBase = 10;
   const int totalCombos = nBaud * nId * nBase;
 
-  for (int attempt = 0; attempt < 6; attempt++) {
+  for (int attempt = 0; attempt < 8; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
@@ -810,13 +810,13 @@ bool stepScanSenergyRs485(uint16_t* out) {
     uint16_t base = bases[baseIdx];
 
     setRs485Baud(baud);
-    if (readRegsOnceFc(id, 0x03, base, 10, out)) {
+    if (readRegsOnceFc(id, 0x03, base, 12, out)) {
       st.activeRs485Id   = id;
       st.activeRs485Fc   = 0x03;
       st.activeRs485Base = base;
       return true;
     }
-    if (readRegsOnceFc(id, 0x04, base, 10, out)) {
+    if (readRegsOnceFc(id, 0x04, base, 12, out)) {
       st.activeRs485Id   = id;
       st.activeRs485Fc   = 0x04;
       st.activeRs485Base = base;
@@ -1023,29 +1023,36 @@ static inline bool isReasonablePowerW(float w) {
   return (std::fabs(w) <= 6000.0f);
 }
 
+bool hasAnyNonZeroPowerInRegs(const uint16_t* r, size_t len) {
+  if (!r || len == 0) return false;
+  for (size_t i = 0; i < minI((int)len, 4); i++) {
+    if (r[i] != 0 && r[i] != 0xFFFF) return true;
+  }
+  return false;
+}
+
 void extractPvAndGridFromRegs(const uint16_t* r, size_t len) {
   if (!r || len == 0) return;
 
-  // Mặc định theo cấu trúc R0 = PV, R1 = Grid
-  float pvVal = (r[0] == 0xFFFF) ? 0.0f : (float)r[0];
+  float pvVal   = (r[0] == 0xFFFF) ? 0.0f : (float)r[0];
   float gridVal = (len > 1 && r[1] == 0xFFFF) ? 0.0f : ((len > 1) ? (float)((int16_t)r[1]) : 0.0f);
 
-  // Nếu R0 bằng 0 hoặc 0xFFFF, dò thêm các thanh ghi trong khối để tìm CS PV hợp lệ
-  if (pvVal <= 1.0f) {
+  // Nếu R0 trống (0 hoặc 0xFFFF), tìm thanh ghi dương hợp lý đầu tiên cho công suất PV
+  if (pvVal <= 0.5f) {
     for (size_t i = 1; i < len; i++) {
-      if (r[i] != 0 && r[i] != 0xFFFF && r[i] > 10 && r[i] <= 5500) {
+      if (r[i] != 0 && r[i] != 0xFFFF && r[i] >= 1 && r[i] <= 5500) {
         pvVal = (float)r[i];
         break;
       }
     }
   }
 
-  // Nếu R1 bằng 0 hoặc 0xFFFF, dò thêm các thanh ghi có dấu (int16_t) hợp lệ cho CS lưới
-  if (std::fabs(gridVal) <= 1.0f && len > 2) {
+  // Nếu R1 trống (0 hoặc 0xFFFF), tìm thanh ghi có dấu (int16_t) hợp lý cho công suất lưới (mua > 0, bán < 0)
+  if (std::fabs(gridVal) <= 0.5f && len > 2) {
     for (size_t i = 2; i < len; i++) {
       if (r[i] != 0 && r[i] != 0xFFFF) {
         int16_t sv = (int16_t)r[i];
-        if (std::abs((int)sv) >= 5 && std::abs((int)sv) <= 5500 && (float)sv != pvVal) {
+        if (std::abs((int)sv) >= 1 && std::abs((int)sv) <= 5500 && (float)sv != pvVal) {
           gridVal = (float)sv;
           break;
         }
@@ -1057,14 +1064,54 @@ void extractPvAndGridFromRegs(const uint16_t* r, size_t len) {
   if (isReasonablePowerW(gridVal)) st.gridW = gridVal;
 }
 
+bool probePvGridAcrossCommonBases(uint16_t* out) {
+  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x0200, 0x1000, 0x2000, 0x3000, 0x4000};
+  const uint8_t  ids[]   = {st.activeRs485Id, SENERGY_ID, 2, 3};
+
+  uint16_t fallbackBuf[12] = {0};
+  bool gotAny = false;
+  uint16_t gotBase = 0;
+  uint8_t gotId = 0;
+
+  for (size_t i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
+    uint8_t id = ids[i];
+    for (size_t b = 0; b < sizeof(bases) / sizeof(bases[0]); b++) {
+      server.handleClient();
+      uint16_t tmp[12] = {0};
+      if (readRegsOnce(id, bases[b], 12, tmp)) {
+        if (!gotAny) {
+          for (int k = 0; k < 12; k++) fallbackBuf[k] = tmp[k];
+          gotAny = true;
+          gotBase = bases[b];
+          gotId = id;
+        }
+        if (hasAnyNonZeroPowerInRegs(tmp, 12)) {
+          for (int k = 0; k < 12; k++) out[k] = tmp[k];
+          st.activeRs485Id   = id;
+          st.activeRs485Base = bases[b];
+          return true;
+        }
+      }
+    }
+  }
+
+  if (gotAny) {
+    for (int k = 0; k < 12; k++) out[k] = fallbackBuf[k];
+    st.activeRs485Id   = gotId;
+    st.activeRs485Base = gotBase;
+    return true;
+  }
+  return false;
+}
+
 void pollSenergy() {
   uint16_t r[16] = {0};
   bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 12, r);
-  if (!ok) {
-    ok = readRegs(SENERGY_ID, 0x1300, 12, r);
-    if (ok) {
-      st.activeRs485Id   = SENERGY_ID;
-      st.activeRs485Base = 0x1300;
+  if (!ok || !hasAnyNonZeroPowerInRegs(r, 12)) {
+    uint16_t probed[12] = {0};
+    if (probePvGridAcrossCommonBases(probed)) {
+      for (int k = 0; k < 12; k++) r[k] = probed[k];
+      ok = true;
     }
   }
   if (!ok) {
@@ -1121,7 +1168,7 @@ void pollSenergy() {
 }
 
 // ==========================================
-// 7. GIAO TIẾP UART JK-BMS & GỬI DÒNG
+// 7. GIAO TIẾP UART JK-BMS & GỬI DÒNG (GIỮ NGUYÊN)
 // ==========================================
 void sendJKFrameWithCrc(uint8_t* frame, size_t lenWithoutCrc) {
   uint32_t sum = 0;
