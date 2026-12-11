@@ -30,8 +30,8 @@ const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG
 // ==========================================
-#define RS485_RX_PIN 27
-#define RS485_TX_PIN 26
+#define RS485_RX_PIN 33
+#define RS485_TX_PIN 32
 #define RS485_BAUD   9600
 #define SENERGY_ID   1
 
