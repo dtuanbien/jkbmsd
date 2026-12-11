@@ -30,13 +30,13 @@ const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG
 // ==========================================
-#define RS485_RX_PIN 16
-#define RS485_TX_PIN 17
+#define RS485_RX_PIN 27
+#define RS485_TX_PIN 26
 #define RS485_BAUD   9600
 #define SENERGY_ID   1
 
-#define BMS_RX_PIN   27
-#define BMS_TX_PIN   26
+#define BMS_RX_PIN   16
+#define BMS_TX_PIN   17
 #define BMS_BAUD     115200
 
 #define CAN_TX_PIN    GPIO_NUM_5
@@ -609,7 +609,7 @@ void setRs485Baud(uint32_t baud) {
 }
 
 void sendRawProbeFrame() {
-  setRs485Baud(9600);
+  setRs485Baud(RS485_BAUD);
   while (Serial485.available()) Serial485.read();
   uint8_t frame[8] = {0x01, 0x04, 0x13, 0x00, 0x00, 0x02, 0x75, 0x4F};
   Serial485.write(frame, 8);
@@ -626,9 +626,9 @@ void sendRawProbeFrame() {
     }
   }
   if (idx == 0) {
-    st.rawProbeHex = "9600bps TX:[01 04 13 00 00 02 75 4F] -> RX: 0 byte (im lặng hoàn toàn)";
+    st.rawProbeHex = String(RS485_BAUD) + "bps TX:[01 04 13 00 00 02 75 4F] -> RX: 0 byte (im lặng hoàn toàn)";
   } else {
-    st.rawProbeHex = "9600bps TX:[01 04 13 00 00 02 75 4F] -> RX(" + String(idx) + "B): [" + formatHexShort(resp, idx, 32) + "]";
+    st.rawProbeHex = String(RS485_BAUD) + "bps TX:[01 04 13 00 00 02 75 4F] -> RX(" + String(idx) + "B): [" + formatHexShort(resp, idx, 32) + "]";
   }
 }
 
@@ -773,16 +773,16 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
 }
 
 bool stepScanSenergyRs485(uint16_t* out) {
-  const uint32_t bauds[] = {9600};
-  const uint8_t  ids[]   = {1, 2, 247};
-  const uint16_t bases[] = {0x1300, 0x1000, 0x0100, 0x0000, 0x0200, 0x3000};
+  const uint32_t bauds[] = {9600, 4800, 19200};
+  const uint8_t  ids[]   = {1, 2, 3, 4, 247};
+  const uint16_t bases[] = {0x1300, 0x1000, 0x0100, 0x0000, 0x0200, 0x3000, 0x3100, 0x4000};
 
-  const int nBaud = 1;
-  const int nId   = 3;
-  const int nBase = 6;
+  const int nBaud = 3;
+  const int nId   = 5;
+  const int nBase = 8;
   const int totalCombos = nBaud * nId * nBase;
 
-  for (int attempt = 0; attempt < 6; attempt++) {
+  for (int attempt = 0; attempt < 8; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
@@ -1046,7 +1046,7 @@ void pollSenergy() {
     syncFallbackPowersFromBms();
     updateEnergyCounters();
     if (st.lastRxBytes == 0) {
-      st.rs485Diag = "Không nhận byte hợp lệ (kiểm tra A+/B-, chân 1-2 / 7-8 RJ45 Senergy, GND)";
+      st.rs485Diag = "Không nhận byte hợp lệ (kiểm tra A+/B-, module RS485, GND)";
     }
     return;
   }
@@ -1241,7 +1241,7 @@ void sendMainPageStream() {
   }
 
   String rs485Line = "RS485 (" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id) +
-    ", GPIO 26/27): " + st.rs485Diag +
+    ", GPIO " + String(RS485_TX_PIN) + "/" + String(RS485_RX_PIN) + "): " + st.rs485Diag +
     " | Gửi: " + String(st.rs485TxCount) + " | OK: " + String(st.rs485OkCount);
 
   String canBadgeTxt = "CAN Pylon (" + String(CAN_BAUD_KBPS) + "kbps): " + st.canStateLabel +
