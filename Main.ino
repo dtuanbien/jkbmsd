@@ -1016,12 +1016,10 @@ static inline bool isReasonablePowerW(float w) {
 void mapSenergyPowersFromRegs(const uint16_t* r, size_t len) {
   if (!r || len < 3) return;
 
-  // Chuẩn khối công suất Senergy: r[0] = PV (W), r[1] = Lưới có dấu (+ mua / - bán), r[2] = Tải (W)
   float pvVal   = (r[0] == 0xFFFF) ? 0.0f : (float)r[0];
   float gridVal = (r[1] == 0xFFFF) ? 0.0f : (float)((int16_t)r[1]);
   float loadVal = (r[2] == 0xFFFF) ? 0.0f : (float)r[2];
 
-  // Nếu r[0] là 0 nhưng các thanh ghi sau có công suất PV dương thì dò tự động
   if (pvVal <= 0.5f && len > 3) {
     for (size_t i = 3; i < len; i++) {
       if (r[i] != 0 && r[i] != 0xFFFF && r[i] >= 5 && r[i] <= 5500) {
@@ -1059,8 +1057,6 @@ void pollSenergy() {
 
   mapSenergyPowersFromRegs(r, 6);
 
-  if (lenCheck3: lenCheck3) {}
-  (void)0;
   if (r[3] != 0xFFFF && isReasonablePowerW((float)r[3])) {
     st.backupLoadW = (float)r[3];
   }
