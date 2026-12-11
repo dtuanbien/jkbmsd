@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include <time.h>
 #include <WiFi.h>
 #include <Preferences.h>
@@ -22,7 +23,7 @@ const char* AP_PASS = "12345678";
 const long          NTP_GMT_OFFSET_SEC = 7L * 3600L; // GMT+7 Việt Nam
 const int           NTP_DST_OFFSET_SEC = 0;
 const unsigned long POLL_MS            = 2500;
-const unsigned long CAN_MS             = 500;
+const unsigned long CAN_MS             = 1000;
 const unsigned long NTP_RETRY_MS       = 60000;
 const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 
@@ -59,6 +60,11 @@ static inline int clampI(int v, int lo, int hi) { return maxI(lo, minI(hi, v)); 
 static inline float minF(float a, float b) { return (a < b) ? a : b; }
 static inline float maxF(float a, float b) { return (a > b) ? a : b; }
 static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(hi, v)); }
+
+static inline void putLe16(uint8_t* p, int16_t v) {
+  p[0] = (uint8_t)(v & 0xFF);
+  p[1] = (uint8_t)((v >> 8) & 0xFF);
+}
 
 String formatPowerKwOrW(float watts) {
   float absW = std::fabs(watts);
@@ -136,7 +142,7 @@ struct SystemState {
   int   dis2PowerW = 1500;
 
   int   invDischargeMaxW = 2000;
-  float invDischargeCutV = 25.2f;
+  float invDischargeCutV = 24.0f;
   int   gridExportLimitW = 0;
 
   float bmsMaxChargeA = 100.0f;
@@ -385,12 +391,12 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. GIAO TIẾP CAN (TWAI) CHUẨN PYLON 500KBPS - MỞ KHÓA SẠC
+// 5. GIAO TIẾP CAN (TWAI) CHUẨN PYLON 500KBPS
 // ==========================================
 bool installTwaiWithBaud(int baudKbps) {
   twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_NORMAL);
-  g_cfg.tx_queue_len = 32;
-  g_cfg.rx_queue_len = 32;
+  g_cfg.tx_queue_len = 16;
+  g_cfg.rx_queue_len = 16;
   twai_filter_config_t f_cfg = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
   esp_err_t drvErr = ESP_FAIL;
@@ -413,7 +419,7 @@ bool installTwaiWithBaud(int baudKbps) {
     st.canLastErr = String(esp_err_to_name(startErr)) + " (" + String((int)startErr) + ")";
     return false;
   }
-  st.canStateLabel = "ĐANG CHẠY";
+  st.canStateLabel = "ĐANG PHÁT PYLON";
   st.canTwaiState = "RUNNING";
   st.canLastErr = "OK";
   return true;
@@ -423,46 +429,17 @@ bool initCanBus() {
   return installTwaiWithBaud(CAN_BAUD_KBPS);
 }
 
-bool ensureCanRunning() {
-  twai_status_info_t info;
-  if (twai_get_status_info(&info) != ESP_OK) {
-    st.canLastErr = "GET_STATUS_FAIL";
-    return false;
-  }
-
-  st.canTxErrCnt = info.tx_error_counter;
-  st.canRxErrCnt = info.rx_error_counter;
-  st.canTwaiState = twaiStateToStr(info.state);
-
-  if (info.state == TWAI_STATE_BUS_OFF) {
+void canSendPylonFrame(uint32_t id, const uint8_t* d, uint8_t len, bool* anyFail) {
+  twai_message_t m = {};
+  m.identifier = id;
+  m.data_length_code = len;
+  memcpy(m.data, d, len);
+  if (twai_transmit(&m, pdMS_TO_TICKS(20)) == ESP_OK) {
+    st.canTxCount++;
+  } else {
     st.canErrCount++;
-    st.canStateLabel = "BUS-OFF (ĐANG HỒI PHỤC)";
-    esp_err_t recErr = twai_initiate_recovery();
-    if (recErr != ESP_OK) {
-      st.canLastErr = "REC:" + String(esp_err_to_name(recErr));
-    }
-    return false;
+    if (anyFail) *anyFail = true;
   }
-
-  if (info.state == TWAI_STATE_RECOVERING) {
-    st.canStateLabel = "ĐANG HỒI PHỤC BUS";
-    st.canLastErr = "RECOVERING";
-    return false;
-  }
-
-  if (info.state == TWAI_STATE_STOPPED) {
-    esp_err_t stErr = twai_start();
-    if (stErr != ESP_OK) {
-      st.canStateLabel = "LỖI START";
-      st.canLastErr = "START:" + String(esp_err_to_name(stErr));
-      return false;
-    }
-    if (twai_get_status_info(&info) == ESP_OK) {
-      st.canTwaiState = twaiStateToStr(info.state);
-    }
-  }
-
-  return (info.state == TWAI_STATE_RUNNING);
 }
 
 void sendCanFrames() {
@@ -472,119 +449,110 @@ void sendCanFrames() {
     return;
   }
 
-  if (!ensureCanRunning()) {
+  // Xả bộ đệm RX tránh nghẽn
+  twai_message_t rx;
+  int drained = 0;
+  while (drained++ < 10 && twai_receive(&rx, 0) == ESP_OK) {}
+
+  twai_status_info_t info;
+  if (twai_get_status_info(&info) != ESP_OK) {
     st.canTxOk = false;
+    st.canLastErr = "GET_STATUS_FAIL";
     return;
   }
 
-  float targetChgV = (st.chargeVoltV > 20.0f) ? st.chargeVoltV : st.bmsPackOvpV;
-  float rawChgA    = st.bmsConnected ? minF((float)st.chargeAh, st.bmsReadChgMaxA) : (float)st.chargeAh;
-  float rawDisA    = st.bmsConnected ? minF(st.bmsMaxDischargeA, st.bmsReadDisMaxA) : st.bmsMaxDischargeA;
+  st.canTxErrCnt = info.tx_error_counter;
+  st.canRxErrCnt = info.rx_error_counter;
+  st.canTwaiState = twaiStateToStr(info.state);
 
-  bool overVoltGuard = (st.cellMaxV >= 3.56f) || (st.batV >= 28.45f);
-  float safeChgA = overVoltGuard ? 0.0f : clampF(rawChgA, 5.0f, 200.0f);
-  float safeDisA = clampF(rawDisA, 5.0f, 200.0f);
-
-  uint16_t chgV10 = (uint16_t)std::lround(clampF(targetChgV, 24.0f, 30.0f) * 10.0f);
-  int16_t  chgA10 = (int16_t)std::lround(safeChgA * 10.0f);
-  int16_t  disA10 = (int16_t)std::lround(safeDisA * 10.0f);
-
-  twai_message_t m351 = {};
-  m351.identifier = 0x351;
-  m351.data_length_code = 6;
-  m351.data[0] = chgV10 & 0xFF;
-  m351.data[1] = (chgV10 >> 8) & 0xFF;
-  m351.data[2] = chgA10 & 0xFF;
-  m351.data[3] = (chgA10 >> 8) & 0xFF;
-  m351.data[4] = disA10 & 0xFF;
-  m351.data[5] = (disA10 >> 8) & 0xFF;
-
-  uint16_t socVal = (uint16_t)clampI(st.soc, 1, 100);
-  uint16_t sohVal = 100;
-  twai_message_t m355 = {};
-  m355.identifier = 0x355;
-  m355.data_length_code = 4;
-  m355.data[0] = socVal & 0xFF;
-  m355.data[1] = (socVal >> 8) & 0xFF;
-  m355.data[2] = sohVal & 0xFF;
-  m355.data[3] = (sohVal >> 8) & 0xFF;
-
-  float useV = (st.batV > 10.0f) ? st.batV : 25.6f;
-  int16_t v100 = (int16_t)std::lround(useV * 100.0f);
-  int16_t a10  = (int16_t)std::lround(st.batA * 10.0f);
-  int16_t t10  = (int16_t)std::lround(st.packTempC * 10.0f);
-
-  twai_message_t m356 = {};
-  m356.identifier = 0x356;
-  m356.data_length_code = 6;
-  m356.data[0] = v100 & 0xFF;
-  m356.data[1] = (v100 >> 8) & 0xFF;
-  m356.data[2] = a10 & 0xFF;
-  m356.data[3] = (a10 >> 8) & 0xFF;
-  m356.data[4] = t10 & 0xFF;
-  m356.data[5] = (t10 >> 8) & 0xFF;
-
-  // Giữ khung 0x359 toàn 0 để không gửi nhầm cờ cảnh báo/lỗi làm inverter ngắt sạc
-  twai_message_t m359 = {};
-  m359.identifier = 0x359;
-  m359.data_length_code = 8;
-
-  uint8_t reqFlags = overVoltGuard ? 0x40 : 0xC0;
-
-  twai_message_t m35c = {};
-  m35c.identifier = 0x35C;
-  m35c.data_length_code = 2;
-  m35c.data[0] = reqFlags;
-  m35c.data[1] = 0x00;
-
-  twai_message_t m35e = {};
-  m35e.identifier = 0x35E;
-  m35e.data_length_code = 8;
-  m35e.data[0] = 'P';
-  m35e.data[1] = 'Y';
-  m35e.data[2] = 'L';
-  m35e.data[3] = 'O';
-  m35e.data[4] = 'N';
-  m35e.data[5] = ' ';
-  m35e.data[6] = ' ';
-  m35e.data[7] = ' ';
-
-  twai_message_t* msgs[6] = { &m351, &m355, &m356, &m359, &m35c, &m35e };
-  const char* ids[6]      = { "351:", "355:", "356:", "359:", "35C:", "35E:" };
-
-  esp_err_t firstErr = ESP_OK;
-  const char* errId = "";
-  for (int i = 0; i < 6; i++) {
-    esp_err_t e = twai_transmit(msgs[i], pdMS_TO_TICKS(20));
-    if (e != ESP_OK) {
-      firstErr = e;
-      errId = ids[i];
-      break;
-    }
-    vTaskDelay(pdMS_TO_TICKS(3));
-  }
-
-  twai_status_info_t infoAfter;
-  if (twai_get_status_info(&infoAfter) == ESP_OK) {
-    st.canTxErrCnt = infoAfter.tx_error_counter;
-    st.canRxErrCnt = infoAfter.rx_error_counter;
-    st.canTwaiState = twaiStateToStr(infoAfter.state);
-  }
-
-  bool okAll = (firstErr == ESP_OK);
-  st.canTxOk = okAll;
-  if (okAll) {
-    st.canTxCount++;
-    st.canLastErr = "OK (" + st.canTwaiState + ")";
-    st.canStateLabel = (st.canTxErrCnt > 20) ? "PHÁT (NHIỄU BUS)" : "ĐANG PHÁT PYLON";
-  } else {
+  if (info.state == TWAI_STATE_BUS_OFF) {
+    st.canTxOk = false;
     st.canErrCount++;
-    st.canLastErr = String(errId) + esp_err_to_name(firstErr) + " [" + String((int)firstErr) + "] (" + st.canTwaiState + ")";
-    st.canStateLabel = "LỖI GỬI KHUNG";
+    st.canStateLabel = "BUS-OFF (ĐANG HỒI PHỤC)";
+    st.canLastErr = "BUS_OFF";
+    twai_initiate_recovery();
+    return;
   }
 
-  twai_message_t rx;
-  while (twai_receive(&rx, 0) == ESP_OK) {
+  if (info.state == TWAI_STATE_RECOVERING) {
+    st.canTxOk = false;
+    st.canStateLabel = "ĐANG HỒI PHỤC BUS";
+    st.canLastErr = "RECOVERING";
+    return;
+  }
+
+  if (info.state == TWAI_STATE_STOPPED) {
+    st.canTxOk = false;
+    st.canStateLabel = "LỖI START";
+    twai_start();
+    return;
+  }
+
+  // Giữ khung CAN Pylon bám theo cấu hình/trạng thái hiện tại (điện áp cài trên JK)
+  float chgV = (st.bmsPackOvpV > 20.0f) ? st.bmsPackOvpV : st.chargeVoltV;
+  float disV = (st.bmsPackUvpV > 18.0f) ? st.bmsPackUvpV : st.invDischargeCutV;
+  float chgA = st.bmsConnected ? minF((float)st.chargeAh, st.bmsReadChgMaxA) : (float)st.chargeAh;
+  float disA = st.bmsConnected ? minF(st.bmsMaxDischargeA, st.bmsReadDisMaxA) : st.bmsMaxDischargeA;
+
+  chgV = clampF(chgV, 20.0f, 30.0f);
+  disV = clampF(disV, 18.0f, 28.0f);
+  chgA = clampF(chgA, 0.0f, 200.0f);
+  disA = clampF(disA, 0.0f, 200.0f);
+
+  bool anyFail = false;
+  uint8_t d[8];
+
+  // 0x351: Charge Volt (0.1V), Charge Current (0.1A), Discharge Current (0.1A), Discharge Volt (0.1V)
+  memset(d, 0, 8);
+  putLe16(&d[0], (int16_t)std::lround(chgV * 10.0f));
+  putLe16(&d[2], (int16_t)std::lround(chgA * 10.0f));
+  putLe16(&d[4], (int16_t)std::lround(disA * 10.0f));
+  putLe16(&d[6], (int16_t)std::lround(disV * 10.0f));
+  canSendPylonFrame(0x351, d, 8, &anyFail);
+  vTaskDelay(pdMS_TO_TICKS(3));
+
+  // 0x355: SOC & SOH
+  memset(d, 0, 8);
+  putLe16(&d[0], (int16_t)clampI(st.soc, 1, 100));
+  putLe16(&d[2], 100);
+  canSendPylonFrame(0x355, d, 4, &anyFail);
+  vTaskDelay(pdMS_TO_TICKS(3));
+
+  // 0x356: Voltage (0.01V), Current (0.1A), Temp (0.1C)
+  float packV = (st.batV > 10.0f) ? st.batV : 25.6f;
+  memset(d, 0, 8);
+  putLe16(&d[0], (int16_t)std::lround(packV * 100.0f));
+  putLe16(&d[2], (int16_t)std::lround(st.batA * 10.0f));
+  putLe16(&d[4], (int16_t)std::lround(st.packTempC * 10.0f));
+  canSendPylonFrame(0x356, d, 6, &anyFail);
+  vTaskDelay(pdMS_TO_TICKS(3));
+
+  // 0x359: Khung trạng thái/định danh 'PN' chạy ổn định trên Senergy 4kW Green
+  memset(d, 0, 8);
+  d[4] = 1;
+  d[5] = 'P';
+  d[6] = 'N';
+  canSendPylonFrame(0x359, d, 7, &anyFail);
+  vTaskDelay(pdMS_TO_TICKS(3));
+
+  // 0x35C: Cho phép sạc (0x80) và xả (0x40)
+  memset(d, 0, 8);
+  if (chgA > 0.1f) d[0] |= 0x80;
+  if (disA > 0.1f) d[0] |= 0x40;
+  canSendPylonFrame(0x35C, d, 2, &anyFail);
+  vTaskDelay(pdMS_TO_TICKS(3));
+
+  // 0x35E: PYLON
+  const uint8_t pylonName[8] = {'P', 'Y', 'L', 'O', 'N', ' ', ' ', ' '};
+  canSendPylonFrame(0x35E, pylonName, 8, &anyFail);
+
+  st.canTxOk = !anyFail;
+  if (!anyFail) {
+    st.canLastErr = "OK (" + st.canTwaiState + ")";
+    st.canStateLabel = (st.canTxErrCnt >= 128) ? "PHÁT (NHIỄU BUS)" : "ĐANG PHÁT PYLON";
+  } else {
+    st.canLastErr = "TX_FAIL (" + st.canTwaiState + ")";
+    st.canStateLabel = "LỖI GỬI KHUNG";
   }
 }
 
@@ -907,7 +875,7 @@ void loadChargeSettingsFromFlash() {
   st.dis2PowerW     = clampI((int)prefs.getInt("d2_w", 1500), 0, 4000);
 
   st.invDischargeMaxW = clampI((int)prefs.getInt("dis_max_w", 2000), 0, 4000);
-  st.invDischargeCutV = clampF(prefs.getFloat("dis_cut_v", 25.2f), 18.0f, 28.5f);
+  st.invDischargeCutV = clampF(prefs.getFloat("dis_cut_v", 24.0f), 18.0f, 28.5f);
   st.gridExportLimitW = clampI((int)prefs.getInt("exp_w", 0), 0, 4000);
   st.bmsMaxChargeA    = clampF(prefs.getFloat("bms_ca", 100.0f), 0.0f, 200.0f);
   st.bmsMaxDischargeA = clampF(prefs.getFloat("bms_da", 100.0f), 0.0f, 200.0f);
