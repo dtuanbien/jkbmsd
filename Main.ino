@@ -755,8 +755,8 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
   setRs485Baud(st.activeRs485Baud);
   totalRegs = clampI(totalRegs, 8, 64);
-  const int chunk = 8;
-  uint16_t buf[8] = {0};
+  const int chunk = 4;
+  uint16_t buf[4] = {0};
   String hits = "";
   int hitCount = 0;
 
@@ -786,16 +786,17 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
 }
 
 bool stepScanSenergyRs485(uint16_t* out) {
+  // Ưu tiên 9600bps trước, sau đó mới thử 115200bps, đọc từng cụm 4 thanh ghi cho ổn định
   const uint32_t bauds[] = {9600, 115200};
-  const uint8_t  ids[]   = {1, 2, 3, 4, 5};
-  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x0200, 0x1000, 0x1100, 0x1200, 0x2000, 0x3000, 0x4000};
+  const uint8_t  ids[]   = {1, 2, 3};
+  const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x0200, 0x1000, 0x2000, 0x3000, 0x4000};
 
   const int nBaud = 2;
-  const int nId   = 5;
-  const int nBase = 10;
+  const int nId   = 3;
+  const int nBase = 8;
   const int totalCombos = nBaud * nId * nBase;
 
-  for (int attempt = 0; attempt < 8; attempt++) {
+  for (int attempt = 0; attempt < 6; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
@@ -810,15 +811,10 @@ bool stepScanSenergyRs485(uint16_t* out) {
     uint16_t base = bases[baseIdx];
 
     setRs485Baud(baud);
-    if (readRegsOnceFc(id, 0x03, base, 12, out)) {
+    uint16_t part[4] = {0};
+    if (readRegsOnceFc(id, 0x03, base, 4, part) || readRegsOnceFc(id, 0x04, base, 4, part)) {
+      for (int k = 0; k < 4; k++) out[k] = part[k];
       st.activeRs485Id   = id;
-      st.activeRs485Fc   = 0x03;
-      st.activeRs485Base = base;
-      return true;
-    }
-    if (readRegsOnceFc(id, 0x04, base, 12, out)) {
-      st.activeRs485Id   = id;
-      st.activeRs485Fc   = 0x04;
       st.activeRs485Base = base;
       return true;
     }
@@ -1025,7 +1021,7 @@ static inline bool isReasonablePowerW(float w) {
 
 bool hasAnyNonZeroPowerInRegs(const uint16_t* r, size_t len) {
   if (!r || len == 0) return false;
-  for (size_t i = 0; i < minI((int)len, 4); i++) {
+  for (size_t i = 0; i < minI((int)len, 8); i++) {
     if (r[i] != 0 && r[i] != 0xFFFF) return true;
   }
   return false;
@@ -1037,7 +1033,6 @@ void extractPvAndGridFromRegs(const uint16_t* r, size_t len) {
   float pvVal   = (r[0] == 0xFFFF) ? 0.0f : (float)r[0];
   float gridVal = (len > 1 && r[1] == 0xFFFF) ? 0.0f : ((len > 1) ? (float)((int16_t)r[1]) : 0.0f);
 
-  // Nếu R0 trống (0 hoặc 0xFFFF), tìm thanh ghi dương hợp lý đầu tiên cho công suất PV
   if (pvVal <= 0.5f) {
     for (size_t i = 1; i < len; i++) {
       if (r[i] != 0 && r[i] != 0xFFFF && r[i] >= 1 && r[i] <= 5500) {
@@ -1047,7 +1042,6 @@ void extractPvAndGridFromRegs(const uint16_t* r, size_t len) {
     }
   }
 
-  // Nếu R1 trống (0 hoặc 0xFFFF), tìm thanh ghi có dấu (int16_t) hợp lý cho công suất lưới (mua > 0, bán < 0)
   if (std::fabs(gridVal) <= 0.5f && len > 2) {
     for (size_t i = 2; i < len; i++) {
       if (r[i] != 0 && r[i] != 0xFFFF) {
@@ -1068,7 +1062,7 @@ bool probePvGridAcrossCommonBases(uint16_t* out) {
   const uint16_t bases[] = {0x1300, 0x0000, 0x0100, 0x0200, 0x1000, 0x2000, 0x3000, 0x4000};
   const uint8_t  ids[]   = {st.activeRs485Id, SENERGY_ID, 2, 3};
 
-  uint16_t fallbackBuf[12] = {0};
+  uint16_t fallbackBuf[8] = {0};
   bool gotAny = false;
   uint16_t gotBase = 0;
   uint8_t gotId = 0;
@@ -1077,16 +1071,16 @@ bool probePvGridAcrossCommonBases(uint16_t* out) {
     uint8_t id = ids[i];
     for (size_t b = 0; b < sizeof(bases) / sizeof(bases[0]); b++) {
       server.handleClient();
-      uint16_t tmp[12] = {0};
-      if (readRegsOnce(id, bases[b], 12, tmp)) {
+      uint16_t tmp[4] = {0};
+      if (readRegsOnce(id, bases[b], 4, tmp)) {
         if (!gotAny) {
-          for (int k = 0; k < 12; k++) fallbackBuf[k] = tmp[k];
+          for (int k = 0; k < 4; k++) fallbackBuf[k] = tmp[k];
           gotAny = true;
           gotBase = bases[b];
           gotId = id;
         }
-        if (hasAnyNonZeroPowerInRegs(tmp, 12)) {
-          for (int k = 0; k < 12; k++) out[k] = tmp[k];
+        if (hasAnyNonZeroPowerInRegs(tmp, 4)) {
+          for (int k = 0; k < 4; k++) out[k] = tmp[k];
           st.activeRs485Id   = id;
           st.activeRs485Base = bases[b];
           return true;
@@ -1096,7 +1090,7 @@ bool probePvGridAcrossCommonBases(uint16_t* out) {
   }
 
   if (gotAny) {
-    for (int k = 0; k < 12; k++) out[k] = fallbackBuf[k];
+    for (int k = 0; k < 4; k++) out[k] = fallbackBuf[k];
     st.activeRs485Id   = gotId;
     st.activeRs485Base = gotBase;
     return true;
@@ -1106,11 +1100,11 @@ bool probePvGridAcrossCommonBases(uint16_t* out) {
 
 void pollSenergy() {
   uint16_t r[16] = {0};
-  bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 12, r);
-  if (!ok || !hasAnyNonZeroPowerInRegs(r, 12)) {
-    uint16_t probed[12] = {0};
+  bool ok = readRegs(st.activeRs485Id, st.activeRs485Base, 4, r);
+  if (!ok || !hasAnyNonZeroPowerInRegs(r, 4)) {
+    uint16_t probed[4] = {0};
     if (probePvGridAcrossCommonBases(probed)) {
-      for (int k = 0; k < 12; k++) r[k] = probed[k];
+      for (int k = 0; k < 4; k++) r[k] = probed[k];
       ok = true;
     }
   }
@@ -1132,7 +1126,7 @@ void pollSenergy() {
   st.rs485Connected = true;
   st.rs485OkCount++;
 
-  extractPvAndGridFromRegs(r, 12);
+  extractPvAndGridFromRegs(r, 4);
 
   if (r[2] != 0xFFFF && isReasonablePowerW((float)r[2]) && (float)r[2] > 0.0f) {
     st.loadW = (float)r[2];
@@ -1140,18 +1134,11 @@ void pollSenergy() {
   if (r[3] != 0xFFFF && isReasonablePowerW((float)r[3])) {
     st.backupLoadW = (float)r[3];
   }
-  if (!st.bmsConnected && r[4] != 0xFFFF && isReasonablePowerW((float)((int16_t)r[4]))) {
-    st.batW = (float)((int16_t)r[4]);
-  }
-  if (r[5] >= 1500 && r[5] <= 3000) st.gridV = (float)r[5] * 0.1f;
-  if (r[6] >= 4500 && r[6] <= 6500) st.gridHz = (float)r[6] * 0.01f;
-  int16_t rawInvT = (int16_t)r[7];
-  if (rawInvT > -200 && rawInvT < 1200) st.invTempC = (float)rawInvT * 0.1f;
 
   uint16_t pBuf[16] = {0};
-  if (readRegsOnce(st.activeRs485Id, st.probeRegBase, 16, pBuf)) {
+  if (readRegsOnce(st.activeRs485Id, st.probeRegBase, 8, pBuf)) {
     st.has1300 = true;
-    for (int k = 0; k < 16; k++) st.raw1300[k] = pBuf[k];
+    for (int k = 0; k < 8; k++) st.raw1300[k] = pBuf[k];
   }
 
   char hexBuf[24];
