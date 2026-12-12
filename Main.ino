@@ -1,5 +1,5 @@
 // ==========================================
-// 1. CẤU HÌNH WIFI, RS485, BMS & CAN 500KBPS
+// 1. CẤU HÌNH WIFI, RS485, BLE, BMS & CAN 500KBPS
 // ==========================================
 #include <cmath>
 #include <cstdlib>
@@ -11,6 +11,9 @@
 #include <WebServer.h>
 #include <Update.h>
 #include <HardwareSerial.h>
+#include <BLEDevice.h>
+#include <BLEUtils.h>
+#include <BLEClient.h>
 #include "driver/twai.h"
 #include "esp_err.h"
 
@@ -26,6 +29,13 @@ const unsigned long POLL_MS            = 2500;
 const unsigned long CAN_MS             = 1000;
 const unsigned long NTP_RETRY_MS       = 60000;
 const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
+
+// Cấu hình BLE Senergy
+static const char* SENERGY_BLE_MAC        = "1C:C3:AB:2D:0A:92";
+static BLEUUID     BLE_SERVICE_UUID((uint16_t)0xFF10);
+static BLEUUID     BLE_WRITE_CHAR_UUID((uint16_t)0xFF11);
+static BLEUUID     BLE_NOTIFY_CHAR_UUID((uint16_t)0xFF12);
+static const uint8_t BLE_MODBUS_QUERY[] = {0x01, 0x03, 0x00, 0x00, 0x00, 0x20, 0x44, 0x12};
 
 // ==========================================
 // 2. CHÂN GIAO TIẾP PHẦN CỨNG
@@ -157,6 +167,15 @@ struct SystemState {
   uint32_t rs485TxCount = 0;
   uint32_t rs485OkCount = 0;
 
+  // Trạng thái BLE Senergy
+  bool     bleEnabled   = true;
+  bool     bleConnected = false;
+  uint32_t bleTxCount   = 0;
+  uint32_t bleRxCount   = 0;
+  int      bleLastRxLen = 0;
+  String   bleStatus    = "CHỜ KẾT NỐI BLE";
+  String   bleLastHex   = "Chưa nhận dữ liệu từ FF12";
+
   String wifiSsid = "";
   String wifiPass = "";
   bool   staConnected = false;
@@ -185,12 +204,24 @@ struct SystemState {
 
 SystemState st;
 volatile bool otaBusy = false;
+volatile bool bleQueryRequested = false;
+volatile bool bleResetRequested = false;
+
 unsigned long lastPoll = 0;
 unsigned long lastEnergyTick = 0;
 unsigned long lastWifiRetry = 0;
 unsigned long lastNtpAttempt = 0;
 unsigned long lastNtpSuccess = 0;
 int rs485ScanStep = 0;
+
+BLEClient* pBleClient = nullptr;
+BLERemoteCharacteristic* pBleWriteChar = nullptr;
+BLERemoteCharacteristic* pBleNotifyChar = nullptr;
+portMUX_TYPE bleMux = portMUX_INITIALIZER_UNLOCKED;
+
+static uint8_t bleRxCopy[256];
+static size_t  bleRxCopyLen = 0;
+static volatile bool bleHasNewPacket = false;
 
 const char* twaiStateToStr(twai_state_t s) {
   switch (s) {
@@ -253,7 +284,7 @@ void syncFallbackPowersFromBms() {
   if (st.bmsConnected && st.batV > 1.0f) {
     st.batW = st.batV * st.batA;
   }
-  if (!st.rs485Connected) {
+  if (!st.rs485Connected && !st.bleConnected) {
     st.pvW = 0.0f;
     st.gridW = 0.0f;
     st.loadW = 0.0f;
@@ -848,6 +879,185 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
   return false;
 }
 
+// ==========================================
+// 6B. BLE CLIENT CHO SENERGY (FF10 / FF11 / FF12)
+// ==========================================
+void bleDisconnectCleanup() {
+  if (pBleClient != nullptr) {
+    if (pBleClient->isConnected()) {
+      pBleClient->disconnect();
+    }
+  }
+  pBleWriteChar = nullptr;
+  pBleNotifyChar = nullptr;
+  st.bleConnected = false;
+}
+
+static void senergyBleNotifyCallback(
+  BLERemoteCharacteristic* pChar,
+  uint8_t* pData,
+  size_t length,
+  bool isNotify
+) {
+  (void)pChar;
+  (void)isNotify;
+  if (!pData || length == 0) return;
+
+  size_t n = (length < sizeof(bleRxCopy)) ? length : sizeof(bleRxCopy);
+  portENTER_CRITICAL(&bleMux);
+  memcpy(bleRxCopy, pData, n);
+  bleRxCopyLen = n;
+  bleHasNewPacket = true;
+  portEXIT_CRITICAL(&bleMux);
+}
+
+class SenergyBleClientCallbacks : public BLEClientCallbacks {
+  void onConnect(BLEClient* client) override {
+    (void)client;
+    st.bleConnected = true;
+    st.bleStatus = "ĐÃ KẾT NỐI BLE (FF10)";
+    Serial.println("[BLE] Da ket noi BLE voi bien tan Senergy!");
+  }
+
+  void onDisconnect(BLEClient* client) override {
+    (void)client;
+    st.bleConnected = false;
+    pBleWriteChar = nullptr;
+    pBleNotifyChar = nullptr;
+    if (st.bleEnabled && !otaBusy) {
+      st.bleStatus = "MẤT KẾT NỐI BLE - ĐANG THỬ LẠI";
+    } else {
+      st.bleStatus = "ĐÃ NGẮT BLE";
+    }
+    Serial.println("[BLE] Mat ket noi BLE voi bien tan Senergy!");
+  }
+};
+
+bool ensureSenergyBleConnected() {
+  if (!st.bleEnabled || otaBusy) {
+    return false;
+  }
+  if (st.bleConnected && pBleClient != nullptr && pBleClient->isConnected() && pBleWriteChar != nullptr) {
+    return true;
+  }
+
+  if (pBleClient == nullptr) {
+    pBleClient = BLEDevice::createClient();
+    pBleClient->setClientCallbacks(new SenergyBleClientCallbacks());
+  }
+
+  st.bleStatus = "ĐANG KẾT NỐI " + String(SENERGY_BLE_MAC);
+  BLEAddress targetMac(SENERGY_BLE_MAC);
+  if (!pBleClient->connect(targetMac)) {
+    st.bleConnected = false;
+    st.bleStatus = "KẾT NỐI BLE THẤT BẠI";
+    return false;
+  }
+
+  BLERemoteService* pSvc = pBleClient->getService(BLE_SERVICE_UUID);
+  if (pSvc == nullptr) {
+    st.bleStatus = "KHÔNG THẤY SERVICE 0xFF10";
+    pBleClient->disconnect();
+    return false;
+  }
+
+  pBleWriteChar  = pSvc->getCharacteristic(BLE_WRITE_CHAR_UUID);
+  pBleNotifyChar = pSvc->getCharacteristic(BLE_NOTIFY_CHAR_UUID);
+
+  if (pBleWriteChar == nullptr || pBleNotifyChar == nullptr) {
+    st.bleStatus = "THIẾU CHAR FF11 / FF12";
+    pBleClient->disconnect();
+    return false;
+  }
+
+  if (pBleNotifyChar->canNotify()) {
+    pBleNotifyChar->registerForNotify(senergyBleNotifyCallback);
+  }
+
+  st.bleConnected = true;
+  st.bleStatus = "SẴN SÀNG (FF11/FF12)";
+  return true;
+}
+
+void sendSenergyBleQueryNow() {
+  if (!st.bleEnabled || otaBusy) return;
+  if (!ensureSenergyBleConnected() || pBleWriteChar == nullptr) {
+    return;
+  }
+
+  bool withoutResp = !pBleWriteChar->canWrite();
+  pBleWriteChar->writeValue((uint8_t*)BLE_MODBUS_QUERY, sizeof(BLE_MODBUS_QUERY), withoutResp);
+  st.bleTxCount++;
+  st.bleStatus = "ĐÃ GỬI LỆNH FF11 (#" + String(st.bleTxCount) + ")";
+}
+
+void processIncomingBlePackets() {
+  if (!bleHasNewPacket) return;
+
+  uint8_t localBuf[256];
+  size_t localLen = 0;
+
+  portENTER_CRITICAL(&bleMux);
+  localLen = bleRxCopyLen;
+  if (localLen > sizeof(localBuf)) localLen = sizeof(localBuf);
+  memcpy(localBuf, bleRxCopy, localLen);
+  bleHasNewPacket = false;
+  portEXIT_CRITICAL(&bleMux);
+
+  if (localLen == 0) return;
+
+  st.bleRxCount++;
+  st.bleLastRxLen = (int)localLen;
+  st.bleLastHex = formatHexShort(localBuf, localLen, 64);
+  st.bleStatus = "NHẬN " + String(localLen) + "B TỪ FF12";
+
+  Serial.printf("[SENERGY_BLE_RX] (%u bytes): %s\n", (unsigned int)localLen, st.bleLastHex.c_str());
+
+  // Nếu khung trả về có header Modbus RTU chuẩn (ví dụ: [01 03 <byteCount> ... <crcLo> <crcHi>])
+  // và RS485 đang lỗi, có thể ánh xạ tạm PV/Grid/Load khi xác nhận đúng thanh ghi.
+}
+
+void bleTaskCode(void* pvParameters) {
+  (void)pvParameters;
+  unsigned long lastTry = 0;
+  for (;;) {
+    if (otaBusy) {
+      if (st.bleConnected) {
+        bleDisconnectCleanup();
+        st.bleStatus = "TẠM DỪNG BLE CHO OTA";
+      }
+      vTaskDelay(pdMS_TO_TICKS(200));
+      continue;
+    }
+
+    if (bleResetRequested) {
+      bleResetRequested = false;
+      bleDisconnectCleanup();
+    }
+
+    if (!st.bleEnabled) {
+      if (st.bleConnected) {
+        bleDisconnectCleanup();
+      }
+      st.bleStatus = "ĐÃ TẮT BLE";
+      vTaskDelay(pdMS_TO_TICKS(200));
+      continue;
+    }
+
+    if (!st.bleConnected && (millis() - lastTry >= 5000)) {
+      lastTry = millis();
+      ensureSenergyBleConnected();
+    }
+
+    if (bleQueryRequested) {
+      bleQueryRequested = false;
+      sendSenergyBleQueryNow();
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
 void loadChargeSettingsFromFlash() {
   prefs.begin("senergy_cfg", true);
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
@@ -864,6 +1074,7 @@ void loadChargeSettingsFromFlash() {
   st.kwhPriceVnd     = clampF(prefs.getFloat("kwh_vnd", 2200.0f), 500.0f, 10000.0f);
   st.probeRegBase    = (uint16_t)prefs.getUShort("probe_reg", 0x1300);
   st.probeCount      = clampI((int)prefs.getInt("probe_cnt", 32), 8, 64);
+  st.bleEnabled      = prefs.getBool("ble_en", true);
 
   st.dis1Enabled    = prefs.getBool("d1_en", true);
   st.dis1StartHour  = clampI((int)prefs.getInt("d1_s", 7), 0, 23);
@@ -893,6 +1104,7 @@ void saveChargeSettingsToFlash() {
   prefs.putFloat("kwh_vnd", st.kwhPriceVnd);
   prefs.putUShort("probe_reg", st.probeRegBase);
   prefs.putInt("probe_cnt", st.probeCount);
+  prefs.putBool("ble_en", st.bleEnabled);
 
   prefs.putBool("d1_en", st.dis1Enabled);
   prefs.putInt("d1_s", st.dis1StartHour);
@@ -1244,6 +1456,11 @@ void sendMainPageStream() {
     ", GPIO " + String(RS485_TX_PIN) + "/" + String(RS485_RX_PIN) + "): " + st.rs485Diag +
     " | Gửi: " + String(st.rs485TxCount) + " | OK: " + String(st.rs485OkCount);
 
+  String bleLine = "BLE Senergy (" + String(SENERGY_BLE_MAC) + "): " + st.bleStatus +
+    " | Chế độ: " + String(st.bleEnabled ? "BẬT" : "TẮT") +
+    " | TX:" + String(st.bleTxCount) + " | RX:" + String(st.bleRxCount) +
+    " (" + String(st.bleLastRxLen) + "B)";
+
   String canBadgeTxt = "CAN Pylon (" + String(CAN_BAUD_KBPS) + "kbps): " + st.canStateLabel +
     " | Mã: " + st.canLastErr +
     " | TX:" + String(st.canTxCount) + " | ERR:" + String(st.canErrCount) +
@@ -1287,7 +1504,7 @@ void sendMainPageStream() {
   int batFlow  = (st.batA > 0.15f) ? 1 : ((st.batA < -0.15f) ? -1 : 0);
 
   String html;
-  html.reserve(19000);
+  html.reserve(21000);
 
   html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
   html += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
@@ -1344,10 +1561,12 @@ void sendMainPageStream() {
   html += ".can-pill{background:#081f18;border:1px solid #16a34a;border-radius:10px;padding:8px 10px;margin:7px 0;font-size:12px;color:#86efac;font-weight:700;line-height:1.35}";
   html += ".raw-box{background:#0b1220;border:1px dashed #33486e;border-radius:10px;padding:8px 10px;margin-top:7px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#cbd5e1;line-height:1.45;word-break:break-word}";
   html += ".row{display:flex;justify-content:space-between;align-items:center;margin:8px 0;gap:8px;font-size:13px}";
+  html += ".btn-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px}";
   html += ".sec-title{display:block;color:#38bdf8;margin:11px 0 5px 0;font-weight:700;font-size:13px}";
   html += "input[type='number'],input[type='text']{width:104px;padding:6px 8px;border-radius:7px;border:1px solid #3b4d70;background:#0b1220;color:#fff;text-align:right}";
   html += "input[type='text']{text-align:left}input[type='checkbox']{width:18px;height:18px}";
   html += "a.btn,button.act{display:block;text-align:center;text-decoration:none;padding:10px 12px;border-radius:9px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:9px;cursor:pointer}";
+  html += "button.ble-btn{margin-top:0;background:#4f46e5}button.ble-alt{margin-top:0;background:#334155}";
   html += "button.scan{background:#0d9488}a.sec{background:#334155}";
   html += ".bnav{position:fixed;left:0;right:0;bottom:0;background:#0c1322;border-top:1px solid #1e293b;display:grid;grid-template-columns:repeat(3,1fr);padding:7px 6px;z-index:20}";
   html += ".bnav a{text-align:center;text-decoration:none;color:#94a3b8;font-size:11px;font-weight:700}";
@@ -1418,6 +1637,7 @@ void sendMainPageStream() {
           "<div class='bat-bot'><div class='bat-pct'>" + String(st.soc) + "%</div><div class='bat-sub'>" + batStateShort + "</div></div>"
           "<div class='mini-tags'>"
           "<span class='mtag'>" + String(st.rs485Connected ? "RS485 OK" : "RS485 CHỜ") + "</span>"
+          "<span class='mtag'>" + String(st.bleConnected ? "BLE OK" : (st.bleEnabled ? "BLE CHỜ" : "BLE TẮT")) + "</span>"
           "<span class='mtag'>CAN " + String(CAN_BAUD_KBPS) + "K: " + String(st.canTxOk ? "OK" : "ERR") + "</span>"
           "<span class='mtag'>Inv: " + String(st.invTempC, 1) + "°C</span>"
           "<span class='mtag'>Xả lịch: " + activeDisTxt + "</span>"
@@ -1458,9 +1678,15 @@ void sendMainPageStream() {
           "<b>Chi tiết 8 Cell JK-BMS</b><span class='lbl'>" + String(st.bmsConnected ? "UART OK" : "Chờ UART") + "</span></div>"
           "<div class='cells'>" + cells + "</div></div>";
 
-  html += "<div class='box'><div class='lbl'>Chẩn đoán RS485, CAN (" + String(CAN_BAUD_KBPS) + "kbps) & Dò thanh ghi (" + String(probeHex) + ")</div>"
+  html += "<div class='box'><div class='lbl'>Chẩn đoán RS485, BLE Senergy, CAN (" + String(CAN_BAUD_KBPS) + "kbps) & Dò thanh ghi (" + String(probeHex) + ")</div>"
           "<div class='diag-box'>" + rs485Line + "</div>"
+          "<div class='diag-box' style='border-color:#6366f1;color:#c7d2fe;background:#0d132b'>" + bleLine + "</div>"
           "<div class='can-pill'>" + canBadgeTxt + "</div>"
+          "<div class='btn-row'>"
+          "<form method='POST' action='/ble-query' style='margin:0'><button class='act ble-btn' type='submit'>Gửi lệnh hỏi BLE (FF11)</button></form>"
+          "<form method='POST' action='/ble-toggle' style='margin:0'><button class='act ble-alt' type='submit'>" + String(st.bleEnabled ? "Tắt BLE (tiết kiệm Wi-Fi)" : "Bật lại BLE") + "</button></form>"
+          "</div>"
+          "<div class='raw-box'><b>BLE FF12 HEX gần nhất:</b><br>" + st.bleLastHex + "</div>"
           "<div class='raw-box'><b>Test khung TX/RX thô:</b><br>" + st.rawProbeHex + "</div>"
           "<div class='raw-box'><b>Raw " + String(probeHex) + " (R0..R15):</b><br>" + rawList + "</div>"
           "<div class='raw-box'><b>Kết quả dò thanh ghi:</b><br>" + st.scanHits + "</div>"
@@ -1535,6 +1761,22 @@ void setupWeb() {
 
   server.on("/", HTTP_GET, []() {
     sendMainPageStream();
+  });
+
+  server.on("/ble-query", HTTP_POST, []() {
+    if (st.bleEnabled && !otaBusy) {
+      bleQueryRequested = true;
+    }
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+
+  server.on("/ble-toggle", HTTP_POST, []() {
+    st.bleEnabled = !st.bleEnabled;
+    bleResetRequested = true;
+    saveChargeSettingsToFlash();
+    server.sendHeader("Location", "/");
+    server.send(303);
   });
 
   server.on("/sync-ntp", HTTP_POST, []() {
@@ -1648,6 +1890,7 @@ void setupWeb() {
     HTTPUpload& up = server.upload();
     if (up.status == UPLOAD_FILE_START) {
       otaBusy = true;
+      bleDisconnectCleanup();
       Update.abort();
       if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
         otaBusy = false;
@@ -1683,12 +1926,17 @@ void setup() {
   if (st.canReady) {
     xTaskCreatePinnedToCore(canTaskCode, "CanPylonTask", 4096, nullptr, 3, nullptr, 0);
   }
+
+  BLEDevice::init("");
+  xTaskCreatePinnedToCore(bleTaskCode, "SenergyBleTask", 6144, nullptr, 2, nullptr, 0);
+
   applySenergyChargeSettings();
   applySenergyDischargeSchedules();
 }
 
 void loop() {
   server.handleClient();
+  processIncomingBlePackets();
 
   unsigned long now = millis();
   maintainWifiConnection(now);
