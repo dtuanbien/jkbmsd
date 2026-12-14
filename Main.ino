@@ -1072,4 +1072,72 @@ void setupWeb() {
     if (server.hasArg("chg_ah")) st.chargeAh = clampI(server.arg("chg_ah").toInt(), 10, 100);
     if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = clampI(server.arg("grid_chg_w").toInt(), 0, 4000);
     if (server.hasArg("dis_cut_v")) st.invDischargeCutV = clampF(server.arg("dis_cut_v").toFloat(), 18.0f, 28.5f);
-    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = clampI(server.arg("dis_max_w").toInt(), 0, 
+    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = clampI(server.arg("dis_max_w").toInt(), 0, 4000);
+    if (server.hasArg("d1_s")) st.dis1StartHour = clampI(server.arg("d1_s").toInt(), 0, 23);
+    if (server.hasArg("d1_e")) st.dis1EndHour = clampI(server.arg("d1_e").toInt(), 0, 23);
+    if (server.hasArg("d1_w")) st.dis1PowerW = clampI(server.arg("d1_w").toInt(), 0, 4000);
+    if (server.hasArg("d2_s")) st.dis2StartHour = clampI(server.arg("d2_s").toInt(), 0, 23);
+    if (server.hasArg("d2_e")) st.dis2EndHour = clampI(server.arg("d2_e").toInt(), 0, 23);
+    if (server.hasArg("d2_w")) st.dis2PowerW = clampI(server.arg("d2_w").toInt(), 0, 4000);
+    if (server.hasArg("bms_ca")) st.bmsMaxChargeA = clampF(server.arg("bms_ca").toFloat(), 0.0f, 200.0f);
+    if (server.hasArg("bms_da")) st.bmsMaxDischargeA = clampF(server.arg("bms_da").toFloat(), 0.0f, 200.0f);
+
+    saveCfgToFlash();
+    pushCfgToBmsNode();
+    if (st.rs485Connected) {
+      writeSingleReg(st.activeRs485Id, REG_CHARGE_VOLT_X10, (uint16_t)std::lround(clampF(st.chargeVoltV, 24.0f, 30.0f) * 10.0f));
+      writeSingleReg(st.activeRs485Id, REG_CHARGE_AH, (uint16_t)clampI(st.chargeAh, 10, 100));
+      writeSingleReg(st.activeRs485Id, REG_GRID_CHARGE_W, (uint16_t)clampI(st.gridChargeMaxW, 0, 4000));
+      writeSingleReg(st.activeRs485Id, 0x0118, (uint16_t)clampI(getActiveDischargePowerW(), 0, 4000));
+    } else st.pendingPushCfg = true;
+
+    server.sendHeader("Location", "/"); server.send(303);
+  });
+  server.on("/wifi", HTTP_GET, []() {
+    server.send(200, "text/html; charset=utf-8",
+      "<form method='POST' action='/wifi-save' style='font-family:sans-serif;padding:16px'>SSID:<input name='ssid' value='" + st.wifiSsid + "'><br>Pass:<input name='pass' value='" + st.wifiPass + "'><br><button type='submit'>Lưu & Khởi động lại</button></form>");
+  });
+  server.on("/wifi-save", HTTP_POST, []() {
+    String s = server.arg("ssid"); s.trim();
+    if (s.length() > 0) {
+      prefs.begin("hub1_cfg", false); prefs.putString("ssid", s); prefs.putString("pass", server.arg("pass")); prefs.end();
+      server.send(200, "text/plain", "OK, restarting..."); delay(800); ESP.restart();
+    } else server.send(400, "text/plain", "SSID empty");
+  });
+  server.on("/update", HTTP_POST, []() {
+    bool ok = !Update.hasError() && Update.isFinished(); otaBusy = false;
+    server.send(200, "text/plain", ok ? "OTA OK" : String(Update.errorString()));
+    if (ok) { delay(800); ESP.restart(); }
+  }, []() {
+    HTTPUpload& up = server.upload();
+    if (up.status == UPLOAD_FILE_START) { otaBusy = true; Update.abort(); if (!Update.begin(UPDATE_SIZE_UNKNOWN)) otaBusy = false; }
+    else if (up.status == UPLOAD_FILE_WRITE) { if (Update.isRunning()) Update.write(up.buf, up.currentSize); }
+    else if (up.status == UPLOAD_FILE_END) { if (Update.isRunning()) Update.end(true); otaBusy = false; }
+    else if (up.status == UPLOAD_FILE_ABORTED) { Update.abort(); otaBusy = false; }
+  });
+  server.begin();
+}
+
+void setup() {
+  Serial.begin(115200);
+  initWifiWithFallback();
+  setupWeb();
+  initRs485Uart(RS485_BAUD, SERIAL_8N1);
+  st.pendingPushCfg = true;
+}
+
+void loop() {
+  server.handleClient();
+  unsigned long now = millis();
+  maintainWifiConnection(now);
+  listenUdpDiscovery(now);
+  if (otaBusy) { delay(1); return; }
+  if (now - lastPoll >= POLL_MS) {
+    lastPoll = now;
+    pollSenergy();
+    pollBmsCanNode();
+    st.staConnected = (WiFi.status() == WL_CONNECTED);
+    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+    triggerNtpSync(now, false);
+  }
+}
