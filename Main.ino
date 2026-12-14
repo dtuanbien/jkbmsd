@@ -244,4 +244,68 @@ void setupWeb() {
   server.on("/api/bms", HTTP_GET, []() {
     char buf[512];
     snprintf(buf, sizeof(buf),
-      "{\"bms_ok\":%d,\"can_ok\":%d,\"can_state\":\"%s\",\"can_err\":\"%s\",\"can_tx\":%lu,\"can_err_cnt\":%lu,\"tec\":%lu
+      "{\"bms_ok\":%d,\"can_ok\":%d,\"can_state\":\"%s\",\"can_err\":\"%s\",\"can_tx\":%lu,\"can_err_cnt\":%lu,\"tec\":%lu,\"rec\":%lu,"
+      "\"soc\":%d,\"bat_v\":%.2f,\"bat_a\":%.2f,\"bat_w\":%.1f,\"delta_mv\":%.0f,\"temp_c\":%.1f,\"mos_chg\":%d,\"mos_dis\":%d,"
+      "\"c1\":%.3f,\"c2\":%.3f,\"c3\":%.3f,\"c4\":%.3f,\"c5\":%.3f,\"c6\":%.3f,\"c7\":%.3f,\"c8\":%.3f}",
+      st.bmsConnected ? 1 : 0, st.canTxOk ? 1 : 0, st.canStateLabel.c_str(), st.canLastErr.c_str(),
+      (unsigned long)st.canTxCount, (unsigned long)st.canErrCount, (unsigned long)st.canTxErrCnt, (unsigned long)st.canRxErrCnt,
+      st.soc, st.batV, st.batA, st.batW, st.cellDeltaMv, st.packTempC, st.bmsMosChgOn ? 1 : 0, st.bmsMosDisOn ? 1 : 0,
+      st.cellV[0], st.cellV[1], st.cellV[2], st.cellV[3], st.cellV[4], st.cellV[5], st.cellV[6], st.cellV[7]);
+    server.send(200, "application/json; charset=utf-8", buf);
+  });
+
+  server.on("/api/cfg", HTTP_GET, []() {
+    if (server.hasArg("chg_v")) st.chargeVoltV = server.arg("chg_v").toFloat();
+    if (server.hasArg("chg_ah")) st.chargeAh = server.arg("chg_ah").toInt();
+    if (server.hasArg("cut_v")) st.invDischargeCutV = server.arg("cut_v").toFloat();
+    if (server.hasArg("ca")) st.bmsMaxChargeA = server.arg("ca").toFloat();
+    if (server.hasArg("da")) st.bmsMaxDischargeA = server.arg("da").toFloat();
+    if (server.hasArg("inv")) st.invertBatSign = (server.arg("inv").toInt() != 0);
+    saveCfg();
+    server.send(200, "text/plain", "OK");
+  });
+
+  server.on("/", HTTP_GET, []() {
+    server.send(200, "text/html; charset=utf-8",
+      "<body style='font-family:sans-serif;background:#070c17;color:#f1f5f9;padding:16px'>"
+      "<h3>ESP32 #2 · JK-BMS & CAN Node (DHCP + Auto IP)</h3>"
+      "<p>IP động hiện tại: <b>" + st.activeIp + "</b> · BMS: <b>" + String(st.bmsConnected ? "OK" : "CHỜ") + "</b> · CAN: <b>" + st.canStateLabel + "</b></p>"
+      "<p>ESP32 #2 tự phát IP động qua UDP port 4210 để ESP32 #1 tự bắt và hiển thị lên Web gộp.</p>"
+      "<form method='POST' action='/update' enctype='multipart/form-data'><b>OTA ESP32 #2 (.bin)</b><br><input type='file' name='update' accept='.bin' required><br><br><button type='submit'>Nạp OTA</button></form>"
+      "</body>");
+  });
+
+  server.on("/update", HTTP_POST, []() {
+    bool ok = !Update.hasError() && Update.isFinished(); otaBusy = false;
+    server.send(200, "text/plain", ok ? "OTA OK" : String(Update.errorString()));
+    if (ok) { delay(800); ESP.restart(); }
+  }, []() {
+    HTTPUpload& up = server.upload();
+    if (up.status == UPLOAD_FILE_START) { otaBusy = true; Update.abort(); if (!Update.begin(UPDATE_SIZE_UNKNOWN)) otaBusy = false; }
+    else if (up.status == UPLOAD_FILE_WRITE) { if (Update.isRunning()) Update.write(up.buf, up.currentSize); }
+    else if (up.status == UPLOAD_FILE_END) { if (Update.isRunning()) Update.end(true); otaBusy = false; }
+    else if (up.status == UPLOAD_FILE_ABORTED) { Update.abort(); otaBusy = false; }
+  });
+  server.begin();
+}
+
+void setup() {
+  Serial.begin(115200);
+  loadCfg(); initWifi(); setupWeb();
+  SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
+  st.canReady = initCanBus();
+  if (st.canReady) xTaskCreatePinnedToCore(canTaskCode, "CanPylonTask", 4096, nullptr, 3, nullptr, 0);
+}
+
+void loop() {
+  server.handleClient();
+  unsigned long now = millis();
+  if (otaBusy) { delay(1); return; }
+  if (WiFi.status() != WL_CONNECTED && (now - lastWifiRetry >= 15000)) {
+    lastWifiRetry = now; WiFi.disconnect(); WiFi.begin(st.wifiSsid.c_str(), st.wifiPass.c_str());
+  }
+  st.staConnected = (WiFi.status() == WL_CONNECTED);
+  st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  if (st.staConnected) broadcastIpBeacon(now, false);
+  if (now - lastPoll >= POLL_MS) { lastPoll = now; pollJKBMS(); }
+}
