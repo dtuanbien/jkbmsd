@@ -1,5 +1,5 @@
 // ============================================================================
-// ESP32 #1: SENERGY 4KW RS485 (PYLON ASCII 7E..0D + MODBUS) + BMS/CAN + WEB + OTA
+// ESP32 #1: SENERGY 4KW RS485 (MODBUS RTU + PYLON ASCII 7E..0D) + BMS/CAN + WEB + OTA
 // ============================================================================
 #include <cmath>
 #include <cstdlib>
@@ -106,13 +106,13 @@ struct SystemState {
   float bmsMaxChargeA = 100.0f, bmsMaxDischargeA = 80.0f;
 
   uint16_t rawRegs[16] = {0};
-  uint16_t probeRegBase = 0x100A;
-  int      probeCount   = 64;
+  uint16_t probeRegBase = 0x1300;
+  int      probeCount   = 32;
   String   scanHits     = "Chưa dò thanh ghi";
   String   rawProbeHex  = "Chưa nhận được gói RX nào";
   String   lastAsciiFrame = "";
   String   asciiDecodeInfo = "";
-  uint32_t rs485TxCount = 0, rs485OkCount = 0;
+  uint32_t rs485TxCount = 0, rs485OkCount = 0, rs485ExCount = 0, rs485CrcErrCount = 0;
 
   String wifiSsid = "", wifiPass = "";
   String bmsNodeIp = DEFAULT_BMS_IP;
@@ -126,7 +126,7 @@ struct SystemState {
   uint32_t activeRs485Baud = RS485_BAUD;
   uint32_t activeRs485Cfg  = SERIAL_8N1;
   uint8_t  activeRs485Id   = SENERGY_ID;
-  uint8_t  activeRs485Fc   = 0x04;
+  uint8_t  activeRs485Fc   = 0x03;
   int      lastRxBytes     = 0;
   String   rs485Diag       = "Đang chờ quét RS485";
   bool     pendingPushCfg  = false;
@@ -440,12 +440,12 @@ bool sendPylonAsciiQuery(const char* asciiCmd) {
   size_t idx = 0;
   unsigned long t0 = millis();
   unsigned long lastRx = t0;
-  while (idx < sizeof(resp) && (millis() - t0) < 320) {
+  while (idx < sizeof(resp) && (millis() - t0) < 260) {
     while (Serial485.available() && idx < sizeof(resp)) {
       resp[idx++] = (uint8_t)Serial485.read();
       lastRx = millis();
     }
-    if (idx > 0 && (millis() - lastRx) >= 50) break;
+    if (idx > 0 && (millis() - lastRx) >= 35) break;
     yield();
   }
 
@@ -468,7 +468,7 @@ void sendRawProbeFrame() {
   initRs485Uart(RS485_BAUD, st.activeRs485Cfg);
   int p0 = digitalRead(st.rs485RxPin);
 
-  uint8_t frame[8] = {st.activeRs485Id, st.activeRs485Fc, 0x10, 0x0A, 0x00, 0x02, 0x00, 0x00};
+  uint8_t frame[8] = {st.activeRs485Id, st.activeRs485Fc, 0x13, 0x00, 0x00, 0x08, 0x00, 0x00};
   uint16_t crc = modbusCRC(frame, 6);
   frame[6] = crc & 0xFF; frame[7] = crc >> 8;
 
@@ -478,14 +478,14 @@ void sendRawProbeFrame() {
   int lowCount = 0, highCount = 0;
   unsigned long t0 = millis();
   unsigned long lastRx = t0;
-  while (idx < sizeof(resp) && (millis() - t0) < 300) {
+  while (idx < sizeof(resp) && (millis() - t0) < 260) {
     int lv = digitalRead(st.rs485RxPin);
     if (lv == 0) lowCount++; else highCount++;
     while (Serial485.available() && idx < sizeof(resp)) {
       resp[idx++] = (uint8_t)Serial485.read();
       lastRx = millis();
     }
-    if (idx > 0 && (millis() - lastRx) >= 50) break;
+    if (idx > 0 && (millis() - lastRx) >= 35) break;
     yield();
   }
 
@@ -494,7 +494,7 @@ void sendRawProbeFrame() {
 
   if (idx == 0) {
     char txBuf[32];
-    snprintf(txBuf, sizeof(txBuf), "%02X %02X 10 0A 00 02", frame[0], frame[1]);
+    snprintf(txBuf, sizeof(txBuf), "%02X %02X 13 00 00 08", frame[0], frame[1]);
     st.rawProbeHex = String(RS485_BAUD) + uartCfgLabel(st.activeRs485Cfg) +
                      " TX:[" + String(txBuf) + "] -> RX: 0B | G" + String(st.rs485RxPin) + ":" +
                      String(p0) + "->" + String(p1) + " (L:" + String(lowCount) + "/H:" + String(highCount) + ")";
@@ -530,13 +530,13 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
   unsigned long t0 = millis();
   unsigned long lastRx = t0;
 
-  while (idx < sizeof(resp) && (millis() - t0) < 280) {
+  while (idx < sizeof(resp) && (millis() - t0) < 240) {
     while (Serial485.available() && idx < sizeof(resp)) {
       resp[idx++] = (uint8_t)Serial485.read();
       lastRx = millis();
     }
-    if (idx >= need && (millis() - lastRx) >= 10) break;
-    if (idx > 0 && (millis() - lastRx) >= 60) break;
+    if (idx >= need && (millis() - lastRx) >= 8) break;
+    if (idx > 0 && (millis() - lastRx) >= 35) break;
     yield();
   }
 
@@ -562,11 +562,14 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 #endif
 
   int validOffset = -1;
+  bool sawException = false;
   for (size_t off = 0; off + 5 <= idx; off++) {
     if (resp[off] == id) {
       if (resp[off + 1] == (fc | 0x80)) {
         uint16_t exCrc = ((uint16_t)resp[off + 4] << 8) | resp[off + 3];
         if (modbusCRC(&resp[off], 3) == exCrc) {
+          sawException = true;
+          st.rs485ExCount++;
           st.rs485Diag = "EX ID:" + String(resp[off]) + " FC:0x" + String(resp[off + 1], HEX) +
                          " Err:" + String(resp[off + 2]) + " [" + formatHexShort(&resp[off], 5) + "]";
           return false;
@@ -583,7 +586,10 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
   }
 
   if (validOffset < 0) {
-    st.rs485Diag = "Sai CRC/Khung (" + String(idx) + "B) [" + formatHexShort(resp, idx, 24) + "]";
+    if (!sawException) {
+      st.rs485CrcErrCount++;
+      st.rs485Diag = "Sai CRC/Khung (" + String(idx) + "B) [" + formatHexShort(resp, idx, 24) + "]";
+    }
     return false;
   }
 
@@ -596,8 +602,13 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
 bool readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   if (readRegsOnceFc(id, st.activeRs485Fc, reg, count, out)) return true;
-  uint8_t altFc = (st.activeRs485Fc == 0x04) ? 0x03 : 0x04;
-  if (readRegsOnceFc(id, altFc, reg, count, out)) { st.activeRs485Fc = altFc; return true; }
+  if (!st.rs485Connected) {
+    uint8_t altFc = (st.activeRs485Fc == 0x03) ? 0x04 : 0x03;
+    if (readRegsOnceFc(id, altFc, reg, count, out)) {
+      st.activeRs485Fc = altFc;
+      return true;
+    }
+  }
   return false;
 }
 
@@ -609,8 +620,8 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
     return;
   }
   totalRegs = clampI(totalRegs, 8, 64);
-  const int chunk = 2;
-  uint16_t buf[2] = {0};
+  const int chunk = 8;
+  uint16_t buf[8] = {0};
   String hits = "";
   int hitCount = 0;
 
@@ -620,18 +631,19 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
     int n = minI(chunk, totalRegs - offset);
     uint16_t addr = (uint16_t)(startReg + offset);
     if (readRegsOnce(st.activeRs485Id, addr, (uint16_t)n, buf)) {
-      uint32_t u32v = (n >= 2) ? regsToU32(buf[0], buf[1]) : (uint32_t)buf[0];
-      int32_t  s32v = (n >= 2) ? regsToS32(buf[0], buf[1]) : (int32_t)((int16_t)buf[0]);
-      if (u32v != 0 && u32v != 0xFFFFFFFFUL) {
-        char item[64];
-        snprintf(item, sizeof(item), "0x%04X(U32:%lu/S32:%ld)", addr, (unsigned long)u32v, (long)s32v);
-        if (hitCount > 0) hits += " | ";
-        hits += item;
-        hitCount++;
-        if (hitCount >= 20) break;
+      for (int i = 0; i < n; i++) {
+        if (buf[i] != 0 && buf[i] != 0xFFFF) {
+          char item[48];
+          snprintf(item, sizeof(item), "0x%04X(%u)", (unsigned)(addr + i), (unsigned)buf[i]);
+          if (hitCount > 0) hits += " | ";
+          hits += item;
+          hitCount++;
+          if (hitCount >= 24) break;
+        }
       }
     }
-    if (hitCount >= 20) break;
+    if (hitCount >= 24) break;
+    delay(60);
   }
   char hdr[32];
   snprintf(hdr, sizeof(hdr), "0x%04X..+%d: ", startReg, totalRegs);
@@ -640,8 +652,8 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
 
 bool stepScanSenergyRs485(uint16_t* out) {
   const uint8_t  ids[]   = {1, 2, 3};
-  const uint16_t bases[] = {0x100A, 0x1004, 0x1036, 0x103C};
-  const int nId = 3, nBase = 4;
+  const uint16_t bases[] = {0x1300, 0x100A, 0x1004, 0x1036, 0x103C};
+  const int nId = 3, nBase = 5;
   const int totalCombos = nId * nBase;
 
   setRs485Line(RS485_BAUD, SERIAL_8N1);
@@ -655,11 +667,11 @@ bool stepScanSenergyRs485(uint16_t* out) {
   uint16_t base = bases[idx % nBase];
 
   uint16_t part[2] = {0};
-  if (readRegsOnceFc(id, 0x04, base, 2, part)) {
-    st.activeRs485Fc = 0x04; st.activeRs485Id = id; out[0] = part[0]; out[1] = part[1]; return true;
-  }
   if (readRegsOnceFc(id, 0x03, base, 2, part)) {
     st.activeRs485Fc = 0x03; st.activeRs485Id = id; out[0] = part[0]; out[1] = part[1]; return true;
+  }
+  if (readRegsOnceFc(id, 0x04, base, 2, part)) {
+    st.activeRs485Fc = 0x04; st.activeRs485Id = id; out[0] = part[0]; out[1] = part[1]; return true;
   }
   return false;
 }
@@ -717,31 +729,23 @@ static inline bool isReasonablePowerW(float w) { return (std::fabs(w) <= 10000.0
 
 void pollSenergy() {
   setRs485Line(RS485_BAUD, st.activeRs485Cfg);
-  uint16_t pair[2] = {0};
+  uint16_t pBuf[16] = {0};
   bool anyOk = false;
-  bool gotPv = false;
 
-  if (readRegsOnce(st.activeRs485Id, 0x100A, 2, pair)) {
+  // Đọc khối 16 thanh ghi từ probeRegBase (mặc định 0x1300) để vừa cập nhật Raw vừa xác nhận bus sống
+  if (readRegsOnce(st.activeRs485Id, st.probeRegBase, 16, pBuf)) {
     anyOk = true;
-    float pvVal = (float)regsToU32(pair[0], pair[1]);
-    if (isReasonablePowerW(pvVal) && pvVal >= 0.0f) { st.pvW = pvVal; gotPv = true; }
-  }
-  if (!gotPv && readRegsOnce(st.activeRs485Id, 0x1004, 2, pair)) {
-    anyOk = true;
-    float pvVal = (float)regsToU32(pair[0], pair[1]);
-    if (isReasonablePowerW(pvVal) && pvVal >= 0.0f) { st.pvW = pvVal; gotPv = true; }
+    for (int k = 0; k < 16; k++) st.rawRegs[k] = pBuf[k];
   }
 
-  if (readRegsOnce(st.activeRs485Id, 0x1036, 2, pair)) {
-    anyOk = true; float gw = (float)regsToS32(pair[0], pair[1]);
-    if (isReasonablePowerW(gw)) st.gridW = gw;
-  }
-  if (readRegsOnce(st.activeRs485Id, 0x103C, 2, pair)) {
-    anyOk = true; float lw = (float)regsToU32(pair[0], pair[1]);
-    if (isReasonablePowerW(lw) && lw >= 0.0f) st.loadW = lw;
+  // Nếu chưa kết nối Modbus RTU, thử dò bước tiếp theo
+  if (!anyOk && !st.rs485Connected) {
+    uint16_t scanPair[2] = {0};
+    anyOk = stepScanSenergyRs485(scanPair);
   }
 
-  if (!anyOk) {
+  // Nếu vẫn chưa có Modbus RTU, thử khung Pylon ASCII khi rảnh
+  if (!anyOk && !st.rs485Connected) {
     const char* asciiQueries[] = {
       "~20024642E00202FD34\r",
       "~20014642E00201FD35\r",
@@ -755,15 +759,7 @@ void pollSenergy() {
     }
   }
 
-  if (!anyOk && !st.rs485Connected) {
-    uint16_t scanPair[2] = {0};
-    anyOk = stepScanSenergyRs485(scanPair);
-  }
-
   if (!anyOk) {
-    if (!st.rs485Connected) {
-      st.pvW = 0.0f; st.gridW = 0.0f; st.loadW = 0.0f;
-    }
     updateEnergyCounters();
     if (st.lastRxBytes == 0 && st.lastAsciiFrame.length() == 0) {
       st.rs485Connected = false;
@@ -776,14 +772,10 @@ void pollSenergy() {
   st.rs485Connected = true;
   st.rs485OkCount++;
 
-  uint16_t pBuf[16] = {0};
-  if (readRegsOnce(st.activeRs485Id, st.probeRegBase, 16, pBuf)) {
-    for (int k = 0; k < 16; k++) st.rawRegs[k] = pBuf[k];
-  }
-
   char hexBuf[12]; snprintf(hexBuf, sizeof(hexBuf), "0x%04X", st.probeRegBase);
   st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + uartCfgLabel(st.activeRs485Cfg) +
-                 ", ID=" + String(st.activeRs485Id) + ", FC=" + String(st.activeRs485Fc) + ")";
+                 ", ID=" + String(st.activeRs485Id) + ", FC=" + String(st.activeRs485Fc) +
+                 ", EX=" + String(st.rs485ExCount) + ", CRC=" + String(st.rs485CrcErrCount) + ")";
   updateEnergyCounters();
 
   if (wasDisconnected && st.pendingPushCfg) {
@@ -826,8 +818,8 @@ void loadCfgFromFlash() {
   st.batChgKwhToday = prefs.getFloat("bchg_kwh", 0.0f);
   st.batDisKwhToday = prefs.getFloat("bdis_kwh", 0.0f);
   st.kwhPriceVnd    = clampF(prefs.getFloat("kwh_vnd", 2200.0f), 500.0f, 10000.0f);
-  st.probeRegBase   = (uint16_t)prefs.getUShort("probe_reg", 0x100A);
-  st.probeCount     = clampI((int)prefs.getInt("probe_cnt", 64), 8, 64);
+  st.probeRegBase   = (uint16_t)prefs.getUShort("probe_reg", 0x1300);
+  st.probeCount     = clampI((int)prefs.getInt("probe_cnt", 32), 8, 64);
 
   st.dis1Enabled    = prefs.getBool("d1_en", true);
   st.dis1StartHour  = clampI((int)prefs.getInt("d1_s", 7), 0, 23);
