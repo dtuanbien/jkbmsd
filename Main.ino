@@ -1,6 +1,6 @@
-// ==========================================
-// ESP32 #1: SENERGY 4KW (1 PV) RS485 (7E..0D + MODBUS) + CHỈNH DÀN XẢ BMS + TỰ BẮT IP ESP32 #2 + WEB GỘP + OTA
-// ==========================================
+// ============================================================================
+// ESP32 #1: SENERGY 4KW (1 PV) RS485 (7E..0D + MODBUS) + BMS/CAN + WEB + OTA
+// ============================================================================
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -347,7 +347,7 @@ bool tryParseAsciiFrame7E0D(const uint8_t* resp, size_t idx, String& outAscii) {
 }
 
 // ==========================================
-// PHẦN GIAO TIẾP RS485 ĐÃ SỬA CHO MẠCH TỰ ĐỘNG 4 CHÂN
+// PHẦN GIAO TIẾP RS485 CHO MẠCH TỰ ĐỘNG 4 CHÂN
 // ==========================================
 void initRs485Uart(uint32_t baud, uint32_t cfg = SERIAL_8N1) {
   st.activeRs485Baud = baud;
@@ -926,7 +926,7 @@ void sendMainPage() {
 
   html += "<div id='sec-info' class='bms-card'><b>Chi tiết 8 Cell JK-BMS (từ ESP32 #2)</b><div class='cells'>" + cells + "</div></div>";
 
-  html += "<div class='box'><b>Chẩn đoán RS485 (Test Code) & CAN Pylon</b>"
+  html += "<div class='box'><b>Chẩn đoán RS485 & CAN Pylon</b>"
     "<div class='diag-box'>" + rs485Line + "</div>"
     "<div class='can-pill'>" + canBadgeTxt + "</div>"
     "<div class='raw-box'><b>Test TX/RX thô:</b><br>" + st.rawProbeHex + (st.lastAsciiFrame.length() > 0 ? ("<br><b>ASCII 7E..0D:</b> " + st.lastAsciiFrame) : "") + "</div>"
