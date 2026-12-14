@@ -1,5 +1,5 @@
 // ============================================================================
-// ESP32 #1: SENERGY 4KW (1 PV) RS485 (PYLON ASCII 7E..0D + MODBUS) + BMS/CAN + WEB + OTA
+// ESP32 #1: SENERGY 4KW RS485 (PYLON ASCII 7E..0D + MODBUS) + BMS/CAN + WEB + OTA
 // ============================================================================
 #include <cmath>
 #include <cstdlib>
@@ -37,8 +37,7 @@ const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 
 #define REG_CHARGE_VOLT_X10 0x0105
 #define REG_CHARGE_AH       0x0106
-#define REG_GRID_CHARGE_W   0x0109
-#define REG_AC_CHARGE_EN    0x010A
+#define REG_GRID_EXPORT_W   0x010A
 
 HardwareSerial Serial485(1);
 WebServer server(80);
@@ -77,7 +76,6 @@ struct SystemState {
   float gridBuyKwhToday = 0.0f, gridSellKwhToday = 0.0f;
   float loadW = 0.0f, loadA = 0.0f, loadKwhToday = 0.0f;
   float invTempC = 35.0f;
-  bool  acChargeEnabled = false;
 
   float batW = 0.0f, batV = 0.0f, batA = 0.0f;
   float batChgKwhToday = 0.0f, batDisKwhToday = 0.0f;
@@ -94,18 +92,18 @@ struct SystemState {
   float kwhPriceVnd = 2200.0f;
 
   float chargeVoltV = 28.0f;
-  int   chargeAh = 70, gridChargeMaxW = 1000;
+  int   chargeAh = 70;
 
   bool  dis1Enabled = true;
   int   dis1StartHour = 7, dis1EndHour = 16, dis1PowerW = 0;
 
   bool  dis2Enabled = false;
-  int   dis2StartHour = 18, dis2EndHour = 23, dis2PowerW = 1500;
+  int   dis2StartHour = 16, dis2EndHour = 7, dis2PowerW = 1800;
 
   int   invDischargeMaxW = 2000;
   float invDischargeCutV = 24.0f;
   int   gridExportLimitW = 0;
-  float bmsMaxChargeA = 100.0f, bmsMaxDischargeA = 100.0f;
+  float bmsMaxChargeA = 100.0f, bmsMaxDischargeA = 80.0f;
 
   uint16_t rawRegs[16] = {0};
   uint16_t probeRegBase = 0x100A;
@@ -791,7 +789,7 @@ void pollSenergy() {
   if (wasDisconnected && st.pendingPushCfg) {
     writeSingleReg(st.activeRs485Id, REG_CHARGE_VOLT_X10, (uint16_t)std::lround(clampF(st.chargeVoltV, 24.0f, 30.0f) * 10.0f));
     writeSingleReg(st.activeRs485Id, REG_CHARGE_AH, (uint16_t)clampI(st.chargeAh, 10, 100));
-    writeSingleReg(st.activeRs485Id, REG_GRID_CHARGE_W, (uint16_t)clampI(st.gridChargeMaxW, 0, 4000));
+    writeSingleReg(st.activeRs485Id, REG_GRID_EXPORT_W, (uint16_t)clampI(st.gridExportLimitW, 0, 4000));
     writeSingleReg(st.activeRs485Id, 0x0118, (uint16_t)clampI(getActiveDischargePowerW(), 0, 4000));
     st.pendingPushCfg = false;
   }
@@ -820,7 +818,6 @@ void loadCfgFromFlash() {
   st.rxPullupEn     = prefs.getBool("rx_pu", true);
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
-  st.gridChargeMaxW = clampI((int)prefs.getInt("grid_chg_w", 1000), 0, 4000);
   st.invertBatSign  = prefs.getBool("inv_sign", true);
   st.pvKwhToday     = prefs.getFloat("pv_kwh", 0.0f);
   st.gridBuyKwhToday= prefs.getFloat("buy_kwh", 0.0f);
@@ -838,15 +835,15 @@ void loadCfgFromFlash() {
   st.dis1PowerW     = clampI((int)prefs.getInt("d1_w", 0), 0, 4000);
 
   st.dis2Enabled    = prefs.getBool("d2_en", false);
-  st.dis2StartHour  = clampI((int)prefs.getInt("d2_s", 18), 0, 23);
-  st.dis2EndHour    = clampI((int)prefs.getInt("d2_e", 23), 0, 23);
-  st.dis2PowerW     = clampI((int)prefs.getInt("d2_w", 1500), 0, 4000);
+  st.dis2StartHour  = clampI((int)prefs.getInt("d2_s", 16), 0, 23);
+  st.dis2EndHour    = clampI((int)prefs.getInt("d2_e", 7), 0, 23);
+  st.dis2PowerW     = clampI((int)prefs.getInt("d2_w", 1800), 0, 4000);
 
   st.invDischargeMaxW= clampI((int)prefs.getInt("dis_max_w", 2000), 0, 4000);
   st.invDischargeCutV= clampF(prefs.getFloat("dis_cut_v", 24.0f), 18.0f, 28.5f);
   st.gridExportLimitW= clampI((int)prefs.getInt("exp_w", 0), 0, 4000);
   st.bmsMaxChargeA   = clampF(prefs.getFloat("bms_ca", 100.0f), 0.0f, 200.0f);
-  st.bmsMaxDischargeA= clampF(prefs.getFloat("bms_da", 100.0f), 0.0f, 200.0f);
+  st.bmsMaxDischargeA= clampF(prefs.getFloat("bms_da", 80.0f), 0.0f, 200.0f);
   prefs.end();
 }
 
@@ -857,7 +854,6 @@ void saveCfgToFlash() {
   prefs.putBool("rx_pu", st.rxPullupEn);
   prefs.putFloat("chg_v", st.chargeVoltV);
   prefs.putInt("chg_ah", st.chargeAh);
-  prefs.putInt("grid_chg_w", st.gridChargeMaxW);
   prefs.putBool("inv_sign", st.invertBatSign);
   prefs.putFloat("kwh_vnd", st.kwhPriceVnd);
   prefs.putUShort("probe_reg", st.probeRegBase);
@@ -961,7 +957,7 @@ void sendMainPage() {
   String html;
   html.reserve(22000);
   html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>Senergy 4kW (1 PV) · Web Gộp</title><style>"
+    "<title>Senergy 4kW · Web Gộp</title><style>"
     "*{box-sizing:border-box}body{font-family:-apple-system,sans-serif;background:#070c17;color:#f1f5f9;margin:0;padding:12px 12px 72px 12px;max-width:680px;margin-inline:auto}"
     ".top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}"
     ".clk{background:#111c33;border:1px solid #24365c;padding:6px 10px;border-radius:10px;font-size:12px;font-weight:700}"
@@ -993,9 +989,9 @@ void sendMainPage() {
     ".bnav a{text-align:center;text-decoration:none;color:#94a3b8;font-size:11px;font-weight:700}"
     "</style></head><body>";
 
-  html += "<div class='top'><b>Senergy 4kW (1 PV) · Web Gộp</b><div class='clk'>● " + String(clockBuf) + " · " + st.activeIp + "</div></div>";
+  html += "<div class='top'><b>Senergy 4kW · Web Gộp</b><div class='clk'>● " + String(clockBuf) + " · " + st.activeIp + "</div></div>";
 
-  html += "<div id='sec-3d' class='hero3d'><div class='hz-top'><div class='hz-num'>" + pvTopTxt + "</div><div class='hz-lbl'>PV (1 CHUỖI)</div></div>"
+  html += "<div id='sec-3d' class='hero3d'><div class='hz-top'><div class='hz-num'>" + pvTopTxt + "</div><div class='hz-lbl'>PV</div></div>"
     "<div class='hero-mid'><div class='side-stat'><div class='side-num'>" + gridValTxt + "</div><div class='side-sub'>" + gridLabel + "</div></div>"
     "<svg class='iso-svg' viewBox='0 0 360 210' xmlns='http://www.w3.org/2000/svg'>"
     "<polygon points='180,46 332,120 180,194 28,120' fill='#0c182e' stroke='#264575' stroke-width='1.3'/>"
@@ -1013,7 +1009,7 @@ void sendMainPage() {
     "<circle r='3.8' fill='#4ade80' opacity='" + String(batFlow != 0 ? "1" : "0.15") + "'><animateMotion dur='1.7s' repeatCount='indefinite' keyPoints='" + String(batFlow < 0 ? "1;0" : "0;1") + "' keyTimes='0;1'><mpath href='#pBat'/></animateMotion></circle>"
     "<circle r='3.4' fill='#fb923c' opacity='" + String(loadFlow ? "1" : "0.15") + "'><animateMotion dur='1.5s' repeatCount='indefinite' keyPoints='" + String(loadFlow ? "0;1" : "0;0") + "' keyTimes='0;1'><mpath href='#pLoad'/></animateMotion></circle>"
     "</svg>"
-    "<div class='side-stat'><div class='side-num'>" + loadValTxt + "</div><div class='side-sub'>CẢM XÚC</div></div></div>"
+    "<div class='side-stat'><div class='side-num'>" + loadValTxt + "</div><div class='side-sub'>LOAD</div></div></div>"
     "<div class='bat-bot'><div class='bat-pct'>" + String(st.soc) + "%</div><div class='bat-sub'>" + batStateShort + "</div></div>"
     "<div class='mini-tags'>"
     "<span class='mtag'>" + String(st.rs485Connected ? "RS485 OK" : "RS485 CHỜ") + "</span>"
@@ -1028,12 +1024,12 @@ void sendMainPage() {
 
   html += "<div class='en-panel'><b>Năng lượng hôm nay</b> (" + String(st.remainCapWh / 1000.0f, 1) + " kWh còn · Lệch " + String(st.cellDeltaMv, 0) + " mV)"
     "<div class='en-grid'>"
-    "<div class='en-tile'><small>PV (1 chuỗi)</small><div class='en-t-val'>" + String(st.pvKwhToday, 2) + " kWh</div></div>"
+    "<div class='en-tile'><small>PV</small><div class='en-t-val'>" + String(st.pvKwhToday, 2) + " kWh</div></div>"
     "<div class='en-tile'><small>Sạc pin</small><div class='en-t-val'>" + String(st.batChgKwhToday, 2) + " kWh</div></div>"
     "<div class='en-tile'><small>Xả pin</small><div class='en-t-val'>" + String(st.batDisKwhToday, 2) + " kWh</div></div>"
     "<div class='en-tile'><small>Mua lưới</small><div class='en-t-val'>" + String(st.gridBuyKwhToday, 2) + " kWh</div></div>"
     "<div class='en-tile'><small>Bán lưới</small><div class='en-t-val'>" + String(st.gridSellKwhToday, 2) + " kWh</div></div>"
-    "<div class='en-tile'><small>Cảm xúc</small><div class='en-t-val'>" + String(st.loadKwhToday, 2) + " kWh</div></div>"
+    "<div class='en-tile'><small>Load</small><div class='en-t-val'>" + String(st.loadKwhToday, 2) + " kWh</div></div>"
     "</div><div class='money-grid'>"
     "<div class='m-item'><small>Tiết kiệm</small><b style='color:#4ade80'>" + String(estSavedVnd, 0) + " đ</b></div>"
     "<div class='m-item'><small>Mua lưới</small><b style='color:#f87171'>" + String(estGridVnd, 0) + " đ</b></div>"
@@ -1068,9 +1064,9 @@ void sendMainPage() {
     "<div class='row'><span>IP ESP32 #2 (Auto DHCP)</span><input type='text' name='bms_ip' value='" + st.bmsNodeIp + "' placeholder='Tự nhận'></div>"
     "<div class='row'><span>Áp sạc (V)</span><input type='number' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "'></div>"
     "<div class='row'><span>Ah sạc</span><input type='number' name='chg_ah' value='" + String(st.chargeAh) + "'></div>"
-    "<div class='row'><span>CS sạc lưới (W)</span><input type='number' name='grid_chg_w' value='" + String(st.gridChargeMaxW) + "'></div>"
     "<div class='row'><span>Áp ngắt xả pin (V)</span><input type='number' step='0.1' min='18.0' max='28.5' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div>"
-    "<div class='row'><span>CS xả tối đa INV (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div>"
+    "<div class='row'><span>CS lưu trữ (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div>"
+    "<div class='row'><span>CS hòa lưới (W)</span><input type='number' min='0' max='4000' name='grid_exp_w' value='" + String(st.gridExportLimitW) + "'></div>"
     "<div class='row'><span>Dòng sạc/xả BMS (A)</span><div><input type='number' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "' style='width:72px'><input type='number' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "' style='width:72px'></div></div>"
     "<div class='row'><label class='chk-lbl'><input type='checkbox' name='d1_en' value='1'" + String(st.dis1Enabled ? " checked" : "") + "> Lịch xả 1 (s-e-W)</label><div><input type='number' name='d1_s' value='" + String(st.dis1StartHour) + "' style='width:48px'><input type='number' name='d1_e' value='" + String(st.dis1EndHour) + "' style='width:48px'><input type='number' name='d1_w' value='" + String(st.dis1PowerW) + "' style='width:68px'></div></div>"
     "<div class='row'><label class='chk-lbl'><input type='checkbox' name='d2_en' value='1'" + String(st.dis2Enabled ? " checked" : "") + "> Lịch xả 2 (s-e-W)</label><div><input type='number' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:48px'><input type='number' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:48px'><input type='number' name='d2_w' value='" + String(st.dis2PowerW) + "' style='width:68px'></div></div>"
@@ -1111,9 +1107,9 @@ void setupWeb() {
     }
     if (server.hasArg("chg_v")) st.chargeVoltV = clampF(server.arg("chg_v").toFloat(), 24.0f, 30.0f);
     if (server.hasArg("chg_ah")) st.chargeAh = clampI(server.arg("chg_ah").toInt(), 10, 100);
-    if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = clampI(server.arg("grid_chg_w").toInt(), 0, 4000);
     if (server.hasArg("dis_cut_v")) st.invDischargeCutV = clampF(server.arg("dis_cut_v").toFloat(), 18.0f, 28.5f);
     if (server.hasArg("dis_max_w")) st.invDischargeMaxW = clampI(server.arg("dis_max_w").toInt(), 0, 4000);
+    if (server.hasArg("grid_exp_w")) st.gridExportLimitW = clampI(server.arg("grid_exp_w").toInt(), 0, 4000);
 
     st.dis1Enabled = server.hasArg("d1_en");
     if (server.hasArg("d1_s")) st.dis1StartHour = clampI(server.arg("d1_s").toInt(), 0, 23);
@@ -1134,7 +1130,7 @@ void setupWeb() {
     if (st.rs485Connected) {
       writeSingleReg(st.activeRs485Id, REG_CHARGE_VOLT_X10, (uint16_t)std::lround(clampF(st.chargeVoltV, 24.0f, 30.0f) * 10.0f));
       writeSingleReg(st.activeRs485Id, REG_CHARGE_AH, (uint16_t)clampI(st.chargeAh, 10, 100));
-      writeSingleReg(st.activeRs485Id, REG_GRID_CHARGE_W, (uint16_t)clampI(st.gridChargeMaxW, 0, 4000));
+      writeSingleReg(st.activeRs485Id, REG_GRID_EXPORT_W, (uint16_t)clampI(st.gridExportLimitW, 0, 4000));
       writeSingleReg(st.activeRs485Id, 0x0118, (uint16_t)clampI(getActiveDischargePowerW(), 0, 4000));
     } else st.pendingPushCfg = true;
 
