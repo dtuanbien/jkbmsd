@@ -326,9 +326,6 @@ String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 48) {
   return s;
 }
 
-// ==========================================
-// GIẢI MÃ KHUNG PYLON ASCII 0x7E ... 0x0D TỪ SENERGY 4KW
-// ==========================================
 uint16_t hexNibblesToU16(const String& s, int pos, int len) {
   if (pos < 0 || pos + len > (int)s.length()) return 0;
   char buf[12];
@@ -362,10 +359,8 @@ bool tryParseAsciiFrame7E0D(const uint8_t* resp, size_t idx, String& outAscii) {
                      ver, adr, cid1, cid2, (unsigned)lenId);
             st.asciiDecodeInfo = String(infoBuf);
 
-            // Nếu khung chứa payload INFO dài (bản tin thông số Inverter/BMS)
             if (lenId >= 16 && (int)outAscii.length() >= (12 + (int)lenId)) {
               String info = outAscii.substring(12, 12 + lenId);
-              // Trích các từ 16-bit hex từ payload để hiển thị lên bảng Raw R0..R15 giúp soi thanh ghi
               int words = minI(16, (int)info.length() / 4);
               for (int w = 0; w < words; w++) {
                 st.rawRegs[w] = hexNibblesToU16(info, w * 4, 4);
@@ -382,9 +377,6 @@ bool tryParseAsciiFrame7E0D(const uint8_t* resp, size_t idx, String& outAscii) {
   return false;
 }
 
-// ==========================================
-// PHẦN GIAO TIẾP RS485 CHO MẠCH TỰ ĐỘNG 4 CHÂN
-// ==========================================
 void initRs485Uart(uint32_t baud, uint32_t cfg = SERIAL_8N1) {
   st.activeRs485Baud = baud;
   st.activeRs485Cfg  = cfg;
@@ -408,7 +400,6 @@ void sendModbusFrameAutoDir(const uint8_t* frame, size_t len) {
   delayMicroseconds(1500);
 }
 
-// Gửi khung hỏi Pylon ASCII chuẩn (~20024642E00202FD34\r) để thăm dò phản hồi từ Senergy
 bool sendPylonAsciiQuery(const char* asciiCmd) {
   st.rs485TxCount++;
   sendModbusFrameAutoDir((const uint8_t*)asciiCmd, strlen(asciiCmd));
@@ -582,7 +573,7 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
   sendRawProbeFrame();
   if (st.lastAsciiFrame.length() > 0) {
     st.scanHits = "Khung Pylon ASCII 7E..0D: " + st.lastAsciiFrame +
-                  " | Lưu ý: Cổng RJ45 chân 1-2 Senergy đang chạy giao thức BMS Pylon (không xuất thanh ghi PV/Lưới/Tải). Hãy kiểm tra chân 7-8 hoặc 5-6 trên cổng RJ45 RS485!";
+                  " | Lưu ý: Cổng RJ45 chân 1-2 Senergy đang chạy giao thức BMS Pylon.";
     return;
   }
   totalRegs = clampI(totalRegs, 8, 64);
@@ -714,7 +705,6 @@ void pollSenergy() {
     if (isReasonablePowerW(lw) && lw >= 0.0f) st.loadW = lw;
   }
 
-  // Nếu chưa có Modbus nhị phân, thử thăm dò khung Pylon ASCII 7E..0D
   if (!anyOk) {
     const char* asciiQueries[] = {
       "~20024642E00202FD34\r",
@@ -739,7 +729,6 @@ void pollSenergy() {
       st.pvW = 0.0f; st.gridW = 0.0f; st.loadW = 0.0f;
     }
     updateEnergyCounters();
-    // Giữ trạng thái OK nếu vừa nhận được gói ASCII 7E..0D, tránh ghi đè thành RX=0B
     if (st.lastRxBytes == 0 && st.lastAsciiFrame.length() == 0) {
       st.rs485Connected = false;
       st.rs485Diag = "RX=0B trên GPIO " + String(st.rs485RxPin) + " (" + String(st.activeRs485Baud) + uartCfgLabel(st.activeRs485Cfg) + ")";
@@ -984,7 +973,7 @@ void sendMainPage() {
     "<circle r='3.8' fill='#4ade80' opacity='" + String(batFlow != 0 ? "1" : "0.15") + "'><animateMotion dur='1.7s' repeatCount='indefinite' keyPoints='" + String(batFlow < 0 ? "1;0" : "0;1") + "' keyTimes='0;1'><mpath href='#pBat'/></animateMotion></circle>"
     "<circle r='3.4' fill='#fb923c' opacity='" + String(loadFlow ? "1" : "0.15") + "'><animateMotion dur='1.5s' repeatCount='indefinite' keyPoints='" + String(loadFlow ? "0;1" : "0;0") + "' keyTimes='0;1'><mpath href='#pLoad'/></animateMotion></circle>"
     "</svg>"
-    "<div class='side-stat'><div class='side-num'>" + loadValTxt + "</div><div class='side-sub'>TẢI</div></div></div>"
+    "<div class='side-stat'><div class='side-num'>" + loadValTxt + "</div><div class='side-sub'>CẢM XÚC</div></div></div>"
     "<div class='bat-bot'><div class='bat-pct'>" + String(st.soc) + "%</div><div class='bat-sub'>" + batStateShort + "</div></div>"
     "<div class='mini-tags'>"
     "<span class='mtag'>" + String(st.rs485Connected ? "RS485 OK" : "RS485 CHỜ") + "</span>"
@@ -1004,7 +993,7 @@ void sendMainPage() {
     "<div class='en-tile'><small>Xả pin</small><div class='en-t-val'>" + String(st.batDisKwhToday, 1) + " kWh</div></div>"
     "<div class='en-tile'><small>Mua lưới</small><div class='en-t-val'>" + String(st.gridBuyKwhToday, 1) + " kWh</div></div>"
     "<div class='en-tile'><small>Bán lưới</small><div class='en-t-val'>" + String(st.gridSellKwhToday, 1) + " kWh</div></div>"
-    "<div class='en-tile'><small>Tải dùng</small><div class='en-t-val'>" + String(st.loadKwhToday, 1) + " kWh</div></div>"
+    "<div class='en-tile'><small>Cảm xúc</small><div class='en-t-val'>" + String(st.loadKwhToday, 1) + " kWh</div></div>"
     "</div><div class='money-grid'>"
     "<div class='m-item'><small>Tiết kiệm</small><b style='color:#4ade80'>" + String(estSavedVnd, 0) + " đ</b></div>"
     "<div class='m-item'><small>Mua lưới</small><b style='color:#f87171'>" + String(estGridVnd, 0) + " đ</b></div>"
@@ -1083,72 +1072,4 @@ void setupWeb() {
     if (server.hasArg("chg_ah")) st.chargeAh = clampI(server.arg("chg_ah").toInt(), 10, 100);
     if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = clampI(server.arg("grid_chg_w").toInt(), 0, 4000);
     if (server.hasArg("dis_cut_v")) st.invDischargeCutV = clampF(server.arg("dis_cut_v").toFloat(), 18.0f, 28.5f);
-    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = clampI(server.arg("dis_max_w").toInt(), 0, 4000);
-    if (server.hasArg("d1_s")) st.dis1StartHour = clampI(server.arg("d1_s").toInt(), 0, 23);
-    if (server.hasArg("d1_e")) st.dis1EndHour = clampI(server.arg("d1_e").toInt(), 0, 23);
-    if (server.hasArg("d1_w")) st.dis1PowerW = clampI(server.arg("d1_w").toInt(), 0, 4000);
-    if (server.hasArg("d2_s")) st.dis2StartHour = clampI(server.arg("d2_s").toInt(), 0, 23);
-    if (server.hasArg("d2_e")) st.dis2EndHour = clampI(server.arg("d2_e").toInt(), 0, 23);
-    if (server.hasArg("d2_w")) st.dis2PowerW = clampI(server.arg("d2_w").toInt(), 0, 4000);
-    if (server.hasArg("bms_ca")) st.bmsMaxChargeA = clampF(server.arg("bms_ca").toFloat(), 0.0f, 200.0f);
-    if (server.hasArg("bms_da")) st.bmsMaxDischargeA = clampF(server.arg("bms_da").toFloat(), 0.0f, 200.0f);
-
-    saveCfgToFlash();
-    pushCfgToBmsNode();
-    if (st.rs485Connected) {
-      writeSingleReg(st.activeRs485Id, REG_CHARGE_VOLT_X10, (uint16_t)std::lround(clampF(st.chargeVoltV, 24.0f, 30.0f) * 10.0f));
-      writeSingleReg(st.activeRs485Id, REG_CHARGE_AH, (uint16_t)clampI(st.chargeAh, 10, 100));
-      writeSingleReg(st.activeRs485Id, REG_GRID_CHARGE_W, (uint16_t)clampI(st.gridChargeMaxW, 0, 4000));
-      writeSingleReg(st.activeRs485Id, 0x0118, (uint16_t)clampI(getActiveDischargePowerW(), 0, 4000));
-    } else st.pendingPushCfg = true;
-
-    server.sendHeader("Location", "/"); server.send(303);
-  });
-  server.on("/wifi", HTTP_GET, []() {
-    server.send(200, "text/html; charset=utf-8",
-      "<form method='POST' action='/wifi-save' style='font-family:sans-serif;padding:16px'>SSID:<input name='ssid' value='" + st.wifiSsid + "'><br>Pass:<input name='pass' value='" + st.wifiPass + "'><br><button type='submit'>Lưu & Khởi động lại</button></form>");
-  });
-  server.on("/wifi-save", HTTP_POST, []() {
-    String s = server.arg("ssid"); s.trim();
-    if (s.length() > 0) {
-      prefs.begin("hub1_cfg", false); prefs.putString("ssid", s); prefs.putString("pass", server.arg("pass")); prefs.end();
-      server.send(200, "text/plain", "OK, restarting..."); delay(800); ESP.restart();
-    } else server.send(400, "text/plain", "SSID empty");
-  });
-  server.on("/update", HTTP_POST, []() {
-    bool ok = !Update.hasError() && Update.isFinished(); otaBusy = false;
-    server.send(200, "text/plain", ok ? "OTA OK" : String(Update.errorString()));
-    if (ok) { delay(800); ESP.restart(); }
-  }, []() {
-    HTTPUpload& up = server.upload();
-    if (up.status == UPLOAD_FILE_START) { otaBusy = true; Update.abort(); if (!Update.begin(UPDATE_SIZE_UNKNOWN)) otaBusy = false; }
-    else if (up.status == UPLOAD_FILE_WRITE) { if (Update.isRunning()) Update.write(up.buf, up.currentSize); }
-    else if (up.status == UPLOAD_FILE_END) { if (Update.isRunning()) Update.end(true); otaBusy = false; }
-    else if (up.status == UPLOAD_FILE_ABORTED) { Update.abort(); otaBusy = false; }
-  });
-  server.begin();
-}
-
-void setup() {
-  Serial.begin(115200);
-  initWifiWithFallback();
-  setupWeb();
-  initRs485Uart(RS485_BAUD, SERIAL_8N1);
-  st.pendingPushCfg = true;
-}
-
-void loop() {
-  server.handleClient();
-  unsigned long now = millis();
-  maintainWifiConnection(now);
-  listenUdpDiscovery(now);
-  if (otaBusy) { delay(1); return; }
-  if (now - lastPoll >= POLL_MS) {
-    lastPoll = now;
-    pollSenergy();
-    pollBmsCanNode();
-    st.staConnected = (WiFi.status() == WL_CONNECTED);
-    st.activeIp = st.staConnected ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-    triggerNtpSync(now, false);
-  }
-}
+    if (server.hasArg("dis_max_w")) st.invDischargeMaxW = clampI(server.arg("dis_max_w").toInt(), 0, 
