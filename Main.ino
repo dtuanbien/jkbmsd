@@ -1,5 +1,5 @@
 // ============================================================================
-// ESP32 #1: SENERGY 4KW RS485 (MODBUS RTU 0x1300..0x133F AUTO/MAP PV-LOAD-GRID) + WEB + OTA
+// ESP32 #1: SENERGY 4KW RS485 (CHỌN THANH GHI TRÊN WEB + LƯU FLASH + OTA)
 // ============================================================================
 #include <cmath>
 #include <cstdlib>
@@ -35,14 +35,8 @@ const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 #define SENERGY_ID          1
 #define RS485_LOOPBACK_TEST 0
 
-// Vùng thanh ghi 0x1300..0x133F của Meter/Senergy:
-// Điền địa chỉ 0x13xx chính xác vào REG_PV_ADDR / REG_GRID_ADDR / REG_LOAD_ADDR khi đã xác nhận.
-// Để 0xFFFF nếu muốn tự động lấy giá trị hợp lý trong vùng 0x1300..0x133F.
 #define REG_METER_BASE      0x1300
 #define REG_METER_COUNT     64
-#define REG_PV_ADDR         0xFFFF
-#define REG_GRID_ADDR       0xFFFF
-#define REG_LOAD_ADDR       0xFFFF
 
 #define REG_CHARGE_VOLT_X10 0x0105
 #define REG_CHARGE_AH       0x0106
@@ -59,10 +53,6 @@ static inline int clampI(int v, int lo, int hi) { return maxI(lo, minI(hi, v)); 
 static inline float minF(float a, float b) { return (a < b) ? a : b; }
 static inline float maxF(float a, float b) { return (a > b) ? a : b; }
 static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(hi, v)); }
-
-static inline uint32_t regsToU32(uint16_t hi, uint16_t lo) {
-  return ((uint32_t)hi << 16) | (uint32_t)lo;
-}
 
 String formatPowerKwOrW(float watts) {
   float absW = std::fabs(watts);
@@ -81,6 +71,12 @@ struct SystemState {
   float gridBuyKwhToday = 0.0f, gridSellKwhToday = 0.0f;
   float loadW = 0.0f, loadA = 0.0f, loadKwhToday = 0.0f;
   float invTempC = 35.0f;
+
+  // Cấu hình địa chỉ thanh ghi lưu trên Flash (0xFFFF = tự động)
+  uint16_t pvRegAddr   = 0xFFFF;
+  uint16_t gridRegAddr = 0xFFFF;
+  uint16_t loadRegAddr = 0xFFFF;
+  bool     gridSigned  = false;
 
   float batW = 0.0f, batV = 0.0f, batA = 0.0f;
   float batChgKwhToday = 0.0f, batDisKwhToday = 0.0f;
@@ -147,6 +143,23 @@ int rs485ScanStep = 0;
 int asciiProbeStep = 0;
 int lastDayOfYear = -1;
 bool udpListening = false;
+
+uint16_t parseHexOrDecReg(const String& raw, uint16_t defVal = 0xFFFF) {
+  String s = raw;
+  s.trim();
+  s.toLowerCase();
+  if (s.length() == 0 || s == "auto" || s == "ffff" || s == "0xffff" || s == "-") return 0xFFFF;
+  long v = strtol(s.c_str(), nullptr, 0);
+  if (v < 0 || v > 0xFFFF) return defVal;
+  return (uint16_t)v;
+}
+
+String fmtRegAddr(uint16_t addr) {
+  if (addr == 0xFFFF) return "AUTO";
+  char b[8];
+  snprintf(b, sizeof(b), "0x%04X", addr);
+  return String(b);
+}
 
 const char* uartCfgLabel(uint32_t cfg) {
   if (cfg == SERIAL_8E1) return "8E1";
@@ -405,7 +418,7 @@ bool tryParseAsciiFrame7E0D(const uint8_t* resp, size_t idx, String& outAscii) {
                 st.rawRegs[w] = hexNibblesToU16(info, w * 4, 4);
               }
             } else if (lenId == 0) {
-              st.asciiDecodeInfo += " (Gói rỗng - Senergy đang ở chế độ BMS RJ45 1-2)";
+              st.asciiDecodeInfo += " (Gói rỗng)";
             }
             return true;
           }
@@ -632,8 +645,7 @@ void cacheBlock(uint16_t startReg, const uint16_t* vals, int count) {
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
   sendRawProbeFrame();
   if (st.lastAsciiFrame.length() > 0) {
-    st.scanHits = "Khung Pylon ASCII 7E..0D: " + st.lastAsciiFrame +
-                  " | Lưu ý: Cổng RJ45 chân 1-2 Senergy đang chạy giao thức BMS Pylon.";
+    st.scanHits = "Khung Pylon ASCII 7E..0D: " + st.lastAsciiFrame;
     return;
   }
   totalRegs = clampI(totalRegs, 8, 64);
@@ -757,17 +769,15 @@ static bool readCachedU16(uint16_t regAddr, uint16_t& outVal) {
 static void applyMeterPowersFromCache() {
   uint16_t v = 0;
 
-  // 1) PV: giữ 0W khi ban đêm (chỉ bật khi đã khóa đúng REG_PV_ADDR)
-  if (REG_PV_ADDR != 0xFFFF && readCachedU16(REG_PV_ADDR, v)) {
+  if (st.pvRegAddr != 0xFFFF && readCachedU16(st.pvRegAddr, v)) {
     float pv = (float)v;
     st.pvW = (isReasonablePowerW(pv) && pv >= 0.0f) ? pv : 0.0f;
   } else {
     st.pvW = 0.0f;
   }
 
-  // 2) Lưới (Grid): ưu tiên REG_GRID_ADDR, nếu chưa khóa thì lấy ứng viên hợp lý trong 0x1300..0x133F
-  if (REG_GRID_ADDR != 0xFFFF && readCachedU16(REG_GRID_ADDR, v)) {
-    float gw = (float)((int16_t)v);
+  if (st.gridRegAddr != 0xFFFF && readCachedU16(st.gridRegAddr, v)) {
+    float gw = st.gridSigned ? (float)((int16_t)v) : (float)v;
     st.gridW = isReasonablePowerW(gw) ? gw : 0.0f;
   } else {
     float fallbackGridW = 0.0f;
@@ -781,11 +791,10 @@ static void applyMeterPowersFromCache() {
     st.gridW = fallbackGridW;
   }
 
-  // 3) Tải (Load): ưu tiên REG_LOAD_ADDR, nếu chưa khóa thì lấy ứng viên khác với Grid
   uint16_t usedGridRaw = 0;
-  bool hasGridRaw = (REG_GRID_ADDR != 0xFFFF) && readCachedU16(REG_GRID_ADDR, usedGridRaw);
+  bool hasGridRaw = (st.gridRegAddr != 0xFFFF) && readCachedU16(st.gridRegAddr, usedGridRaw);
 
-  if (REG_LOAD_ADDR != 0xFFFF && readCachedU16(REG_LOAD_ADDR, v)) {
+  if (st.loadRegAddr != 0xFFFF && readCachedU16(st.loadRegAddr, v)) {
     float lw = (float)v;
     st.loadW = (isReasonablePowerW(lw) && lw >= 0.0f) ? lw : 0.0f;
   } else {
@@ -814,7 +823,6 @@ void pollSenergy() {
     cacheBlock(st.probeRegBase, pBuf, 16);
   }
 
-  // Đọc thêm khối 0x1310 và 0x1320 (mỗi khối 16 thanh ghi) để phủ trọn 0x1300..0x132F
   uint16_t midBuf[16] = {0};
   if (readRegsOnce(st.activeRs485Id, 0x1310, 16, midBuf)) {
     anyOk = true;
@@ -825,6 +833,12 @@ void pollSenergy() {
   if (readRegsOnce(st.activeRs485Id, 0x1320, 16, extBuf)) {
     anyOk = true;
     cacheBlock(0x1320, extBuf, 16);
+  }
+
+  uint16_t hiBuf[16] = {0};
+  if (readRegsOnce(st.activeRs485Id, 0x1330, 16, hiBuf)) {
+    anyOk = true;
+    cacheBlock(0x1330, hiBuf, 16);
   }
 
   if (!anyOk && !st.rs485Connected) {
@@ -897,6 +911,12 @@ void loadCfgFromFlash() {
   st.rs485RxPin     = prefs.getInt("rx_pin", RS485_DEFAULT_RX);
   if (st.rs485RxPin != 27 && st.rs485RxPin != 16 && st.rs485RxPin != 18) st.rs485RxPin = RS485_DEFAULT_RX;
   st.rxPullupEn     = prefs.getBool("rx_pu", true);
+
+  st.pvRegAddr      = prefs.getUShort("pv_reg", 0xFFFF);
+  st.gridRegAddr    = prefs.getUShort("grid_reg", 0xFFFF);
+  st.loadRegAddr    = prefs.getUShort("load_reg", 0xFFFF);
+  st.gridSigned     = prefs.getBool("grid_sgn", false);
+
   st.chargeVoltV    = prefs.getFloat("chg_v", 28.0f);
   st.chargeAh       = clampI((int)prefs.getInt("chg_ah", 70), 10, 100);
   st.invertBatSign  = prefs.getBool("inv_sign", true);
@@ -933,6 +953,12 @@ void saveCfgToFlash() {
   prefs.putString("bms_ip", st.bmsNodeIp);
   prefs.putInt("rx_pin", st.rs485RxPin);
   prefs.putBool("rx_pu", st.rxPullupEn);
+
+  prefs.putUShort("pv_reg", st.pvRegAddr);
+  prefs.putUShort("grid_reg", st.gridRegAddr);
+  prefs.putUShort("load_reg", st.loadRegAddr);
+  prefs.putBool("grid_sgn", st.gridSigned);
+
   prefs.putFloat("chg_v", st.chargeVoltV);
   prefs.putInt("chg_ah", st.chargeAh);
   prefs.putBool("inv_sign", st.invertBatSign);
@@ -1036,7 +1062,7 @@ void sendMainPage() {
   int batFlow  = (st.batW > 15.0f) ? 1 : ((st.batW < -15.0f) ? -1 : 0);
 
   String html;
-  html.reserve(22000);
+  html.reserve(24000);
   html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<title>Senergy 4kW · Web Gộp</title><style>"
     "*{box-sizing:border-box}body{font-family:-apple-system,sans-serif;background:#070c17;color:#f1f5f9;margin:0;padding:12px 12px 72px 12px;max-width:680px;margin-inline:auto}"
@@ -1072,8 +1098,8 @@ void sendMainPage() {
 
   html += "<div class='top'><b>Senergy 4kW · Web Gộp</b><div class='clk'>● " + String(clockBuf) + " · " + st.activeIp + "</div></div>";
 
-  html += "<div id='sec-3d' class='hero3d'><div class='hz-top'><div class='hz-num'>" + pvTopTxt + "</div><div class='hz-lbl'>PV</div></div>"
-    "<div class='hero-mid'><div class='side-stat'><div class='side-num'>" + gridValTxt + "</div><div class='side-sub'>" + gridLabel + "</div></div>"
+  html += "<div id='sec-3d' class='hero3d'><div class='hz-top'><div class='hz-num'>" + pvTopTxt + "</div><div class='hz-lbl'>PV (" + fmtRegAddr(st.pvRegAddr) + ")</div></div>"
+    "<div class='hero-mid'><div class='side-stat'><div class='side-num'>" + gridValTxt + "</div><div class='side-sub'>" + gridLabel + " (" + fmtRegAddr(st.gridRegAddr) + ")</div></div>"
     "<svg class='iso-svg' viewBox='0 0 360 210' xmlns='http://www.w3.org/2000/svg'>"
     "<polygon points='180,46 332,120 180,194 28,120' fill='#0c182e' stroke='#264575' stroke-width='1.3'/>"
     "<polygon points='108,98 166,68 166,126 108,152' fill='#1e335c' stroke='#37517d'/>"
@@ -1090,7 +1116,7 @@ void sendMainPage() {
     "<circle r='3.8' fill='#4ade80' opacity='" + String(batFlow != 0 ? "1" : "0.15") + "'><animateMotion dur='1.7s' repeatCount='indefinite' keyPoints='" + String(batFlow < 0 ? "1;0" : "0;1") + "' keyTimes='0;1'><mpath href='#pBat'/></animateMotion></circle>"
     "<circle r='3.4' fill='#fb923c' opacity='" + String(loadFlow ? "1" : "0.15") + "'><animateMotion dur='1.5s' repeatCount='indefinite' keyPoints='" + String(loadFlow ? "0;1" : "0;0") + "' keyTimes='0;1'><mpath href='#pLoad'/></animateMotion></circle>"
     "</svg>"
-    "<div class='side-stat'><div class='side-num'>" + loadValTxt + "</div><div class='side-sub'>LOAD</div></div></div>"
+    "<div class='side-stat'><div class='side-num'>" + loadValTxt + "</div><div class='side-sub'>LOAD (" + fmtRegAddr(st.loadRegAddr) + ")</div></div></div>"
     "<div class='bat-bot'><div class='bat-pct'>" + String(st.soc) + "%</div><div class='bat-sub'>" + batStateShort + "</div></div>"
     "<div class='mini-tags'>"
     "<span class='mtag'>" + String(st.rs485Connected ? "RS485 OK" : "RS485 CHỜ") + "</span>"
@@ -1119,7 +1145,7 @@ void sendMainPage() {
 
   html += "<div id='sec-info' class='bms-card'><b>Chi tiết 8 Cell JK-BMS (từ ESP32 #2)</b><div class='cells'>" + cells + "</div></div>";
 
-  html += "<div class='box'><b>Chẩn đoán RS485 & CAN Pylon</b>"
+  html += "<div class='box'><b>Chẩn đoán RS485 & Gán thanh ghi (Lưu Flash)</b>"
     "<div class='diag-box'>" + rs485Line + "</div>"
     "<div class='can-pill'>" + canBadgeTxt + "</div>"
     "<div class='raw-box'><b>Test TX/RX thô:</b><br>" + st.rawProbeHex +
@@ -1127,6 +1153,13 @@ void sendMainPage() {
     "<div class='raw-box'><b>Raw " + String(probeHex) + ":</b><br>" + rawList + "</div>"
     "<div class='raw-box'><b>Kết quả dò:</b><br>" + st.scanHits + "</div>"
     "<form method='POST' action='/scan-regs'>"
+    "<div class='row'><span>Thanh ghi PV (Hex/AUTO)</span><input type='text' name='pv_reg' value='" + fmtRegAddr(st.pvRegAddr) + "'></div>"
+    "<div class='row'><span>Thanh ghi Lưới (Hex/AUTO)</span><input type='text' name='grid_reg' value='" + fmtRegAddr(st.gridRegAddr) + "'></div>"
+    "<div class='row'><span>Thanh ghi Load (Hex/AUTO)</span><input type='text' name='load_reg' value='" + fmtRegAddr(st.loadRegAddr) + "'></div>"
+    "<div class='row'><span>Lưới có số âm (Bán lưới)</span><select name='grid_sgn'>"
+    "<option value='0'" + String(!st.gridSigned ? " selected" : "") + ">Không (0..65535)</option>"
+    "<option value='1'" + String(st.gridSigned ? " selected" : "") + ">Có (int16 âm/dương)</option>"
+    "</select></div>"
     "<div class='row'><span>Chân RX test</span><select name='rx_pin'>"
     "<option value='27'" + String(st.rs485RxPin == 27 ? " selected" : "") + ">GPIO 27</option>"
     "<option value='16'" + String(st.rs485RxPin == 16 ? " selected" : "") + ">GPIO 16</option>"
@@ -1138,7 +1171,7 @@ void sendMainPage() {
     "</select></div>"
     "<div class='row'><span>Địa chỉ dò (Hex)</span><input type='text' name='scan_base' value='" + String(probeHex) + "'></div>"
     "<div class='row'><span>Số thanh ghi</span><input type='number' min='8' max='64' step='8' name='scan_cnt' value='" + String(st.probeCount) + "'></div>"
-    "<button class='act scan' type='submit'>Áp dụng RX & Dò thanh ghi</button></form>"
+    "<button class='act scan' type='submit'>Lưu thanh ghi & Dò RS485</button></form>"
     "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi</a></div>";
 
   html += "<form class='box' method='POST' action='/save'><b>Thiết lập dàn xả BMS & Pin (IP ESP32 #2 tự nhận)</b>"
@@ -1164,20 +1197,26 @@ void sendMainPage() {
 void setupWeb() {
   server.on("/", HTTP_GET, sendMainPage);
   server.on("/scan-regs", HTTP_POST, []() {
+    if (server.hasArg("pv_reg"))   st.pvRegAddr   = parseHexOrDecReg(server.arg("pv_reg"), st.pvRegAddr);
+    if (server.hasArg("grid_reg")) st.gridRegAddr = parseHexOrDecReg(server.arg("grid_reg"), st.gridRegAddr);
+    if (server.hasArg("load_reg")) st.loadRegAddr = parseHexOrDecReg(server.arg("load_reg"), st.loadRegAddr);
+    if (server.hasArg("grid_sgn")) st.gridSigned  = (server.arg("grid_sgn").toInt() != 0);
+
     if (server.hasArg("rx_pin")) {
       int p = server.arg("rx_pin").toInt();
       if (p == 27 || p == 16 || p == 18) st.rs485RxPin = p;
     }
     if (server.hasArg("rx_pu")) st.rxPullupEn = (server.arg("rx_pu").toInt() != 0);
     if (server.hasArg("scan_base")) {
-      String sb = server.arg("scan_base"); sb.trim();
-      long parsed = strtol(sb.c_str(), nullptr, 0);
-      if (parsed >= 0 && parsed <= 0xFFFF) st.probeRegBase = (uint16_t)parsed;
+      uint16_t sb = parseHexOrDecReg(server.arg("scan_base"), st.probeRegBase);
+      if (sb != 0xFFFF) st.probeRegBase = sb;
     }
     if (server.hasArg("scan_cnt")) st.probeCount = clampI(server.arg("scan_cnt").toInt(), 8, 64);
+
     saveCfgToFlash();
     initRs485Uart(RS485_BAUD, st.activeRs485Cfg);
     scanRegisterRange(st.probeRegBase, st.probeCount);
+    applyMeterPowersFromCache();
     server.sendHeader("Location", "/"); server.send(303);
   });
   server.on("/save", HTTP_POST, []() {
