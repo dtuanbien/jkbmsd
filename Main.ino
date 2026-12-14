@@ -55,7 +55,7 @@ Preferences prefs;
 
 static inline int minI(int a, int b) { return (a < b) ? a : b; }
 static inline int maxI(int a, int b) { return (a > b) ? a : b; }
-static inline int clampI(int v, int lo, int hi) { return maxI(lo, minI(hi, v)); }
+static inline int clampI(int v, lo, hi) { return maxI(lo, minI(hi, v)); }
 
 static inline float minF(float a, float b) { return (a < b) ? a : b; }
 static inline float maxF(float a, float b) { return (a > b) ? a : b; }
@@ -153,7 +153,7 @@ struct SystemState {
   uint16_t probeRegBase = 0x1300;
   int      probeCount   = 32;
   String   scanHits     = "Chưa dò thanh ghi";
-  String   rawProbeHex  = "Chưa gửi khung thử";
+  String   rawProbeHex  = "Chưa nhận được gói RX nào";
   uint32_t rs485TxCount = 0;
   uint32_t rs485OkCount = 0;
 
@@ -539,14 +539,11 @@ void sendCanFrames() {
 
   const uint8_t pylonName[8] = {'P', 'Y', 'L', 'O', 'N', ' ', ' ', ' '};
   canSendPylonFrame(0x35E, pylonName, 8, &anyFail);
-    const uint8_t pylonName[8] = {'P', 'Y', 'L', 'O', 'N', ' ', ' ', ' '};
-  canSendPylonFrame(0x35E, pylonName, 8, &anyFail);
   vTaskDelay(pdMS_TO_TICKS(3));
 
   memset(d, 0, 8);
   putLe16(&d[0], (int16_t)std::lround(st.batNominalAh));
   canSendPylonFrame(0x379, d, 8, &anyFail);
-
 
   st.canTxOk = !anyFail;
   if (!anyFail) {
@@ -594,7 +591,7 @@ bool isAllFfOrZeroBuffer(const uint8_t* p, size_t len) {
   return (allFf || all00);
 }
 
-String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 16) {
+String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 24) {
   String s = "";
   size_t n = (len < maxShow) ? len : maxShow;
   for (size_t i = 0; i < n; i++) {
@@ -619,24 +616,26 @@ void setRs485Baud(uint32_t baud) {
 void sendRawProbeFrame() {
   setRs485Baud(RS485_BAUD);
   while (Serial485.available()) Serial485.read();
+
   uint8_t frame[8] = {0x01, 0x04, 0x13, 0x00, 0x00, 0x02, 0x75, 0x4F};
   Serial485.write(frame, 8);
   Serial485.flush();
-  delay(50);
 
   uint8_t resp[64];
   size_t idx = 0;
   unsigned long t0 = millis();
-  while (idx < sizeof(resp) && (millis() - t0) < 180) {
+  while (idx < sizeof(resp) && (millis() - t0) < 220) {
     if (Serial485.available()) {
       resp[idx++] = (uint8_t)Serial485.read();
       t0 = millis();
     }
+    yield();
   }
+
   if (idx == 0) {
-    st.rawProbeHex = String(RS485_BAUD) + "bps TX:[01 04 13 00 00 02 75 4F] -> RX: 0 byte (im lặng hoàn toàn)";
+    st.rawProbeHex = String(RS485_BAUD) + "bps TX:[01 04 13 00 00 02 75 4F] -> RX: 0 byte";
   } else {
-    st.rawProbeHex = String(RS485_BAUD) + "bps TX:[01 04 13 00 00 02 75 4F] -> RX(" + String(idx) + "B): [" + formatHexShort(resp, idx, 32) + "]";
+    st.rawProbeHex = String(RS485_BAUD) + "bps RX(" + String(idx) + "B): [" + formatHexShort(resp, idx, 32) + "]";
   }
 }
 
@@ -657,23 +656,19 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
     Serial485.write(frame, 8);
     Serial485.flush();
-    delay(45);
 
     size_t need = 5 + count * 2;
     if (need > 160) need = 160;
     uint8_t resp[160];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < sizeof(resp) && (millis() - t0) < 160) {
+    while (idx < sizeof(resp) && (millis() - t0) < 220) {
       if (Serial485.available()) {
-        uint8_t b = (uint8_t)Serial485.read();
-        if (idx == 0 && b == 0xFF) {
-          continue;
-        }
-        resp[idx++] = b;
+        resp[idx++] = (uint8_t)Serial485.read();
         t0 = millis();
-        if (idx >= need && (millis() - t0) >= 5) break;
+        if (idx >= need && (millis() - t0) >= 8) break;
       }
+      yield();
     }
 
     if (idx == 0 || isAllFfOrZeroBuffer(resp, idx)) {
@@ -686,20 +681,32 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
     }
 
     st.lastRxBytes = (int)idx;
+    st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(st.activeRs485Baud) + "bps): [" + formatHexShort(resp, idx, 32) + "]";
 
-    if (idx >= 5 && resp[0] >= 1 && resp[0] <= 247 &&
-        resp[1] != 0xFF && (resp[1] & 0x80) != 0 && resp[2] <= 0x10) {
-      uint16_t exCrc = ((uint16_t)resp[4] << 8) | resp[3];
-      bool crcOk = (modbusCRC(resp, 3) == exCrc);
-      st.rs485Diag = "EX ID:" + String(resp[0]) + " FC:0x" + String(resp[1], HEX) +
-                     " Err:" + String(resp[2]) + (crcOk ? "" : " (CRC?)") +
-                     " [" + formatHexShort(resp, idx) + "]";
+    // Bỏ qua tối đa 3 byte rác đầu khung nếu mạch auto-direction đảo chiều tạo xung nhiễu
+    size_t startOff = 0;
+    for (size_t off = 0; off < 4 && (off + 5) <= idx; off++) {
+      if (resp[off] == id && (resp[off + 1] == fc || resp[off + 1] == (fc | 0x80))) {
+        startOff = off;
+        break;
+      }
+    }
+    const uint8_t* p = resp + startOff;
+    size_t pLen = idx - startOff;
+
+    if (pLen >= 5 && p[0] >= 1 && p[0] <= 247 &&
+        (p[1] & 0x80) != 0 && p[2] <= 0x10) {
+      uint16_t exCrc = ((uint16_t)p[4] << 8) | p[3];
+      bool crcOk = (modbusCRC(p, 3) == exCrc);
+      st.rs485Diag = "EX ID:" + String(p[0]) + " FC:0x" + String(p[1], HEX) +
+                     " Err:" + String(p[2]) + (crcOk ? "" : " (CRC?)") +
+                     " [" + formatHexShort(p, pLen) + "]";
       return false;
     }
 
-    if (idx < need) {
-      st.rs485Diag = "Khung ngắn (" + String(idx) + "/" + String(need) + "B) ID:" + String(id) +
-                     " FC:" + String(fc) + " [" + formatHexShort(resp, idx) + "]";
+    if (pLen < need) {
+      st.rs485Diag = "Khung ngắn (" + String(pLen) + "/" + String(need) + "B) ID:" + String(id) +
+                     " FC:" + String(fc) + " [" + formatHexShort(p, pLen) + "]";
       if (retry == 0) {
         delay(15);
         continue;
@@ -707,16 +714,16 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
       return false;
     }
 
-    if (resp[0] != id || resp[1] != fc) {
-      st.rs485Diag = "Lệch header ID:" + String(resp[0]) + " FC:" + String(resp[1]) +
-                     " [" + formatHexShort(resp, idx) + "]";
+    if (p[0] != id || p[1] != fc) {
+      st.rs485Diag = "Lệch header ID:" + String(p[0]) + " FC:" + String(p[1]) +
+                     " [" + formatHexShort(p, pLen) + "]";
       return false;
     }
 
-    uint16_t rCrc = ((uint16_t)resp[need - 1] << 8) | resp[need - 2];
-    if (modbusCRC(resp, need - 2) != rCrc) {
-      st.rs485Diag = "Sai CRC (ID:" + String(id) + " FC:" + String(fc) + " B:" + String(idx) +
-                     ") [" + formatHexShort(resp, idx) + "]";
+    uint16_t rCrc = ((uint16_t)p[need - 1] << 8) | p[need - 2];
+    if (modbusCRC(p, need - 2) != rCrc) {
+      st.rs485Diag = "Sai CRC (ID:" + String(id) + " FC:" + String(fc) + " B:" + String(pLen) +
+                     ") [" + formatHexShort(p, pLen) + "]";
       if (retry == 0) {
         delay(15);
         continue;
@@ -725,7 +732,7 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
     }
 
     for (uint16_t i = 0; i < count; i++) {
-      out[i] = ((uint16_t)resp[3 + i * 2] << 8) | resp[4 + i * 2];
+      out[i] = ((uint16_t)p[3 + i * 2] << 8) | p[4 + i * 2];
     }
     return true;
   }
@@ -748,7 +755,7 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
   sendRawProbeFrame();
-  setRs485Baud(st.activeRs485Baud);
+  setRs485Baud(RS485_BAUD);
   totalRegs = clampI(totalRegs, 8, 64);
   const int chunk = 4;
   uint16_t buf[4] = {0};
@@ -790,7 +797,7 @@ bool stepScanSenergyRs485(uint16_t* out) {
   const int nBase = 8;
   const int totalCombos = nBaud * nId * nBase;
 
-  for (int attempt = 0; attempt < 8; attempt++) {
+  for (int attempt = 0; attempt < 4; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
@@ -821,6 +828,7 @@ bool stepScanSenergyRs485(uint16_t* out) {
       return true;
     }
   }
+  setRs485Baud(RS485_BAUD);
   return false;
 }
 
@@ -1054,7 +1062,7 @@ void pollSenergy() {
     syncFallbackPowersFromBms();
     updateEnergyCounters();
     if (st.lastRxBytes == 0) {
-      st.rs485Diag = "Không nhận byte hợp lệ (kiểm tra A+/B-, module RS485, GND)";
+      st.rs485Diag = "RX nháy nhưng UART chưa đọc được byte (kiểm tra A+/B-, baudrate hoặc xung đột bus)";
     }
     return;
   }
@@ -1691,8 +1699,7 @@ void setup() {
   if (st.canReady) {
     xTaskCreatePinnedToCore(canTaskCode, "CanPylonTask", 4096, nullptr, 3, nullptr, 0);
   }
-  applySenergyChargeSettings();
-  applySenergyDischargeSchedules();
+  st.pendingPushCfg = true;
 }
 
 void loop() {
