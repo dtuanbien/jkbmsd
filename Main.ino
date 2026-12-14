@@ -1,5 +1,5 @@
 // ============================================================================
-// ESP32 #1: SENERGY 4KW RS485 (MODBUS RTU + PYLON ASCII 7E..0D) + BMS/CAN + WEB + OTA
+// ESP32 #1: SENERGY 4KW RS485 (MODBUS RTU 0x1300 + PYLON ASCII) + BMS/CAN + WEB + OTA
 // ============================================================================
 #include <cmath>
 #include <cstdlib>
@@ -34,6 +34,13 @@ const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 #define RS485_BAUD          9600
 #define SENERGY_ID          1
 #define RS485_LOOPBACK_TEST 0
+
+// Cấu hình địa chỉ thanh ghi vùng 0x1300 (đổi lại theo kết quả thực tế khi có PV / tải / lưới)
+#define REG_METER_BASE      0x1300
+#define REG_METER_COUNT     48
+#define REG_PV_ADDR         0xFFFF  // Đặt 0xFFFF nếu chưa xác nhận thanh ghi PV (giữ 0W khi chưa có)
+#define REG_GRID_ADDR       0xFFFF  // Đặt 0xFFFF nếu chưa xác nhận thanh ghi Lưới
+#define REG_LOAD_ADDR       0xFFFF  // Đặt 0xFFFF nếu chưa xác nhận thanh ghi Load
 
 #define REG_CHARGE_VOLT_X10 0x0105
 #define REG_CHARGE_AH       0x0106
@@ -106,8 +113,10 @@ struct SystemState {
   float bmsMaxChargeA = 100.0f, bmsMaxDischargeA = 80.0f;
 
   uint16_t rawRegs[16] = {0};
+  uint16_t meterCache[REG_METER_COUNT] = {0};
+  bool     meterCacheValid[REG_METER_COUNT] = {false};
   uint16_t probeRegBase = 0x1300;
-  int      probeCount   = 32;
+  int      probeCount   = 64;
   String   scanHits     = "Chưa dò thanh ghi";
   String   rawProbeHex  = "Chưa nhận được gói RX nào";
   String   lastAsciiFrame = "";
@@ -468,7 +477,7 @@ void sendRawProbeFrame() {
   initRs485Uart(RS485_BAUD, st.activeRs485Cfg);
   int p0 = digitalRead(st.rs485RxPin);
 
-  uint8_t frame[8] = {st.activeRs485Id, st.activeRs485Fc, 0x13, 0x00, 0x00, 0x08, 0x00, 0x00};
+  uint8_t frame[8] = {st.activeRs485Id, st.activeRs485Fc, 0x13, 0x00, 0x00, 0x10, 0x00, 0x00};
   uint16_t crc = modbusCRC(frame, 6);
   frame[6] = crc & 0xFF; frame[7] = crc >> 8;
 
@@ -494,7 +503,7 @@ void sendRawProbeFrame() {
 
   if (idx == 0) {
     char txBuf[32];
-    snprintf(txBuf, sizeof(txBuf), "%02X %02X 13 00 00 08", frame[0], frame[1]);
+    snprintf(txBuf, sizeof(txBuf), "%02X %02X 13 00 00 10", frame[0], frame[1]);
     st.rawProbeHex = String(RS485_BAUD) + uartCfgLabel(st.activeRs485Cfg) +
                      " TX:[" + String(txBuf) + "] -> RX: 0B | G" + String(st.rs485RxPin) + ":" +
                      String(p0) + "->" + String(p1) + " (L:" + String(lowCount) + "/H:" + String(highCount) + ")";
@@ -632,9 +641,14 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
     uint16_t addr = (uint16_t)(startReg + offset);
     if (readRegsOnce(st.activeRs485Id, addr, (uint16_t)n, buf)) {
       for (int i = 0; i < n; i++) {
+        uint16_t rAddr = (uint16_t)(addr + i);
+        if (rAddr >= REG_METER_BASE && rAddr < (REG_METER_BASE + REG_METER_COUNT)) {
+          st.meterCache[rAddr - REG_METER_BASE] = buf[i];
+          st.meterCacheValid[rAddr - REG_METER_BASE] = true;
+        }
         if (buf[i] != 0 && buf[i] != 0xFFFF) {
           char item[48];
-          snprintf(item, sizeof(item), "0x%04X(%u)", (unsigned)(addr + i), (unsigned)buf[i]);
+          snprintf(item, sizeof(item), "0x%04X(%u)", (unsigned)rAddr, (unsigned)buf[i]);
           if (hitCount > 0) hits += " | ";
           hits += item;
           hitCount++;
@@ -652,8 +666,8 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
 
 bool stepScanSenergyRs485(uint16_t* out) {
   const uint8_t  ids[]   = {1, 2, 3};
-  const uint16_t bases[] = {0x1300, 0x100A, 0x1004, 0x1036, 0x103C};
-  const int nId = 3, nBase = 5;
+  const uint16_t bases[] = {0x1300, 0x1310, 0x1320, 0x1330};
+  const int nId = 3, nBase = 4;
   const int totalCombos = nId * nBase;
 
   setRs485Line(RS485_BAUD, SERIAL_8N1);
@@ -727,24 +741,37 @@ void updateEnergyCounters() {
 
 static inline bool isReasonablePowerW(float w) { return (std::fabs(w) <= 10000.0f); }
 
+static float getMappedMeterPower(uint16_t regAddr, bool signedVal) {
+  if (regAddr == 0xFFFF) return 0.0f;
+  if (regAddr < REG_METER_BASE || regAddr >= (REG_METER_BASE + REG_METER_COUNT)) return 0.0f;
+  int idx = (int)(regAddr - REG_METER_BASE);
+  if (!st.meterCacheValid[idx]) return 0.0f;
+  float val = signedVal ? (float)((int16_t)st.meterCache[idx]) : (float)st.meterCache[idx];
+  return isReasonablePowerW(val) ? val : 0.0f;
+}
+
 void pollSenergy() {
   setRs485Line(RS485_BAUD, st.activeRs485Cfg);
   uint16_t pBuf[16] = {0};
   bool anyOk = false;
 
-  // Đọc khối 16 thanh ghi từ probeRegBase (mặc định 0x1300) để vừa cập nhật Raw vừa xác nhận bus sống
   if (readRegsOnce(st.activeRs485Id, st.probeRegBase, 16, pBuf)) {
     anyOk = true;
-    for (int k = 0; k < 16; k++) st.rawRegs[k] = pBuf[k];
+    for (int k = 0; k < 16; k++) {
+      st.rawRegs[k] = pBuf[k];
+      uint16_t rAddr = (uint16_t)(st.probeRegBase + k);
+      if (rAddr >= REG_METER_BASE && rAddr < (REG_METER_BASE + REG_METER_COUNT)) {
+        st.meterCache[rAddr - REG_METER_BASE] = pBuf[k];
+        st.meterCacheValid[rAddr - REG_METER_BASE] = true;
+      }
+    }
   }
 
-  // Nếu chưa kết nối Modbus RTU, thử dò bước tiếp theo
   if (!anyOk && !st.rs485Connected) {
     uint16_t scanPair[2] = {0};
     anyOk = stepScanSenergyRs485(scanPair);
   }
 
-  // Nếu vẫn chưa có Modbus RTU, thử khung Pylon ASCII khi rảnh
   if (!anyOk && !st.rs485Connected) {
     const char* asciiQueries[] = {
       "~20024642E00202FD34\r",
@@ -771,6 +798,10 @@ void pollSenergy() {
   bool wasDisconnected = !st.rs485Connected;
   st.rs485Connected = true;
   st.rs485OkCount++;
+
+  st.pvW   = maxF(0.0f, getMappedMeterPower(REG_PV_ADDR, false));
+  st.gridW = getMappedMeterPower(REG_GRID_ADDR, true);
+  st.loadW = maxF(0.0f, getMappedMeterPower(REG_LOAD_ADDR, false));
 
   char hexBuf[12]; snprintf(hexBuf, sizeof(hexBuf), "0x%04X", st.probeRegBase);
   st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + uartCfgLabel(st.activeRs485Cfg) +
@@ -819,7 +850,7 @@ void loadCfgFromFlash() {
   st.batDisKwhToday = prefs.getFloat("bdis_kwh", 0.0f);
   st.kwhPriceVnd    = clampF(prefs.getFloat("kwh_vnd", 2200.0f), 500.0f, 10000.0f);
   st.probeRegBase   = (uint16_t)prefs.getUShort("probe_reg", 0x1300);
-  st.probeCount     = clampI((int)prefs.getInt("probe_cnt", 32), 8, 64);
+  st.probeCount     = clampI((int)prefs.getInt("probe_cnt", 64), 8, 64);
 
   st.dis1Enabled    = prefs.getBool("d1_en", true);
   st.dis1StartHour  = clampI((int)prefs.getInt("d1_s", 7), 0, 23);
