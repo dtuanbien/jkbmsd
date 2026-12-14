@@ -1,5 +1,5 @@
 // ============================================================================
-// ESP32 #1: SENERGY 4KW RS485 (MODBUS RTU 0x1300 + PYLON ASCII) + BMS/CAN + WEB + OTA
+// ESP32 #1: SENERGY 4KW RS485 (MODBUS RTU 0x1300..0x133F AUTO/MAP PV-LOAD-GRID) + WEB + OTA
 // ============================================================================
 #include <cmath>
 #include <cstdlib>
@@ -35,12 +35,14 @@ const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 #define SENERGY_ID          1
 #define RS485_LOOPBACK_TEST 0
 
-// Cấu hình địa chỉ thanh ghi vùng 0x1300 (đổi lại theo kết quả thực tế khi có PV / tải / lưới)
+// Vùng thanh ghi 0x1300..0x133F của Meter/Senergy:
+// Điền địa chỉ 0x13xx chính xác vào REG_PV_ADDR / REG_GRID_ADDR / REG_LOAD_ADDR khi đã xác nhận.
+// Để 0xFFFF nếu muốn tự động lấy giá trị hợp lý trong vùng 0x1300..0x133F.
 #define REG_METER_BASE      0x1300
-#define REG_METER_COUNT     48
-#define REG_PV_ADDR         0xFFFF  // Đặt 0xFFFF nếu chưa xác nhận thanh ghi PV (giữ 0W khi chưa có)
-#define REG_GRID_ADDR       0xFFFF  // Đặt 0xFFFF nếu chưa xác nhận thanh ghi Lưới
-#define REG_LOAD_ADDR       0xFFFF  // Đặt 0xFFFF nếu chưa xác nhận thanh ghi Load
+#define REG_METER_COUNT     64
+#define REG_PV_ADDR         0xFFFF
+#define REG_GRID_ADDR       0xFFFF
+#define REG_LOAD_ADDR       0xFFFF
 
 #define REG_CHARGE_VOLT_X10 0x0105
 #define REG_CHARGE_AH       0x0106
@@ -60,10 +62,6 @@ static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(h
 
 static inline uint32_t regsToU32(uint16_t hi, uint16_t lo) {
   return ((uint32_t)hi << 16) | (uint32_t)lo;
-}
-
-static inline int32_t regsToS32(uint16_t hi, uint16_t lo) {
-  return (int32_t)regsToU32(hi, lo);
 }
 
 String formatPowerKwOrW(float watts) {
@@ -621,6 +619,16 @@ bool readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
   return false;
 }
 
+void cacheBlock(uint16_t startReg, const uint16_t* vals, int count) {
+  for (int i = 0; i < count; i++) {
+    uint16_t rAddr = (uint16_t)(startReg + i);
+    if (rAddr >= REG_METER_BASE && rAddr < (REG_METER_BASE + REG_METER_COUNT)) {
+      st.meterCache[rAddr - REG_METER_BASE] = vals[i];
+      st.meterCacheValid[rAddr - REG_METER_BASE] = true;
+    }
+  }
+}
+
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
   sendRawProbeFrame();
   if (st.lastAsciiFrame.length() > 0) {
@@ -640,15 +648,11 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
     int n = minI(chunk, totalRegs - offset);
     uint16_t addr = (uint16_t)(startReg + offset);
     if (readRegsOnce(st.activeRs485Id, addr, (uint16_t)n, buf)) {
+      cacheBlock(addr, buf, n);
       for (int i = 0; i < n; i++) {
-        uint16_t rAddr = (uint16_t)(addr + i);
-        if (rAddr >= REG_METER_BASE && rAddr < (REG_METER_BASE + REG_METER_COUNT)) {
-          st.meterCache[rAddr - REG_METER_BASE] = buf[i];
-          st.meterCacheValid[rAddr - REG_METER_BASE] = true;
-        }
         if (buf[i] != 0 && buf[i] != 0xFFFF) {
           char item[48];
-          snprintf(item, sizeof(item), "0x%04X(%u)", (unsigned)rAddr, (unsigned)buf[i]);
+          snprintf(item, sizeof(item), "0x%04X(%u)", (unsigned)(addr + i), (unsigned)buf[i]);
           if (hitCount > 0) hits += " | ";
           hits += item;
           hitCount++;
@@ -739,15 +743,64 @@ void updateEnergyCounters() {
   }
 }
 
-static inline bool isReasonablePowerW(float w) { return (std::fabs(w) <= 10000.0f); }
+static inline bool isReasonablePowerW(float w) { return (std::fabs(w) <= 6000.0f); }
 
-static float getMappedMeterPower(uint16_t regAddr, bool signedVal) {
-  if (regAddr == 0xFFFF) return 0.0f;
-  if (regAddr < REG_METER_BASE || regAddr >= (REG_METER_BASE + REG_METER_COUNT)) return 0.0f;
+static bool readCachedU16(uint16_t regAddr, uint16_t& outVal) {
+  if (regAddr == 0xFFFF) return false;
+  if (regAddr < REG_METER_BASE || regAddr >= (REG_METER_BASE + REG_METER_COUNT)) return false;
   int idx = (int)(regAddr - REG_METER_BASE);
-  if (!st.meterCacheValid[idx]) return 0.0f;
-  float val = signedVal ? (float)((int16_t)st.meterCache[idx]) : (float)st.meterCache[idx];
-  return isReasonablePowerW(val) ? val : 0.0f;
+  if (!st.meterCacheValid[idx]) return false;
+  outVal = st.meterCache[idx];
+  return true;
+}
+
+static void applyMeterPowersFromCache() {
+  uint16_t v = 0;
+
+  // 1) PV: giữ 0W khi ban đêm (chỉ bật khi đã khóa đúng REG_PV_ADDR)
+  if (REG_PV_ADDR != 0xFFFF && readCachedU16(REG_PV_ADDR, v)) {
+    float pv = (float)v;
+    st.pvW = (isReasonablePowerW(pv) && pv >= 0.0f) ? pv : 0.0f;
+  } else {
+    st.pvW = 0.0f;
+  }
+
+  // 2) Lưới (Grid): ưu tiên REG_GRID_ADDR, nếu chưa khóa thì lấy ứng viên hợp lý trong 0x1300..0x133F
+  if (REG_GRID_ADDR != 0xFFFF && readCachedU16(REG_GRID_ADDR, v)) {
+    float gw = (float)((int16_t)v);
+    st.gridW = isReasonablePowerW(gw) ? gw : 0.0f;
+  } else {
+    float fallbackGridW = 0.0f;
+    const uint16_t gridCandidates[] = {0x1327, 0x1333, 0x1335, 0x130B, 0x1307, 0x1337};
+    for (uint16_t addr : gridCandidates) {
+      if (readCachedU16(addr, v) && v > 0 && v <= 4500) {
+        fallbackGridW = (float)v;
+        break;
+      }
+    }
+    st.gridW = fallbackGridW;
+  }
+
+  // 3) Tải (Load): ưu tiên REG_LOAD_ADDR, nếu chưa khóa thì lấy ứng viên khác với Grid
+  uint16_t usedGridRaw = 0;
+  bool hasGridRaw = (REG_GRID_ADDR != 0xFFFF) && readCachedU16(REG_GRID_ADDR, usedGridRaw);
+
+  if (REG_LOAD_ADDR != 0xFFFF && readCachedU16(REG_LOAD_ADDR, v)) {
+    float lw = (float)v;
+    st.loadW = (isReasonablePowerW(lw) && lw >= 0.0f) ? lw : 0.0f;
+  } else {
+    float fallbackLoadW = 0.0f;
+    const uint16_t loadCandidates[] = {0x130B, 0x1337, 0x1335, 0x1333, 0x1327, 0x1307};
+    for (uint16_t addr : loadCandidates) {
+      uint16_t candVal = 0;
+      if (!readCachedU16(addr, candVal) || candVal == 0 || candVal > 4500) continue;
+      if (hasGridRaw && candVal == usedGridRaw) continue;
+      if (!hasGridRaw && (float)candVal == st.gridW) continue;
+      fallbackLoadW = (float)candVal;
+      break;
+    }
+    st.loadW = fallbackLoadW;
+  }
 }
 
 void pollSenergy() {
@@ -757,14 +810,21 @@ void pollSenergy() {
 
   if (readRegsOnce(st.activeRs485Id, st.probeRegBase, 16, pBuf)) {
     anyOk = true;
-    for (int k = 0; k < 16; k++) {
-      st.rawRegs[k] = pBuf[k];
-      uint16_t rAddr = (uint16_t)(st.probeRegBase + k);
-      if (rAddr >= REG_METER_BASE && rAddr < (REG_METER_BASE + REG_METER_COUNT)) {
-        st.meterCache[rAddr - REG_METER_BASE] = pBuf[k];
-        st.meterCacheValid[rAddr - REG_METER_BASE] = true;
-      }
-    }
+    for (int k = 0; k < 16; k++) st.rawRegs[k] = pBuf[k];
+    cacheBlock(st.probeRegBase, pBuf, 16);
+  }
+
+  // Đọc thêm khối 0x1310 và 0x1320 (mỗi khối 16 thanh ghi) để phủ trọn 0x1300..0x132F
+  uint16_t midBuf[16] = {0};
+  if (readRegsOnce(st.activeRs485Id, 0x1310, 16, midBuf)) {
+    anyOk = true;
+    cacheBlock(0x1310, midBuf, 16);
+  }
+
+  uint16_t extBuf[16] = {0};
+  if (readRegsOnce(st.activeRs485Id, 0x1320, 16, extBuf)) {
+    anyOk = true;
+    cacheBlock(0x1320, extBuf, 16);
   }
 
   if (!anyOk && !st.rs485Connected) {
@@ -799,9 +859,7 @@ void pollSenergy() {
   st.rs485Connected = true;
   st.rs485OkCount++;
 
-  st.pvW   = maxF(0.0f, getMappedMeterPower(REG_PV_ADDR, false));
-  st.gridW = getMappedMeterPower(REG_GRID_ADDR, true);
-  st.loadW = maxF(0.0f, getMappedMeterPower(REG_LOAD_ADDR, false));
+  applyMeterPowersFromCache();
 
   char hexBuf[12]; snprintf(hexBuf, sizeof(hexBuf), "0x%04X", st.probeRegBase);
   st.rs485Diag = "OK @" + String(hexBuf) + " (" + String(st.activeRs485Baud) + uartCfgLabel(st.activeRs485Cfg) +
