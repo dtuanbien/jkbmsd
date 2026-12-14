@@ -25,6 +25,7 @@ const uint16_t      UDP_DISCOVERY_PORT = 4210;
 const long          NTP_GMT_OFFSET_SEC = 7L * 3600L;
 const int           NTP_DST_OFFSET_SEC = 0;
 const unsigned long POLL_MS            = 2500;
+const unsigned long KWH_SAVE_MS        = 60000;
 const unsigned long NTP_RETRY_MS       = 60000;
 const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 
@@ -135,10 +136,11 @@ struct SystemState {
 
 SystemState st;
 volatile bool otaBusy = false;
-unsigned long lastPoll = 0, lastEnergyTick = 0, lastWifiRetry = 0;
+unsigned long lastPoll = 0, lastEnergyTick = 0, lastKwhSave = 0, lastWifiRetry = 0;
 unsigned long lastNtpAttempt = 0, lastNtpSuccess = 0, lastUdpSeen = 0;
 int rs485ScanStep = 0;
 int asciiProbeStep = 0;
+int lastDayOfYear = -1;
 bool udpListening = false;
 
 const char* uartCfgLabel(uint32_t cfg) {
@@ -155,11 +157,43 @@ bool hasValidSystemTime(struct tm* outTm = nullptr) {
   return true;
 }
 
+void saveKwhToFlash() {
+  prefs.begin("hub1_cfg", false);
+  prefs.putFloat("pv_kwh", st.pvKwhToday);
+  prefs.putFloat("buy_kwh", st.gridBuyKwhToday);
+  prefs.putFloat("sell_kwh", st.gridSellKwhToday);
+  prefs.putFloat("load_kwh", st.loadKwhToday);
+  prefs.putFloat("bchg_kwh", st.batChgKwhToday);
+  prefs.putFloat("bdis_kwh", st.batDisKwhToday);
+  prefs.end();
+  lastKwhSave = millis();
+}
+
+void resetDailyKwhCounters() {
+  st.pvKwhToday = 0.0f;
+  st.gridBuyKwhToday = 0.0f;
+  st.gridSellKwhToday = 0.0f;
+  st.loadKwhToday = 0.0f;
+  st.batChgKwhToday = 0.0f;
+  st.batDisKwhToday = 0.0f;
+  saveKwhToFlash();
+}
+
+void checkNewDayReset() {
+  struct tm ti;
+  if (!hasValidSystemTime(&ti)) return;
+  if (lastDayOfYear != -1 && ti.tm_yday != lastDayOfYear) {
+    resetDailyKwhCounters();
+  }
+  lastDayOfYear = ti.tm_yday;
+}
+
 void triggerNtpSync(unsigned long now, bool force = false) {
   if (WiFi.status() != WL_CONNECTED) { st.ntpSynced = false; return; }
   struct tm ti;
   if (hasValidSystemTime(&ti)) {
     st.ntpSynced = true;
+    checkNewDayReset();
     if (!force && (lastNtpSuccess == 0 || (now - lastNtpSuccess) < NTP_RESYNC_MS)) return;
   } else {
     st.ntpSynced = false;
@@ -168,7 +202,7 @@ void triggerNtpSync(unsigned long now, bool force = false) {
 
   lastNtpAttempt = now;
   configTime(NTP_GMT_OFFSET_SEC, NTP_DST_OFFSET_SEC, "pool.ntp.org", "time.nist.gov", "vn.pool.ntp.org");
-  if (hasValidSystemTime(&ti)) { st.ntpSynced = true; lastNtpSuccess = now; }
+  if (hasValidSystemTime(&ti)) { st.ntpSynced = true; lastNtpSuccess = now; checkNewDayReset(); }
 }
 
 void updateBatteryCapacityCalc() {
@@ -675,6 +709,10 @@ void updateEnergyCounters() {
   if (st.batW > 0.0f)  st.batChgKwhToday += (st.batW / 1000.0f) * dtHours;
   if (st.batW < 0.0f)  st.batDisKwhToday += (std::fabs(st.batW) / 1000.0f) * dtHours;
   if (st.gridV > 50.0f) { st.gridA = std::fabs(st.gridW) / st.gridV; st.loadA = st.loadW / st.gridV; }
+
+  if (lastKwhSave == 0 || (now - lastKwhSave) >= KWH_SAVE_MS) {
+    saveKwhToFlash();
+  }
 }
 
 static inline bool isReasonablePowerW(float w) { return (std::fabs(w) <= 10000.0f); }
@@ -921,7 +959,7 @@ void sendMainPage() {
   int batFlow  = (st.batW > 15.0f) ? 1 : ((st.batW < -15.0f) ? -1 : 0);
 
   String html;
-  html.reserve(21500);
+  html.reserve(22000);
   html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<title>Senergy 4kW (1 PV) · Web Gộp</title><style>"
     "*{box-sizing:border-box}body{font-family:-apple-system,sans-serif;background:#070c17;color:#f1f5f9;margin:0;padding:12px 12px 72px 12px;max-width:680px;margin-inline:auto}"
@@ -946,9 +984,11 @@ void sendMainPage() {
     ".can-pill{background:#081f18;border:1px solid #16a34a;border-radius:10px;padding:8px;margin:7px 0;font-size:12px;color:#86efac;font-weight:700}"
     ".raw-box{background:#0b1220;border:1px dashed #33486e;border-radius:10px;padding:8px;margin-top:7px;font-family:monospace;font-size:11px;word-break:break-word}"
     ".row{display:flex;justify-content:space-between;align-items:center;margin:8px 0;gap:8px;font-size:13px}"
+    ".chk-lbl{display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700}"
+    "input[type='checkbox']{width:17px;height:17px;accent-color:#0284c7}"
     "input[type='number'],input[type='text'],select{width:126px;padding:6px 8px;border-radius:7px;border:1px solid #3b4d70;background:#0b1220;color:#fff}"
     "button.act,a.btn{display:block;text-align:center;text-decoration:none;padding:10px;border-radius:9px;border:0;background:#0284c7;color:#fff;font-weight:700;width:100%;margin-top:8px;cursor:pointer}"
-    "button.scan{background:#0d9488}a.sec{background:#334155}"
+    "button.scan{background:#0d9488}button.rst{background:#b91c1c;margin-top:10px}a.sec{background:#334155}"
     ".bnav{position:fixed;left:0;right:0;bottom:0;background:#0c1322;border-top:1px solid #1e293b;display:grid;grid-template-columns:repeat(3,1fr);padding:7px 6px}"
     ".bnav a{text-align:center;text-decoration:none;color:#94a3b8;font-size:11px;font-weight:700}"
     "</style></head><body>";
@@ -983,21 +1023,22 @@ void sendMainPage() {
     "</div></div>";
 
   html += "<div id='sec-stat' class='two-col'>"
-    "<div class='card2'><div><b>PV hôm nay</b></div><div class='c2-big'>" + String(st.pvKwhToday, 1) + " kWh</div><div class='c2-foot'>CS: " + pvTopTxt + "</div></div>"
+    "<div class='card2'><div><b>PV hôm nay</b></div><div class='c2-big'>" + String(st.pvKwhToday, 2) + " kWh</div><div class='c2-foot'>CS: " + pvTopTxt + "</div></div>"
     "<div class='card2'><div><b>Pin (8S 280Ah)</b></div><div class='c2-big'>" + batPwrTxt + "</div><div class='bseg-row'>" + batBars + "</div><div class='c2-foot'>" + String(st.soc) + "% · " + String(st.batV, 1) + "V · " + String(st.batA, 1) + "A</div></div></div>";
 
   html += "<div class='en-panel'><b>Năng lượng hôm nay</b> (" + String(st.remainCapWh / 1000.0f, 1) + " kWh còn · Lệch " + String(st.cellDeltaMv, 0) + " mV)"
     "<div class='en-grid'>"
-    "<div class='en-tile'><small>PV (1 chuỗi)</small><div class='en-t-val'>" + String(st.pvKwhToday, 1) + " kWh</div></div>"
-    "<div class='en-tile'><small>Sạc pin</small><div class='en-t-val'>" + String(st.batChgKwhToday, 1) + " kWh</div></div>"
-    "<div class='en-tile'><small>Xả pin</small><div class='en-t-val'>" + String(st.batDisKwhToday, 1) + " kWh</div></div>"
-    "<div class='en-tile'><small>Mua lưới</small><div class='en-t-val'>" + String(st.gridBuyKwhToday, 1) + " kWh</div></div>"
-    "<div class='en-tile'><small>Bán lưới</small><div class='en-t-val'>" + String(st.gridSellKwhToday, 1) + " kWh</div></div>"
-    "<div class='en-tile'><small>Cảm xúc</small><div class='en-t-val'>" + String(st.loadKwhToday, 1) + " kWh</div></div>"
+    "<div class='en-tile'><small>PV (1 chuỗi)</small><div class='en-t-val'>" + String(st.pvKwhToday, 2) + " kWh</div></div>"
+    "<div class='en-tile'><small>Sạc pin</small><div class='en-t-val'>" + String(st.batChgKwhToday, 2) + " kWh</div></div>"
+    "<div class='en-tile'><small>Xả pin</small><div class='en-t-val'>" + String(st.batDisKwhToday, 2) + " kWh</div></div>"
+    "<div class='en-tile'><small>Mua lưới</small><div class='en-t-val'>" + String(st.gridBuyKwhToday, 2) + " kWh</div></div>"
+    "<div class='en-tile'><small>Bán lưới</small><div class='en-t-val'>" + String(st.gridSellKwhToday, 2) + " kWh</div></div>"
+    "<div class='en-tile'><small>Cảm xúc</small><div class='en-t-val'>" + String(st.loadKwhToday, 2) + " kWh</div></div>"
     "</div><div class='money-grid'>"
     "<div class='m-item'><small>Tiết kiệm</small><b style='color:#4ade80'>" + String(estSavedVnd, 0) + " đ</b></div>"
     "<div class='m-item'><small>Mua lưới</small><b style='color:#f87171'>" + String(estGridVnd, 0) + " đ</b></div>"
-    "</div></div>";
+    "</div>"
+    "<form method='POST' action='/reset-kwh'><button class='act rst' type='submit'>Reset kWh hôm nay (lưu Flash)</button></form></div>";
 
   html += "<div id='sec-info' class='bms-card'><b>Chi tiết 8 Cell JK-BMS (từ ESP32 #2)</b><div class='cells'>" + cells + "</div></div>";
 
@@ -1031,8 +1072,8 @@ void sendMainPage() {
     "<div class='row'><span>Áp ngắt xả pin (V)</span><input type='number' step='0.1' min='18.0' max='28.5' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div>"
     "<div class='row'><span>CS xả tối đa INV (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div>"
     "<div class='row'><span>Dòng sạc/xả BMS (A)</span><div><input type='number' name='bms_ca' value='" + String(st.bmsMaxChargeA, 0) + "' style='width:72px'><input type='number' name='bms_da' value='" + String(st.bmsMaxDischargeA, 0) + "' style='width:72px'></div></div>"
-    "<div class='row'><span>Lịch xả 1 (s-e-W)</span><div><input type='number' name='d1_s' value='" + String(st.dis1StartHour) + "' style='width:48px'><input type='number' name='d1_e' value='" + String(st.dis1EndHour) + "' style='width:48px'><input type='number' name='d1_w' value='" + String(st.dis1PowerW) + "' style='width:68px'></div></div>"
-    "<div class='row'><span>Lịch xả 2 (s-e-W)</span><div><input type='number' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:48px'><input type='number' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:48px'><input type='number' name='d2_w' value='" + String(st.dis2PowerW) + "' style='width:68px'></div></div>"
+    "<div class='row'><label class='chk-lbl'><input type='checkbox' name='d1_en' value='1'" + String(st.dis1Enabled ? " checked" : "") + "> Lịch xả 1 (s-e-W)</label><div><input type='number' name='d1_s' value='" + String(st.dis1StartHour) + "' style='width:48px'><input type='number' name='d1_e' value='" + String(st.dis1EndHour) + "' style='width:48px'><input type='number' name='d1_w' value='" + String(st.dis1PowerW) + "' style='width:68px'></div></div>"
+    "<div class='row'><label class='chk-lbl'><input type='checkbox' name='d2_en' value='1'" + String(st.dis2Enabled ? " checked" : "") + "> Lịch xả 2 (s-e-W)</label><div><input type='number' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:48px'><input type='number' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:48px'><input type='number' name='d2_w' value='" + String(st.dis2PowerW) + "' style='width:68px'></div></div>"
     "<button class='act' type='submit'>Lưu & Đồng bộ dàn xả</button></form>";
 
   html += "<form class='box' method='POST' action='/update' enctype='multipart/form-data'><b>OTA ESP32 #1 (.bin)</b>"
@@ -1073,16 +1114,22 @@ void setupWeb() {
     if (server.hasArg("grid_chg_w")) st.gridChargeMaxW = clampI(server.arg("grid_chg_w").toInt(), 0, 4000);
     if (server.hasArg("dis_cut_v")) st.invDischargeCutV = clampF(server.arg("dis_cut_v").toFloat(), 18.0f, 28.5f);
     if (server.hasArg("dis_max_w")) st.invDischargeMaxW = clampI(server.arg("dis_max_w").toInt(), 0, 4000);
+
+    st.dis1Enabled = server.hasArg("d1_en");
     if (server.hasArg("d1_s")) st.dis1StartHour = clampI(server.arg("d1_s").toInt(), 0, 23);
     if (server.hasArg("d1_e")) st.dis1EndHour = clampI(server.arg("d1_e").toInt(), 0, 23);
     if (server.hasArg("d1_w")) st.dis1PowerW = clampI(server.arg("d1_w").toInt(), 0, 4000);
+
+    st.dis2Enabled = server.hasArg("d2_en");
     if (server.hasArg("d2_s")) st.dis2StartHour = clampI(server.arg("d2_s").toInt(), 0, 23);
     if (server.hasArg("d2_e")) st.dis2EndHour = clampI(server.arg("d2_e").toInt(), 0, 23);
     if (server.hasArg("d2_w")) st.dis2PowerW = clampI(server.arg("d2_w").toInt(), 0, 4000);
+
     if (server.hasArg("bms_ca")) st.bmsMaxChargeA = clampF(server.arg("bms_ca").toFloat(), 0.0f, 200.0f);
     if (server.hasArg("bms_da")) st.bmsMaxDischargeA = clampF(server.arg("bms_da").toFloat(), 0.0f, 200.0f);
 
     saveCfgToFlash();
+    saveKwhToFlash();
     pushCfgToBmsNode();
     if (st.rs485Connected) {
       writeSingleReg(st.activeRs485Id, REG_CHARGE_VOLT_X10, (uint16_t)std::lround(clampF(st.chargeVoltV, 24.0f, 30.0f) * 10.0f));
@@ -1093,6 +1140,10 @@ void setupWeb() {
 
     server.sendHeader("Location", "/"); server.send(303);
   });
+  server.on("/reset-kwh", HTTP_POST, []() {
+    resetDailyKwhCounters();
+    server.sendHeader("Location", "/"); server.send(303);
+  });
   server.on("/wifi", HTTP_GET, []() {
     server.send(200, "text/html; charset=utf-8",
       "<form method='POST' action='/wifi-save' style='font-family:sans-serif;padding:16px'>SSID:<input name='ssid' value='" + st.wifiSsid + "'><br>Pass:<input name='pass' value='" + st.wifiPass + "'><br><button type='submit'>Lưu & Khởi động lại</button></form>");
@@ -1100,6 +1151,7 @@ void setupWeb() {
   server.on("/wifi-save", HTTP_POST, []() {
     String s = server.arg("ssid"); s.trim();
     if (s.length() > 0) {
+      saveKwhToFlash();
       prefs.begin("hub1_cfg", false); prefs.putString("ssid", s); prefs.putString("pass", server.arg("pass")); prefs.end();
       server.send(200, "text/plain", "OK, restarting..."); delay(800); ESP.restart();
     } else server.send(400, "text/plain", "SSID empty");
@@ -1110,7 +1162,7 @@ void setupWeb() {
     if (ok) { delay(800); ESP.restart(); }
   }, []() {
     HTTPUpload& up = server.upload();
-    if (up.status == UPLOAD_FILE_START) { otaBusy = true; Update.abort(); if (!Update.begin(UPDATE_SIZE_UNKNOWN)) otaBusy = false; }
+    if (up.status == UPLOAD_FILE_START) { otaBusy = true; saveKwhToFlash(); Update.abort(); if (!Update.begin(UPDATE_SIZE_UNKNOWN)) otaBusy = false; }
     else if (up.status == UPLOAD_FILE_WRITE) { if (Update.isRunning()) Update.write(up.buf, up.currentSize); }
     else if (up.status == UPLOAD_FILE_END) { if (Update.isRunning()) Update.end(true); otaBusy = false; }
     else if (up.status == UPLOAD_FILE_ABORTED) { Update.abort(); otaBusy = false; }
