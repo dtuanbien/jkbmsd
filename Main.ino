@@ -34,6 +34,7 @@ const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 #define RS485_TX_PIN 26
 #define RS485_BAUD   9600
 #define SENERGY_ID   1
+#define RS485_LOOPBACK_TEST 0 // Đổi thành 1 để nối tắt TX(26)->RX(27) test tự nhận
 
 #define BMS_RX_PIN   16
 #define BMS_TX_PIN   17
@@ -567,7 +568,7 @@ void canTaskCode(void* pvParameters) {
 }
 
 // ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW (BẮT RX TRỰC TIẾP GPIO 27)
+// 6. MODBUS RTU CHO SENERGY 4KW (LOOPBACK & BẮT RX)
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -596,7 +597,7 @@ String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 40) {
 void initRs485Uart(uint32_t baud) {
   st.activeRs485Baud = baud;
   Serial485.end();
-  pinMode(RS485_RX_PIN, INPUT);
+  pinMode(RS485_RX_PIN, INPUT_PULLUP);
   pinMode(RS485_TX_PIN, OUTPUT);
   delay(10);
   Serial485.setRxBufferSize(512);
@@ -683,6 +684,11 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
     st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(st.activeRs485Baud) + "bps): [" +
                      formatHexShort(resp, idx, 40) + "]";
+
+#if RS485_LOOPBACK_TEST
+    st.rs485Diag = "LOOPBACK RX(" + String(idx) + "B): [" + formatHexShort(resp, idx, 24) + "]";
+    return false;
+#endif
 
     size_t startOff = 0;
     for (size_t off = 0; off < 6 && (off + 5) <= idx; off++) {
