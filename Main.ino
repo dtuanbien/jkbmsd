@@ -540,6 +540,15 @@ void sendCanFrames() {
   putLe16(&d[6], (int16_t)std::lround(disV * 10.0f));
   canSendPylonFrame(0x351, d, 8, &anyFail);
   vTaskDelay(pdMS_TO_TICKS(3));
+    const uint8_t pylonName[8] = {'P', 'Y', 'L', 'O', 'N', ' ', ' ', ' '};
+  canSendPylonFrame(0x35E, pylonName, 8, &anyFail);
+  vTaskDelay(pdMS_TO_TICKS(3));
+
+  // Gửi thêm khung 0x379 báo tổng dung lượng lắp đặt (280Ah)
+  memset(d, 0, 8);
+  putLe16(&d[0], (int16_t)std::lround(st.batNominalAh));
+  canSendPylonFrame(0x379, d, 8, &anyFail);
+
 
   memset(d, 0, 8);
   putLe16(&d[0], (int16_t)clampI(st.soc, 1, 100));
