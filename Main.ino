@@ -567,7 +567,7 @@ void canTaskCode(void* pvParameters) {
 }
 
 // ==========================================
-// 6. MODBUS RTU CHO SENERGY 4KW (PV, LƯỚI & TẢI)
+// 6. MODBUS RTU CHO SENERGY 4KW (BẮT RX TRỰC TIẾP GPIO 27)
 // ==========================================
 uint16_t modbusCRC(const uint8_t* p, size_t len) {
   uint16_t crc = 0xFFFF;
@@ -580,7 +580,7 @@ uint16_t modbusCRC(const uint8_t* p, size_t len) {
   return crc;
 }
 
-String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 32) {
+String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 40) {
   String s = "";
   size_t n = (len < maxShow) ? len : maxShow;
   for (size_t i = 0; i < n; i++) {
@@ -593,45 +593,50 @@ String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 32) {
   return s;
 }
 
-void setRs485Baud(uint32_t baud) {
-  if (st.activeRs485Baud == baud) return;
+void initRs485Uart(uint32_t baud) {
   st.activeRs485Baud = baud;
   Serial485.end();
-  delay(5);
+  pinMode(RS485_RX_PIN, INPUT);
+  pinMode(RS485_TX_PIN, OUTPUT);
+  delay(10);
+  Serial485.setRxBufferSize(512);
   Serial485.begin(baud, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-  delay(5);
+  while (Serial485.available()) Serial485.read();
 }
 
-void captureAnyRs485Rx(uint8_t* buf, size_t maxLen, size_t* outLen, unsigned long waitMs = 260) {
-  size_t idx = 0;
-  unsigned long t0 = millis();
-  while (idx < maxLen && (millis() - t0) < waitMs) {
-    while (Serial485.available() && idx < maxLen) {
-      buf[idx++] = (uint8_t)Serial485.read();
-      t0 = millis();
-    }
-    yield();
-  }
-  *outLen = idx;
-  st.lastRxBytes = (int)idx;
-  if (idx > 0) {
-    st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(st.activeRs485Baud) + "bps): [" + formatHexShort(buf, idx, 32) + "]";
-  }
+void setRs485Baud(uint32_t baud) {
+  if (st.activeRs485Baud == baud) return;
+  initRs485Uart(baud);
 }
 
 void sendRawProbeFrame() {
-  setRs485Baud(RS485_BAUD);
-  while (Serial485.available()) Serial485.read();
+  initRs485Uart(RS485_BAUD);
+  int pinStateBefore = digitalRead(RS485_RX_PIN);
 
   uint8_t frame[8] = {0x01, 0x04, 0x13, 0x00, 0x00, 0x02, 0x75, 0x4F};
   Serial485.write(frame, 8);
   Serial485.flush();
 
-  uint8_t resp[64];
+  uint8_t resp[96];
   size_t idx = 0;
-  captureAnyRs485Rx(resp, sizeof(resp), &idx, 260);
+  unsigned long t0 = millis();
+  while (idx < sizeof(resp) && (millis() - t0) < 350) {
+    while (Serial485.available() && idx < sizeof(resp)) {
+      resp[idx++] = (uint8_t)Serial485.read();
+      t0 = millis();
+    }
+    yield();
+  }
+
+  int pinStateAfter = digitalRead(RS485_RX_PIN);
+  st.lastRxBytes = (int)idx;
+
   if (idx == 0) {
-    st.rawProbeHex = String(st.activeRs485Baud) + "bps TX:[01 04 13 00 00 02 75 4F] -> RX: 0 byte";
+    st.rawProbeHex = String(RS485_BAUD) + "bps TX:[01 04 13 00 00 02 75 4F] -> RX: 0B (G27:" +
+                     String(pinStateBefore) + "->" + String(pinStateAfter) + ")";
+  } else {
+    st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(RS485_BAUD) + "bps): [" +
+                     formatHexShort(resp, idx, 40) + "]";
   }
 }
 
@@ -658,12 +663,12 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
     uint8_t resp[160];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < sizeof(resp) && (millis() - t0) < 260) {
+    while (idx < sizeof(resp) && (millis() - t0) < 350) {
       while (Serial485.available() && idx < sizeof(resp)) {
         resp[idx++] = (uint8_t)Serial485.read();
         t0 = millis();
       }
-      if (idx >= need && (millis() - t0) >= 10) break;
+      if (idx >= need && (millis() - t0) >= 12) break;
       yield();
     }
 
@@ -676,10 +681,11 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
       return false;
     }
 
-    st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(st.activeRs485Baud) + "bps): [" + formatHexShort(resp, idx, 32) + "]";
+    st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(st.activeRs485Baud) + "bps): [" +
+                     formatHexShort(resp, idx, 40) + "]";
 
     size_t startOff = 0;
-    for (size_t off = 0; off < 4 && (off + 5) <= idx; off++) {
+    for (size_t off = 0; off < 6 && (off + 5) <= idx; off++) {
       if (resp[off] == id && (resp[off + 1] == fc || resp[off + 1] == (fc | 0x80))) {
         startOff = off;
         break;
@@ -747,7 +753,6 @@ bool readRegs(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 }
 
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
-  setRs485Baud(RS485_BAUD);
   sendRawProbeFrame();
   totalRegs = clampI(totalRegs, 8, 64);
   const int chunk = 4;
@@ -781,28 +786,20 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
 }
 
 bool stepScanSenergyRs485(uint16_t* out) {
-  const uint32_t bauds[] = {9600, 4800, 19200};
   const uint8_t  ids[]   = {1, 2, 3, 4, 247};
   const uint16_t bases[] = {0x1300, 0x1000, 0x0100, 0x0000, 0x0200, 0x3000, 0x3100, 0x4000};
-
-  const int nBaud = 3;
   const int nId   = 5;
   const int nBase = 8;
-  const int totalCombos = nBaud * nId * nBase;
+  const int totalCombos = nId * nBase;
 
-  for (int attempt = 0; attempt < 2; attempt++) {
+  setRs485Baud(RS485_BAUD);
+  for (int attempt = 0; attempt < 3; attempt++) {
     server.handleClient();
     int idx = rs485ScanStep % totalCombos;
     rs485ScanStep = (rs485ScanStep + 1) % totalCombos;
 
-    int bIdx    = idx / (nId * nBase);
-    int rem     = idx % (nId * nBase);
-    int idIdx   = rem / nBase;
-    int baseIdx = rem % nBase;
-
-    setRs485Baud(bauds[bIdx]);
-    uint8_t  id   = ids[idIdx];
-    uint16_t base = bases[baseIdx];
+    uint8_t  id   = ids[idx / nBase];
+    uint16_t base = bases[idx % nBase];
 
     uint16_t part[6] = {0};
     if (readRegsOnceFc(id, 0x04, base, 6, part)) {
@@ -820,7 +817,6 @@ bool stepScanSenergyRs485(uint16_t* out) {
       return true;
     }
   }
-  setRs485Baud(RS485_BAUD);
   return false;
 }
 
@@ -844,7 +840,7 @@ bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
     uint8_t resp[8];
     size_t idx = 0;
     unsigned long t0 = millis();
-    while (idx < 8 && (millis() - t0) < 120) {
+    while (idx < 8 && (millis() - t0) < 140) {
       if (Serial485.available()) resp[idx++] = Serial485.read();
     }
     if (idx == 8 && resp[0] == targetId && resp[1] == 0x06) {
@@ -1055,7 +1051,7 @@ void pollSenergy() {
     syncFallbackPowersFromBms();
     updateEnergyCounters();
     if (st.lastRxBytes == 0) {
-      st.rs485Diag = "Không đọc được byte RX trên UART (GPIO 27)";
+      st.rs485Diag = "RX=0B trên GPIO 27 (9600bps)";
     }
     return;
   }
@@ -1685,7 +1681,7 @@ void setup() {
   initWifiWithFallback();
   setupWeb();
 
-  Serial485.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
+  initRs485Uart(RS485_BAUD);
   SerialBMS.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
 
   st.canReady = initCanBus();
