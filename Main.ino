@@ -1,5 +1,5 @@
 // ==========================================
-// ESP32 #1: SENERGY 4KW (1 PV) RS485 + CHỈNH DÀN XẢ BMS + TỰ BẮT IP ESP32 #2 + WEB GỘP + OTA
+// ESP32 #1: SENERGY 4KW (1 PV) RS485 (7E..0D + MODBUS) + CHỈNH DÀN XẢ BMS + TỰ BẮT IP ESP32 #2 + WEB GỘP + OTA
 // ==========================================
 #include <cmath>
 #include <cstdlib>
@@ -111,6 +111,7 @@ struct SystemState {
   int      probeCount   = 64;
   String   scanHits     = "Chưa dò thanh ghi";
   String   rawProbeHex  = "Chưa nhận được gói RX nào";
+  String   lastAsciiFrame = "";
   uint32_t rs485TxCount = 0, rs485OkCount = 0;
 
   String wifiSsid = "", wifiPass = "";
@@ -324,6 +325,28 @@ String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 48) {
 }
 
 // ==========================================
+// NHẬN KHUNG ASCII 0x7E ... 0x0D TỪ SENERGY 4KW
+// ==========================================
+bool tryParseAsciiFrame7E0D(const uint8_t* resp, size_t idx, String& outAscii) {
+  for (size_t s = 0; s < idx; s++) {
+    if (resp[s] == 0x7E) {
+      for (size_t e = s + 2; e < idx; e++) {
+        if (resp[e] == 0x0D) {
+          outAscii = "";
+          outAscii.reserve(e - s - 1);
+          for (size_t k = s + 1; k < e; k++) {
+            uint8_t b = resp[k];
+            if (b >= 0x20 && b <= 0x7E) outAscii += (char)b;
+          }
+          if (outAscii.length() >= 4) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+// ==========================================
 // PHẦN GIAO TIẾP RS485 ĐÃ SỬA CHO MẠCH TỰ ĐỘNG 4 CHÂN
 // ==========================================
 void initRs485Uart(uint32_t baud, uint32_t cfg = SERIAL_8N1) {
@@ -384,8 +407,14 @@ void sendRawProbeFrame() {
                      " TX:[" + String(txBuf) + "] -> RX: 0B | G" + String(st.rs485RxPin) + ":" +
                      String(p0) + "->" + String(p1) + " (L:" + String(lowCount) + "/H:" + String(highCount) + ")";
   } else {
-    st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(RS485_BAUD) + uartCfgLabel(st.activeRs485Cfg) +
-                     "): [" + formatHexShort(resp, idx, 48) + "]";
+    String asc;
+    if (tryParseAsciiFrame7E0D(resp, idx, asc)) {
+      st.lastAsciiFrame = asc;
+      st.rawProbeHex = "ASCII 7E..0D (" + String(idx) + "B): [" + asc + "] | HEX: [" + formatHexShort(resp, idx, 32) + "]";
+    } else {
+      st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(RS485_BAUD) + uartCfgLabel(st.activeRs485Cfg) +
+                       "): [" + formatHexShort(resp, idx, 48) + "]";
+    }
   }
 }
 
@@ -421,6 +450,16 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
 
   st.lastRxBytes = (int)idx;
   if (idx == 0) return false;
+
+  String ascFrame;
+  if (tryParseAsciiFrame7E0D(resp, idx, ascFrame)) {
+    st.lastAsciiFrame = ascFrame;
+    st.rawProbeHex = "ASCII 7E..0D (" + String(idx) + "B): [" + ascFrame + "]";
+    st.rs485Diag = "OK ASCII 7E..0D (" + String(idx) + "B): " + ascFrame;
+    st.rs485OkCount++;
+    st.rs485Connected = true;
+    return false;
+  }
 
   st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(st.activeRs485Baud) + uartCfgLabel(st.activeRs485Cfg) +
                    "): [" + formatHexShort(resp, idx, 48) + "]";
@@ -472,6 +511,10 @@ bool readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
   sendRawProbeFrame();
+  if (st.lastAsciiFrame.length() > 0) {
+    st.scanHits = "Khung ASCII 7E..0D: " + st.lastAsciiFrame;
+    return;
+  }
   totalRegs = clampI(totalRegs, 8, 64);
   const int chunk = 2;
   uint16_t buf[2] = {0};
@@ -601,16 +644,18 @@ void pollSenergy() {
     if (isReasonablePowerW(lw) && lw >= 0.0f) st.loadW = lw;
   }
 
-  if (!anyOk) {
+  if (!anyOk && !st.rs485Connected) {
     uint16_t scanPair[2] = {0};
     anyOk = stepScanSenergyRs485(scanPair);
   }
 
   if (!anyOk) {
-    st.rs485Connected = false;
-    st.pvW = 0.0f; st.gridW = 0.0f; st.loadW = 0.0f;
+    if (!st.rs485Connected) {
+      st.pvW = 0.0f; st.gridW = 0.0f; st.loadW = 0.0f;
+    }
     updateEnergyCounters();
     if (st.lastRxBytes == 0) {
+      st.rs485Connected = false;
       st.rs485Diag = "RX=0B trên GPIO " + String(st.rs485RxPin) + " (" + String(st.activeRs485Baud) + uartCfgLabel(st.activeRs485Cfg) + ")";
     }
     return;
@@ -801,7 +846,7 @@ void sendMainPage() {
   int batFlow  = (st.batW > 15.0f) ? 1 : ((st.batW < -15.0f) ? -1 : 0);
 
   String html;
-  html.reserve(20000);
+  html.reserve(21000);
   html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<title>Senergy 4kW (1 PV) · Web Gộp</title><style>"
     "*{box-sizing:border-box}body{font-family:-apple-system,sans-serif;background:#070c17;color:#f1f5f9;margin:0;padding:12px 12px 72px 12px;max-width:680px;margin-inline:auto}"
@@ -884,7 +929,7 @@ void sendMainPage() {
   html += "<div class='box'><b>Chẩn đoán RS485 (Test Code) & CAN Pylon</b>"
     "<div class='diag-box'>" + rs485Line + "</div>"
     "<div class='can-pill'>" + canBadgeTxt + "</div>"
-    "<div class='raw-box'><b>Test TX/RX thô:</b><br>" + st.rawProbeHex + "</div>"
+    "<div class='raw-box'><b>Test TX/RX thô:</b><br>" + st.rawProbeHex + (st.lastAsciiFrame.length() > 0 ? ("<br><b>ASCII 7E..0D:</b> " + st.lastAsciiFrame) : "") + "</div>"
     "<div class='raw-box'><b>Raw " + String(probeHex) + ":</b><br>" + rawList + "</div>"
     "<div class='raw-box'><b>Kết quả dò:</b><br>" + st.scanHits + "</div>"
     "<form method='POST' action='/scan-regs'>"
