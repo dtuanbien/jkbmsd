@@ -1,5 +1,5 @@
 // ============================================================================
-// ESP32 #1: SENERGY 4KW (1 PV) RS485 (7E..0D + MODBUS) + BMS/CAN + WEB + OTA
+// ESP32 #1: SENERGY 4KW (1 PV) RS485 (PYLON ASCII 7E..0D + MODBUS) + BMS/CAN + WEB + OTA
 // ============================================================================
 #include <cmath>
 #include <cstdlib>
@@ -112,6 +112,7 @@ struct SystemState {
   String   scanHits     = "Chưa dò thanh ghi";
   String   rawProbeHex  = "Chưa nhận được gói RX nào";
   String   lastAsciiFrame = "";
+  String   asciiDecodeInfo = "";
   uint32_t rs485TxCount = 0, rs485OkCount = 0;
 
   String wifiSsid = "", wifiPass = "";
@@ -137,6 +138,7 @@ volatile bool otaBusy = false;
 unsigned long lastPoll = 0, lastEnergyTick = 0, lastWifiRetry = 0;
 unsigned long lastNtpAttempt = 0, lastNtpSuccess = 0, lastUdpSeen = 0;
 int rs485ScanStep = 0;
+int asciiProbeStep = 0;
 bool udpListening = false;
 
 const char* uartCfgLabel(uint32_t cfg) {
@@ -325,8 +327,17 @@ String formatHexShort(const uint8_t* p, size_t len, size_t maxShow = 48) {
 }
 
 // ==========================================
-// NHẬN KHUNG ASCII 0x7E ... 0x0D TỪ SENERGY 4KW
+// GIẢI MÃ KHUNG PYLON ASCII 0x7E ... 0x0D TỪ SENERGY 4KW
 // ==========================================
+uint16_t hexNibblesToU16(const String& s, int pos, int len) {
+  if (pos < 0 || pos + len > (int)s.length()) return 0;
+  char buf[12];
+  int n = minI(len, 8);
+  for (int i = 0; i < n; i++) buf[i] = s[pos + i];
+  buf[n] = '\0';
+  return (uint16_t)strtoul(buf, nullptr, 16);
+}
+
 bool tryParseAsciiFrame7E0D(const uint8_t* resp, size_t idx, String& outAscii) {
   for (size_t s = 0; s < idx; s++) {
     if (resp[s] == 0x7E) {
@@ -338,7 +349,32 @@ bool tryParseAsciiFrame7E0D(const uint8_t* resp, size_t idx, String& outAscii) {
             uint8_t b = resp[k];
             if (b >= 0x20 && b <= 0x7E) outAscii += (char)b;
           }
-          if (outAscii.length() >= 4) return true;
+          if (outAscii.length() >= 14) {
+            uint16_t ver  = hexNibblesToU16(outAscii, 0, 2);
+            uint16_t adr  = hexNibblesToU16(outAscii, 2, 2);
+            uint16_t cid1 = hexNibblesToU16(outAscii, 4, 2);
+            uint16_t cid2 = hexNibblesToU16(outAscii, 6, 2);
+            uint16_t lenF = hexNibblesToU16(outAscii, 8, 4);
+            uint16_t lenId = lenF & 0x0FFF;
+
+            char infoBuf[96];
+            snprintf(infoBuf, sizeof(infoBuf), "Pylon ASCII VER:%02X ADR:%02X CID1:%02X CID2:%02X LEN:%u",
+                     ver, adr, cid1, cid2, (unsigned)lenId);
+            st.asciiDecodeInfo = String(infoBuf);
+
+            // Nếu khung chứa payload INFO dài (bản tin thông số Inverter/BMS)
+            if (lenId >= 16 && (int)outAscii.length() >= (12 + (int)lenId)) {
+              String info = outAscii.substring(12, 12 + lenId);
+              // Trích các từ 16-bit hex từ payload để hiển thị lên bảng Raw R0..R15 giúp soi thanh ghi
+              int words = minI(16, (int)info.length() / 4);
+              for (int w = 0; w < words; w++) {
+                st.rawRegs[w] = hexNibblesToU16(info, w * 4, 4);
+              }
+            } else if (lenId == 0) {
+              st.asciiDecodeInfo += " (Gói rỗng - Senergy đang ở chế độ BMS RJ45 1-2)";
+            }
+            return true;
+          }
         }
       }
     }
@@ -372,6 +408,39 @@ void sendModbusFrameAutoDir(const uint8_t* frame, size_t len) {
   delayMicroseconds(1500);
 }
 
+// Gửi khung hỏi Pylon ASCII chuẩn (~20024642E00202FD34\r) để thăm dò phản hồi từ Senergy
+bool sendPylonAsciiQuery(const char* asciiCmd) {
+  st.rs485TxCount++;
+  sendModbusFrameAutoDir((const uint8_t*)asciiCmd, strlen(asciiCmd));
+
+  uint8_t resp[256];
+  size_t idx = 0;
+  unsigned long t0 = millis();
+  unsigned long lastRx = t0;
+  while (idx < sizeof(resp) && (millis() - t0) < 320) {
+    while (Serial485.available() && idx < sizeof(resp)) {
+      resp[idx++] = (uint8_t)Serial485.read();
+      lastRx = millis();
+    }
+    if (idx > 0 && (millis() - lastRx) >= 50) break;
+    yield();
+  }
+
+  st.lastRxBytes = (int)idx;
+  if (idx == 0) return false;
+
+  String ascFrame;
+  if (tryParseAsciiFrame7E0D(resp, idx, ascFrame)) {
+    st.lastAsciiFrame = ascFrame;
+    st.rawProbeHex = "ASCII 7E..0D (" + String(idx) + "B): [" + ascFrame + "]";
+    st.rs485Diag = "OK " + st.asciiDecodeInfo;
+    st.rs485OkCount++;
+    st.rs485Connected = true;
+    return true;
+  }
+  return false;
+}
+
 void sendRawProbeFrame() {
   initRs485Uart(RS485_BAUD, st.activeRs485Cfg);
   int p0 = digitalRead(st.rs485RxPin);
@@ -382,7 +451,7 @@ void sendRawProbeFrame() {
 
   sendModbusFrameAutoDir(frame, 8);
 
-  uint8_t resp[128]; size_t idx = 0;
+  uint8_t resp[160]; size_t idx = 0;
   int lowCount = 0, highCount = 0;
   unsigned long t0 = millis();
   unsigned long lastRx = t0;
@@ -455,7 +524,7 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
   if (tryParseAsciiFrame7E0D(resp, idx, ascFrame)) {
     st.lastAsciiFrame = ascFrame;
     st.rawProbeHex = "ASCII 7E..0D (" + String(idx) + "B): [" + ascFrame + "]";
-    st.rs485Diag = "OK ASCII 7E..0D (" + String(idx) + "B): " + ascFrame;
+    st.rs485Diag = "OK " + st.asciiDecodeInfo;
     st.rs485OkCount++;
     st.rs485Connected = true;
     return false;
@@ -512,7 +581,8 @@ bool readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
   sendRawProbeFrame();
   if (st.lastAsciiFrame.length() > 0) {
-    st.scanHits = "Khung ASCII 7E..0D: " + st.lastAsciiFrame;
+    st.scanHits = "Khung Pylon ASCII 7E..0D: " + st.lastAsciiFrame +
+                  " | Lưu ý: Cổng RJ45 chân 1-2 Senergy đang chạy giao thức BMS Pylon (không xuất thanh ghi PV/Lưới/Tải). Hãy kiểm tra chân 7-8 hoặc 5-6 trên cổng RJ45 RS485!";
     return;
   }
   totalRegs = clampI(totalRegs, 8, 64);
@@ -644,6 +714,21 @@ void pollSenergy() {
     if (isReasonablePowerW(lw) && lw >= 0.0f) st.loadW = lw;
   }
 
+  // Nếu chưa có Modbus nhị phân, thử thăm dò khung Pylon ASCII 7E..0D
+  if (!anyOk) {
+    const char* asciiQueries[] = {
+      "~20024642E00202FD34\r",
+      "~20014642E00201FD35\r",
+      "~2002464F0000FD99\r"
+    };
+    const char* q = asciiQueries[asciiProbeStep % 3];
+    asciiProbeStep = (asciiProbeStep + 1) % 3;
+    if (sendPylonAsciiQuery(q)) {
+      updateEnergyCounters();
+      return;
+    }
+  }
+
   if (!anyOk && !st.rs485Connected) {
     uint16_t scanPair[2] = {0};
     anyOk = stepScanSenergyRs485(scanPair);
@@ -654,7 +739,8 @@ void pollSenergy() {
       st.pvW = 0.0f; st.gridW = 0.0f; st.loadW = 0.0f;
     }
     updateEnergyCounters();
-    if (st.lastRxBytes == 0) {
+    // Giữ trạng thái OK nếu vừa nhận được gói ASCII 7E..0D, tránh ghi đè thành RX=0B
+    if (st.lastRxBytes == 0 && st.lastAsciiFrame.length() == 0) {
       st.rs485Connected = false;
       st.rs485Diag = "RX=0B trên GPIO " + String(st.rs485RxPin) + " (" + String(st.activeRs485Baud) + uartCfgLabel(st.activeRs485Cfg) + ")";
     }
@@ -846,7 +932,7 @@ void sendMainPage() {
   int batFlow  = (st.batW > 15.0f) ? 1 : ((st.batW < -15.0f) ? -1 : 0);
 
   String html;
-  html.reserve(21000);
+  html.reserve(21500);
   html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<title>Senergy 4kW (1 PV) · Web Gộp</title><style>"
     "*{box-sizing:border-box}body{font-family:-apple-system,sans-serif;background:#070c17;color:#f1f5f9;margin:0;padding:12px 12px 72px 12px;max-width:680px;margin-inline:auto}"
@@ -929,7 +1015,8 @@ void sendMainPage() {
   html += "<div class='box'><b>Chẩn đoán RS485 & CAN Pylon</b>"
     "<div class='diag-box'>" + rs485Line + "</div>"
     "<div class='can-pill'>" + canBadgeTxt + "</div>"
-    "<div class='raw-box'><b>Test TX/RX thô:</b><br>" + st.rawProbeHex + (st.lastAsciiFrame.length() > 0 ? ("<br><b>ASCII 7E..0D:</b> " + st.lastAsciiFrame) : "") + "</div>"
+    "<div class='raw-box'><b>Test TX/RX thô:</b><br>" + st.rawProbeHex +
+    (st.lastAsciiFrame.length() > 0 ? ("<br><b>ASCII 7E..0D:</b> " + st.lastAsciiFrame + "<br><b>Giải mã:</b> " + st.asciiDecodeInfo) : "") + "</div>"
     "<div class='raw-box'><b>Raw " + String(probeHex) + ":</b><br>" + rawList + "</div>"
     "<div class='raw-box'><b>Kết quả dò:</b><br>" + st.scanHits + "</div>"
     "<form method='POST' action='/scan-regs'>"
