@@ -769,6 +769,7 @@ static bool readCachedU16(uint16_t regAddr, uint16_t& outVal) {
 static void applyMeterPowersFromCache() {
   uint16_t v = 0;
 
+  // 1) PV: giữ 0W khi ban đêm (chỉ bật khi đã khóa đúng pvRegAddr)
   if (st.pvRegAddr != 0xFFFF && readCachedU16(st.pvRegAddr, v)) {
     float pv = (float)v;
     st.pvW = (isReasonablePowerW(pv) && pv >= 0.0f) ? pv : 0.0f;
@@ -776,14 +777,15 @@ static void applyMeterPowersFromCache() {
     st.pvW = 0.0f;
   }
 
+  // 2) Lưới (Grid): ưu tiên gridRegAddr, nếu AUTO thì lấy thanh ghi lưới hợp lý (không lấy 0x130B)
   if (st.gridRegAddr != 0xFFFF && readCachedU16(st.gridRegAddr, v)) {
     float gw = st.gridSigned ? (float)((int16_t)v) : (float)v;
     st.gridW = isReasonablePowerW(gw) ? gw : 0.0f;
   } else {
     float fallbackGridW = 0.0f;
-    const uint16_t gridCandidates[] = {0x1327, 0x1333, 0x1335, 0x130B, 0x1307, 0x1337};
+    const uint16_t gridCandidates[] = {0x1327, 0x1333, 0x1335, 0x1337};
     for (uint16_t addr : gridCandidates) {
-      if (readCachedU16(addr, v) && v > 0 && v <= 4500) {
+      if (readCachedU16(addr, v) && v > 0 && v <= 1500) {
         fallbackGridW = (float)v;
         break;
       }
@@ -791,6 +793,7 @@ static void applyMeterPowersFromCache() {
     st.gridW = fallbackGridW;
   }
 
+  // 3) Tải (Load): ưu tiên loadRegAddr, nếu AUTO thì tránh 0x130B và ưu tiên vùng tải nhỏ/thực tế
   uint16_t usedGridRaw = 0;
   bool hasGridRaw = (st.gridRegAddr != 0xFFFF) && readCachedU16(st.gridRegAddr, usedGridRaw);
 
@@ -799,10 +802,10 @@ static void applyMeterPowersFromCache() {
     st.loadW = (isReasonablePowerW(lw) && lw >= 0.0f) ? lw : 0.0f;
   } else {
     float fallbackLoadW = 0.0f;
-    const uint16_t loadCandidates[] = {0x130B, 0x1337, 0x1335, 0x1333, 0x1327, 0x1307};
+    const uint16_t loadCandidates[] = {0x1335, 0x1333, 0x1327, 0x1337};
     for (uint16_t addr : loadCandidates) {
       uint16_t candVal = 0;
-      if (!readCachedU16(addr, candVal) || candVal == 0 || candVal > 4500) continue;
+      if (!readCachedU16(addr, candVal) || candVal == 0 || candVal > 2500) continue;
       if (hasGridRaw && candVal == usedGridRaw) continue;
       if (!hasGridRaw && (float)candVal == st.gridW) continue;
       fallbackLoadW = (float)candVal;
