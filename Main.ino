@@ -55,7 +55,7 @@ Preferences prefs;
 
 static inline int minI(int a, int b) { return (a < b) ? a : b; }
 static inline int maxI(int a, int b) { return (a > b) ? a : b; }
-static inline int clampI(int v, lo, hi) { return maxI(lo, minI(hi, v)); }
+static inline int clampI(int v, int lo, int hi) { return maxI(lo, minI(hi, v)); }
 
 static inline float minF(float a, float b) { return (a < b) ? a : b; }
 static inline float maxF(float a, float b) { return (a > b) ? a : b; }
@@ -683,7 +683,6 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
     st.lastRxBytes = (int)idx;
     st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(st.activeRs485Baud) + "bps): [" + formatHexShort(resp, idx, 32) + "]";
 
-    // Bỏ qua tối đa 3 byte rác đầu khung nếu mạch auto-direction đảo chiều tạo xung nhiễu
     size_t startOff = 0;
     for (size_t off = 0; off < 4 && (off + 5) <= idx; off++) {
       if (resp[off] == id && (resp[off + 1] == fc || resp[off + 1] == (fc | 0x80))) {
