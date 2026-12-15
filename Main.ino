@@ -1,12 +1,11 @@
 #include <WiFi.h>
 #include <WebServer.h>
-#include <HTTPClient.h>
 #include <Preferences.h>
 #include <Update.h>
 #include <time.h>
 #include "driver/twai.h"
 
-// ===== CẤU HÌNH MẠNG & ĐỊA CHỈ =====
+// ===== CẤU HÌNH MẠNG, DONGLE SE4K, JK-BMS (16/17) & CAN (5/4) =====
 static const char* DEFAULT_SSID = "TUAN BIEN";
 static const char* DEFAULT_PASS = "76767676";
 
@@ -15,7 +14,6 @@ static const IPAddress STATIC_GW(192, 168, 1, 1);
 static const IPAddress STATIC_SN(255, 255, 255, 0);
 static const IPAddress STATIC_DNS(8, 8, 8, 8);
 
-static const char* DEFAULT_IOT_IP = "192.168.1.6";
 static const IPAddress DONGLE_IP(192, 168, 1, 54);
 static const uint16_t DONGLE_PORT = 502;
 static const uint8_t MODBUS_UNIT_ID = 1;
@@ -37,7 +35,6 @@ WebServer server(80);
 
 String wifiSsid = "";
 String wifiPass = "";
-String iotIpStr = DEFAULT_IOT_IP;
 
 // Cấu hình sạc / xả & lịch xả (lưu Flash)
 float chargeVolt = 28.0f;
@@ -65,14 +62,13 @@ float jkCurr = 0.0f;
 int jkSoc = 0;
 bool hasBmsData = false;
 
-// Công suất lấy từ bên IoT (192.168.1.6) / dự phòng Dongle (.54)
-uint32_t iotReqCount = 0;
-uint32_t iotOkCount = 0;
-uint32_t iotErrCount = 0;
-bool iotReachable = false;
-String powerSourceLabel = "IoT 192.168.1.6";
+// Công suất Senergy SE 4K qua Dongle Modbus TCP (.54)
+uint32_t mbReqCount = 0;
+uint32_t mbOkCount = 0;
+uint32_t mbErrCount = 0;
+bool dongleOnline = false;
 int pvW = 0;
-int gridW = 0;   // > 0: bán/xuất lưới, < 0: lấy lưới
+int gridW = 0;
 int loadW = 0;
 String sysMsg = "Khởi động";
 
@@ -83,83 +79,6 @@ int16_t scalePowerW(uint16_t raw) {
   int16_t s = (int16_t)raw;
   if (abs((int)s) > 6000) return (int16_t)(s / 10);
   return s;
-}
-
-bool parseNumberField(const String& text, const char* key, int* outVal) {
-  int pos = text.indexOf(key);
-  if (pos < 0) return false;
-  int i = pos + strlen(key);
-  while (i < (int)text.length() && !isDigit(text[i]) && text[i] != '-') i++;
-  if (i >= (int)text.length()) return false;
-  int j = i;
-  while (j < (int)text.length() && (isDigit(text[j]) || text[j] == '-' || text[j] == '.')) j++;
-  String s = text.substring(i, j);
-  if (s.length() == 0) return false;
-  *outVal = (int)round(s.toFloat());
-  return true;
-}
-
-bool tryFetchIoTEndpoint(const String& url) {
-  HTTPClient http;
-  http.setTimeout(1500);
-  if (!http.begin(url)) return false;
-
-  int code = http.GET();
-  if (code <= 0) {
-    http.end();
-    return false;
-  }
-
-  String payload = http.getString();
-  http.end();
-  if (payload.length() == 0) return false;
-
-  int vPv = 0, vGrid = 0, vLoad = 0;
-  bool okPv = parseNumberField(payload, "\"pv\"", &vPv) ||
-              parseNumberField(payload, "\"pv_w\"", &vPv) ||
-              parseNumberField(payload, "\"pvW\"", &vPv) ||
-              parseNumberField(payload, "pv=", &vPv) ||
-              parseNumberField(payload, "PV:", &vPv);
-
-  bool okGrid = parseNumberField(payload, "\"grid\"", &vGrid) ||
-                parseNumberField(payload, "\"grid_w\"", &vGrid) ||
-                parseNumberField(payload, "\"gridW\"", &vGrid) ||
-                parseNumberField(payload, "grid=", &vGrid) ||
-                parseNumberField(payload, "Grid:", &vGrid);
-
-  bool okLoad = parseNumberField(payload, "\"load\"", &vLoad) ||
-                parseNumberField(payload, "\"load_w\"", &vLoad) ||
-                parseNumberField(payload, "\"loadW\"", &vLoad) ||
-                parseNumberField(payload, "load=", &vLoad) ||
-                parseNumberField(payload, "Load:", &vLoad);
-
-  if (okPv || okGrid || okLoad) {
-    if (okPv) pvW = vPv;
-    if (okGrid) gridW = vGrid;
-    if (okLoad) loadW = vLoad;
-    iotReachable = true;
-    powerSourceLabel = "IoT " + iotIpStr;
-    return true;
-  }
-  return false;
-}
-
-bool fetchFromIoTSide() {
-  if (WiFi.status() != WL_CONNECTED || iotIpStr.length() == 0) {
-    iotReachable = false;
-    return false;
-  }
-
-  String base = "http://" + iotIpStr;
-  if (tryFetchIoTEndpoint(base + "/data") ||
-      tryFetchIoTEndpoint(base + "/api") ||
-      tryFetchIoTEndpoint(base + "/status") ||
-      tryFetchIoTEndpoint(base + "/")) {
-    return true;
-  }
-
-  iotReachable = false;
-  return false;
 }
 
 bool readDongleRegOnce(uint16_t regAddr, uint16_t count, uint16_t* outRegs) {
@@ -213,17 +132,18 @@ bool readDongleReg(uint16_t regAddr, uint16_t* outVal) {
       *outVal = v;
       return true;
     }
-    delay(100);
+    delay(80);
   }
   return false;
 }
 
-bool fetchFromDongleFallback() {
+void pollSenergyPower() {
+  mbReqCount++;
   uint16_t rPv = 0, rGrid = 0, rLoad = 0;
   bool okPv = readDongleReg(0x1327, &rPv);
-  delay(80);
+  delay(60);
   bool okGrid = readDongleReg(0x1333, &rGrid);
-  delay(80);
+  delay(60);
   bool okLoad = readDongleReg(0x1337, &rLoad);
 
   if (okPv) pvW = scalePowerW(rPv);
@@ -231,18 +151,11 @@ bool fetchFromDongleFallback() {
   if (okLoad) loadW = scalePowerW(rLoad);
 
   if (okPv || okGrid || okLoad) {
-    powerSourceLabel = "Dongle .54";
-    return true;
-  }
-  return false;
-}
-
-void pollPowerMetrics() {
-  iotReqCount++;
-  if (fetchFromIoTSide() || fetchFromDongleFallback()) {
-    iotOkCount++;
+    dongleOnline = true;
+    mbOkCount++;
   } else {
-    iotErrCount++;
+    dongleOnline = false;
+    mbErrCount++;
   }
 }
 
@@ -390,13 +303,11 @@ void updateDischargeSchedule() {
 }
 
 void loadPrefs() {
-  prefs.begin("senergy_3d", true);
+  prefs.begin("senergy_se4k", true);
   wifiSsid = prefs.getString("ssid", DEFAULT_SSID);
   wifiPass = prefs.getString("pass", DEFAULT_PASS);
-  iotIpStr = prefs.getString("iot_ip", DEFAULT_IOT_IP);
   if (wifiSsid.length() == 0) wifiSsid = DEFAULT_SSID;
   if (wifiPass.length() == 0) wifiPass = DEFAULT_PASS;
-  if (iotIpStr.length() == 0) iotIpStr = DEFAULT_IOT_IP;
 
   chargeVolt = prefs.getFloat("chg_v", 28.0f);
   maxChargeAmp = prefs.getFloat("chg_a", 70.0f);
@@ -409,7 +320,7 @@ void loadPrefs() {
 }
 
 void saveBmsPrefs() {
-  prefs.begin("senergy_3d", false);
+  prefs.begin("senergy_se4k", false);
   prefs.putFloat("chg_v", chargeVolt);
   prefs.putFloat("chg_a", maxChargeAmp);
   prefs.putFloat("cut_v", cutOffVolt);
@@ -421,10 +332,9 @@ void saveBmsPrefs() {
 }
 
 void saveNetPrefs() {
-  prefs.begin("senergy_3d", false);
+  prefs.begin("senergy_se4k", false);
   prefs.putString("ssid", wifiSsid);
   prefs.putString("pass", wifiPass);
-  prefs.putString("iot_ip", iotIpStr);
   prefs.end();
 }
 
@@ -458,7 +368,7 @@ String buildHtml() {
 
   String html = R"rawliteral(<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Senergy 3D Flow</title>
+<title>Senergy SE 4K 3D</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#070d19;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:10px;max-width:640px;margin-inline:auto}
@@ -496,49 +406,36 @@ input,select{width:52%;background:#070d19;color:#f8fafc;border:1px solid #334155
 </style></head><body>)rawliteral";
 
   html += "<div class='top'><div><div class='top-t'>Senergy SE 4K · JK-BMS</div><div class='top-s'>" + sysMsg + "</div></div><span class='ip-tag'>" + ipNow + "</span></div>";
+  html += "<div class='scene'><div class='scene-head'><div class='state-txt'>" + batStateText + "</div><div class='src-txt'>Dongle .54 " + String(dongleOnline ? "OK" : "OFF") + " (OK:" + String(mbOkCount) + "/ERR:" + String(mbErrCount) + ")</div></div>";
 
-  html += "<div class='scene'><div class='scene-head'><div class='state-txt'>" + batStateText + "</div><div class='src-txt'>" + powerSourceLabel + " (OK:" + String(iotOkCount) + "/ERR:" + String(iotErrCount) + ")</div></div>";
-
-  // Sơ đồ 3D isometric mô phỏng ảnh mẫu
   html += R"rawliteral(<svg viewBox="0 0 420 265" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <polygon id="tile" points="210,72 340,147 210,222 80,147" fill="none" stroke="#1e3a5f" stroke-width="1"/>
-  </defs>
-  <!-- Nền lưới 3D -->
   <polygon points="210,66 355,149 210,232 65,149" fill="#0b1528" stroke="#1e293b" stroke-width="1.2"/>
   <line x1="137" y1="107" x2="282" y2="190" stroke="#162844" stroke-width="1"/>
   <line x1="282" y1="107" x2="137" y2="190" stroke="#162844" stroke-width="1"/>
 
-  <!-- Cột điện lưới bên trái -->
   <line x1="78" y1="68" x2="78" y2="152" stroke="#64748b" stroke-width="3"/>
   <line x1="64" y1="82" x2="92" y2="82" stroke="#64748b" stroke-width="2.5"/>
   <line x1="68" y1="96" x2="88" y2="96" stroke="#64748b" stroke-width="2"/>
 
-  <!-- Ngôi nhà 3D ở giữa -->
   <polygon points="150,122 210,88 270,122 270,172 210,206 150,172" fill="#1e293b" stroke="#334155" stroke-width="1.5"/>
-  <!-- Mái nhà & dàn pin mặt trời -->
   <polygon points="142,118 210,78 278,118 210,156" fill="#0f294a" stroke="#38bdf8" stroke-width="1.5"/>
   <line x1="168" y1="103" x2="236" y2="141" stroke="#60a5fa" stroke-width="1"/>
   <line x1="190" y1="90" x2="258" y2="128" stroke="#60a5fa" stroke-width="1"/>
   <line x1="165" y1="129" x2="233" y2="91" stroke="#60a5fa" stroke-width="1"/>
-  <!-- Cửa sổ nhà -->
   <polygon points="166,144 182,153 182,167 166,158" fill="#0f172a" stroke="#475569"/>
   <polygon points="236,144 252,135 252,149 236,158" fill="#f59e0b" opacity="0.75"/>
 
-  <!-- Tủ pin lưu trữ 3D bên phải dưới -->
   <polygon points="274,154 304,137 334,154 334,196 304,213 274,196" fill="#132238" stroke="#10b981" stroke-width="1.5"/>
   <rect x="284" y="162" width="14" height="6" rx="1" fill="#34d399"/>
   <rect x="284" y="172" width="14" height="6" rx="1" fill="#34d399"/>
   <circle cx="322" cy="164" r="3" fill="#34d399"/>
 
-  <!-- Đường dây điện chạy năng lượng -->
   <path d="M210,118 L210,145" class="flow-pv"/>
   <path d="M78,152 L115,173 L165,145" class="flow-grid"/>
   <path d="M245,172 L274,172" class="flow-bat"/>
   <path d="M270,148 L335,112" class="flow-load"/>
 )rawliteral";
 
-  // Số liệu hiển thị quanh mô hình 3D
   html += "<text x='210' y='36' text-anchor='middle' class='metric-big'>" + String(pvW) + " <tspan font-size='12'>W</tspan></text>";
   html += "<text x='210' y='50' text-anchor='middle' class='metric-sub' fill='#facc15'>MẶT TRỜI</text>";
 
@@ -552,14 +449,12 @@ input,select{width:52%;background:#070d19;color:#f8fafc;border:1px solid #334155
   html += "<text x='304' y='253' text-anchor='middle' class='metric-sub' fill='#34d399'>PIN · " + String(jkVolt, 1) + "V · " + String(jkCurr, 1) + "A</text>";
   html += "</svg></div>";
 
-  // Thanh trạng thái nhanh BMS UART (16/17), CAN (5/4), Lịch xả
   html += "<div class='mini-bar'>";
   html += "<div class='m-box'><div class='k'>JK-BMS 16/17</div><div class='v'>" + String(bmsUartOnline ? "OK" : "WAIT") + " (" + String(bmsUartRxBytes) + "B)</div></div>";
   html += "<div class='m-box'><div class='k'>CAN 5/4</div><div class='v'>" + String(bmsCanOnline ? "OK" : "WAIT") + " (R:" + String(canRxCount) + "/T:" + String(canTxCount) + ")</div></div>";
   html += "<div class='m-box'><div class='k'>Lịch xả hiện tại</div><div class='v'>" + String(activeDisLimitW) + " W</div></div>";
   html += "</div>";
 
-  // Form sạc/xả & lịch xả
   html += "<div class='card'><div class='card-h'>Cài đặt Pin &amp; Lịch xả (7h–16h / 16h–7h)</div><form method='POST' action='/save_bms'>";
   html += "<div class='row'><label>Áp sạc đầy (V)</label><input name='chg_v' value='" + String(chargeVolt, 1) + "'></div>";
   html += "<div class='row'><label>Dòng sạc tối đa (A)</label><input name='chg_a' value='" + String(maxChargeAmp, 1) + "'></div>";
@@ -570,12 +465,10 @@ input,select{width:52%;background:#070d19;color:#f8fafc;border:1px solid #334155
   html += "<div class='row'><label>Tự theo khung giờ</label><select name='sch_en'><option value='1'" + String(autoScheduleEn ? " selected" : "") + ">Bật</option><option value='0'" + String(!autoScheduleEn ? " selected" : "") + ">Tắt</option></select></div>";
   html += "<button class='btn btn-g' type='submit'>Lưu &amp; Gửi CAN</button></form></div>";
 
-  // Form IP IoT & Wi-Fi
-  html += "<div class='card'><div class='card-h'>IP Bên IoT &amp; Wi-Fi</div><form method='POST' action='/save_net'>";
-  html += "<div class='row'><label>IP Bên IoT</label><input name='iot_ip' value='" + iotIpStr + "'></div>";
+  html += "<div class='card'><div class='card-h'>Wi-Fi</div><form method='POST' action='/save_net'>";
   html += "<div class='row'><label>Wi-Fi SSID</label><input name='ssid' value='" + wifiSsid + "'></div>";
   html += "<div class='row'><label>Wi-Fi Pass</label><input type='password' name='pass' value='" + wifiPass + "'></div>";
-  html += "<button class='btn btn-b' type='submit'>Lưu IP IoT &amp; Wi-Fi</button></form></div>";
+  html += "<button class='btn btn-b' type='submit'>Lưu Wi-Fi</button></form></div>";
 
   html += "<div class='foot'>OTA: <a href='/update'>/update</a> · Tự làm mới 3s</div>";
   html += "<script>setInterval(function(){var a=document.activeElement;if(a&&a.tagName!=='INPUT'&&a.tagName!=='SELECT')location.reload();},3000);</script></body></html>";
@@ -604,13 +497,11 @@ void handleSaveBms() {
 }
 
 void handleSaveNet() {
-  if (server.hasArg("iot_ip")) iotIpStr = server.arg("iot_ip");
   if (server.hasArg("ssid")) wifiSsid = server.arg("ssid");
   if (server.hasArg("pass")) wifiPass = server.arg("pass");
-  iotIpStr.trim();
   saveNetPrefs();
   setupNetwork();
-  pollPowerMetrics();
+  pollSenergyPower();
   server.sendHeader("Location", "/");
   server.send(302, "text/plain", "");
 }
@@ -650,7 +541,7 @@ void setup() {
   updateDischargeSchedule();
   sendJkBmsCanFrames();
   requestJkBmsUartPoll();
-  pollPowerMetrics();
+  pollSenergyPower();
 
   server.on("/", handleRoot);
   server.on("/save_bms", HTTP_POST, handleSaveBms);
@@ -673,7 +564,7 @@ void loop() {
 
   if (millis() - lastPollMs >= 4000) {
     lastPollMs = millis();
-    pollPowerMetrics();
+    pollSenergyPower();
     updateDischargeSchedule();
   }
   if (millis() - lastBmsReqMs >= 2000) {
