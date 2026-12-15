@@ -6,15 +6,15 @@
 #include <Update.h>
 #include <math.h>
 
-// ===== ĐIỀN TÊN VÀ MẬT KHẨU WI-FI NHÀ TẠI ĐÂY NẾU MUỐN NẠP CỨNG =====
-static const char* DEFAULT_SSID = "TUAN BIEN";
-static const char* DEFAULT_PASS = "76767676";
+// ===== CẤU HÌNH MẶC ĐỊNH =====
+static const char* DEFAULT_SSID = "";
+static const char* DEFAULT_PASS = "";
 
 static const char* AP_SSID = "Senergy_Setup";
 static const char* AP_PASS = "12345678";
 
 static const IPAddress STATIC_IP(192, 168, 1, 68);
-static const IPAddress STATIC_GW(192, 168, 1, 2);
+static const IPAddress STATIC_GW(192, 168, 1, 1);
 static const IPAddress STATIC_SN(255, 255, 255, 0);
 static const IPAddress STATIC_DNS(8, 8, 8, 8);
 
@@ -37,9 +37,9 @@ String pvRegStr = "AUTO";
 String gridRegStr = "AUTO";
 String loadRegStr = "AUTO";
 
-int pwrScaleMode = 0;
-int gridSignedMode = 0;
-int rxPullupMode = 1;
+int pwrScaleMode = 0;        // 0: AUTO, 1: x1 W, 2: x0.1 W
+int gridSignedMode = 0;      // 0: 0..65535, 1: signed 16-bit
+int rxPullupMode = 1;        // 1: INPUT_PULLUP, 0: INPUT
 uint16_t scanStartAddr = 0x1300;
 uint16_t scanCount = 64;
 
@@ -457,6 +457,11 @@ String buildHtmlPage() {
                       : ("PIN · XẢ " + String(-packPowerKw, 2) + " kW");
   String gridLabel = gridIsExport ? "LƯỚI · BÁN" : "LƯỚI · MUA";
 
+  String pvCol = (pvW > 0) ? "#22c55e" : "#475569";
+  String gridCol = (gridW > 0) ? "#f59e0b" : "#475569";
+  String loadCol = (loadW > 0) ? "#38bdf8" : "#475569";
+  String batCol = (fabs(packPowerKw) > 0.05f) ? "#22c55e" : "#475569";
+
   String cellsHtml = "<div class='cells'>";
   for (int i = 0; i < 8; i++) {
     cellsHtml += "<div class='cell'>C" + String(i + 1) + ": " + String(cellVolts[i], 3) + "V</div>";
@@ -476,9 +481,9 @@ body{margin:0;background:#070d19;color:#f1f5f9;font-family:system-ui,-apple-syst
 .pv-val{font-size:32px;font-weight:800}
 .sub{font-size:12px;color:#94a3b8}
 .flow-wrap{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:10px 0}
-.side-col{width:28%;text-align:center}
+.side-col{width:27%;text-align:center}
 .side-val{font-size:22px;font-weight:800}
-.center-3d{width:44%;text-align:center;background:radial-gradient(circle at center,rgba(34,197,94,.14),transparent 70%);border:1px solid rgba(56,189,248,.22);border-radius:16px;padding:8px}
+.center-3d{width:46%;text-align:center;background:radial-gradient(circle at center,rgba(14,165,233,.16),rgba(15,23,42,.2) 72%);border:1px solid rgba(56,189,248,.25);border-radius:16px;padding:8px}
 .soc-big{font-size:28px;font-weight:800;color:#22c55e;margin-top:2px}
 .badges{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:10px}
 .badge{background:#111827;border:1px solid #334155;border-radius:10px;padding:5px 9px;font-size:11px;font-weight:600}
@@ -507,16 +512,18 @@ button{width:100%;border:none;border-radius:11px;padding:11px;font-weight:700;fo
   h += "<div class='flow-wrap'>";
   h += "<div class='side-col'><div class='side-val'>" + String(gridW) + " W</div><div class='sub'>" + gridLabel + " (" + gridRegStr + ")</div></div>";
 
+  // Giao diện 3D kiểu khối đẳng cự (isometric box)
   h += "<div class='center-3d'>";
-  h += "<svg viewBox='0 0 160 90' width='100%' height='74'>";
-  h += "<polygon points='80,10 135,34 80,58 25,34' fill='none' stroke='#38bdf8' stroke-width='1.5' stroke-dasharray='3,3'/>";
-  h += "<polygon points='55,30 105,30 105,64 55,64' fill='#1e293b' stroke='#60a5fa' stroke-width='2'/>";
-  h += "<polygon points='55,30 80,20 105,30 80,40' fill='#2563eb' opacity='0.65'/>";
-  h += "<circle cx='80' cy='48' r='6' fill='" + String(pvW > 0 ? "#22c55e" : "#64748b") + "'/>";
-  h += "<line x1='80' y1='10' x2='80' y2='28' stroke='" + String(pvW > 0 ? "#22c55e" : "#475569") + "' stroke-width='2.5'/>";
-  h += "<line x1='55' y1='47' x2='22' y2='47' stroke='" + String(gridW > 0 ? "#f59e0b" : "#475569") + "' stroke-width='2' stroke-dasharray='2,2'/>";
-  h += "<line x1='105' y1='47' x2='138' y2='47' stroke='" + String(loadW > 0 ? "#38bdf8" : "#475569") + "' stroke-width='2' stroke-dasharray='2,2'/>";
-  h += "<line x1='80' y1='64' x2='80' y2='84' stroke='" + String(fabs(packPowerKw) > 0.05f ? "#22c55e" : "#475569") + "' stroke-width='2.5'/>";
+  h += "<svg viewBox='0 0 180 105' width='100%' height='86'>";
+  h += "<polygon points='90,14 146,38 90,62 34,38' fill='rgba(56,189,248,.08)' stroke='#38bdf8' stroke-width='1.2'/>";
+  h += "<polygon points='62,36 90,24 118,36 90,48' fill='#3b82f6' stroke='#93c5fd' stroke-width='1.5'/>";
+  h += "<polygon points='62,36 90,48 90,78 62,66' fill='#1d4ed8' stroke='#60a5fa' stroke-width='1.5'/>";
+  h += "<polygon points='118,36 90,48 90,78 118,66' fill='#0f172a' stroke='#38bdf8' stroke-width='1.5'/>";
+  h += "<circle cx='90' cy='58' r='5' fill='" + String(pvW > 0 ? "#4ade80" : "#94a3b8") + "'/>";
+  h += "<polyline points='90,10 90,24' fill='none' stroke='" + pvCol + "' stroke-width='2.5'/>";
+  h += "<polyline points='16,44 34,44 62,56' fill='none' stroke='" + gridCol + "' stroke-width='2.2' stroke-dasharray='3,2'/>";
+  h += "<polyline points='118,56 146,44 164,44' fill='none' stroke='" + loadCol + "' stroke-width='2.2' stroke-dasharray='3,2'/>";
+  h += "<polyline points='90,78 90,98' fill='none' stroke='" + batCol + "' stroke-width='2.5'/>";
   h += "</svg>";
   h += "<div class='soc-big'>" + String(packSoc, 0) + "%</div>";
   h += "<div class='sub' style='color:#4ade80;font-weight:700'>" + pwrBadge + "</div>";
@@ -581,7 +588,7 @@ button{width:100%;border:none;border-radius:11px;padding:11px;font-weight:700;fo
   h += "<button class='btn-slate' type='submit'>Lưu & Kết nối Wi-Fi</button></form>";
   h += "<p class='sub' style='text-align:center'>OTA Firmware: <a style='color:#38bdf8' href='/update'>/update</a></p></div>";
 
-  h += "</body></html>";
+  h += "<script>setInterval(function(){if(document.activeElement.tagName!=='INPUT'&&document.activeElement.tagName!=='SELECT'){location.reload();}},3000);</script></body></html>";
   return h;
 }
 
