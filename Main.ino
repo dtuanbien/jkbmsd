@@ -5,7 +5,7 @@
 #include <time.h>
 #include "driver/twai.h"
 
-// ===== CẤU HÌNH MẠNG, DONGLE SE4K, JK-BMS (16/17) & CAN (5/4) =====
+// ===== GIỮ NGUYÊN PHẦN CỨNG & MẠNG =====
 static const char* DEFAULT_SSID = "TUAN BIEN";
 static const char* DEFAULT_PASS = "76767676";
 
@@ -13,10 +13,6 @@ static const IPAddress STATIC_IP(192, 168, 1, 2);
 static const IPAddress STATIC_GW(192, 168, 1, 1);
 static const IPAddress STATIC_SN(255, 255, 255, 0);
 static const IPAddress STATIC_DNS(8, 8, 8, 8);
-
-static const IPAddress DONGLE_IP(192, 168, 1, 54);
-static const uint16_t DONGLE_PORT = 502;
-static const uint8_t MODBUS_UNIT_ID = 1;
 
 static const char* AP_SSID = "Senergy_Setup";
 static const char* AP_PASS = "12345678";
@@ -62,11 +58,6 @@ float jkCurr = 0.0f;
 int jkSoc = 0;
 bool hasBmsData = false;
 
-// Công suất Senergy SE 4K qua Dongle Modbus TCP (.54)
-uint32_t mbReqCount = 0;
-uint32_t mbOkCount = 0;
-uint32_t mbErrCount = 0;
-bool dongleOnline = false;
 int pvW = 0;
 int gridW = 0;
 int loadW = 0;
@@ -74,90 +65,6 @@ String sysMsg = "Khởi động";
 
 static uint8_t uartBuf[512];
 static size_t uartBufLen = 0;
-
-int16_t scalePowerW(uint16_t raw) {
-  int16_t s = (int16_t)raw;
-  if (abs((int)s) > 6000) return (int16_t)(s / 10);
-  return s;
-}
-
-bool readDongleRegOnce(uint16_t regAddr, uint16_t count, uint16_t* outRegs) {
-  if (count == 0 || count > 8 || WiFi.status() != WL_CONNECTED) return false;
-  WiFiClient client;
-  client.setTimeout(1500);
-  if (!client.connect(DONGLE_IP, DONGLE_PORT, 1500)) {
-    client.stop();
-    return false;
-  }
-
-  static uint16_t tid = 1;
-  uint16_t id = tid++;
-  uint8_t req[12] = {
-    (uint8_t)(id >> 8), (uint8_t)(id & 0xFF), 0x00, 0x00, 0x00, 0x06,
-    MODBUS_UNIT_ID, 0x03,
-    (uint8_t)(regAddr >> 8), (uint8_t)(regAddr & 0xFF),
-    (uint8_t)(count >> 8), (uint8_t)(count & 0xFF)
-  };
-  if (client.write(req, 12) != 12) {
-    client.stop();
-    return false;
-  }
-
-  size_t expectedLen = 9 + (size_t)count * 2;
-  uint8_t resp[64];
-  size_t got = 0;
-  uint32_t t0 = millis();
-  while (millis() - t0 < 1500) {
-    while (client.available() && got < sizeof(resp)) resp[got++] = (uint8_t)client.read();
-    if (got >= 9 && (resp[7] & 0x80)) {
-      client.stop();
-      return false;
-    }
-    if (got >= expectedLen) break;
-    delay(5);
-  }
-  client.stop();
-  if (got < expectedLen) return false;
-
-  for (uint16_t i = 0; i < count; i++) {
-    outRegs[i] = ((uint16_t)resp[9 + i * 2] << 8) | resp[10 + i * 2];
-  }
-  return true;
-}
-
-bool readDongleReg(uint16_t regAddr, uint16_t* outVal) {
-  uint16_t v = 0;
-  for (int k = 0; k < 2; k++) {
-    if (readDongleRegOnce(regAddr, 1, &v)) {
-      *outVal = v;
-      return true;
-    }
-    delay(80);
-  }
-  return false;
-}
-
-void pollSenergyPower() {
-  mbReqCount++;
-  uint16_t rPv = 0, rGrid = 0, rLoad = 0;
-  bool okPv = readDongleReg(0x1327, &rPv);
-  delay(60);
-  bool okGrid = readDongleReg(0x1333, &rGrid);
-  delay(60);
-  bool okLoad = readDongleReg(0x1337, &rLoad);
-
-  if (okPv) pvW = scalePowerW(rPv);
-  if (okGrid) gridW = scalePowerW(rGrid);
-  if (okLoad) loadW = scalePowerW(rLoad);
-
-  if (okPv || okGrid || okLoad) {
-    dongleOnline = true;
-    mbOkCount++;
-  } else {
-    dongleOnline = false;
-    mbErrCount++;
-  }
-}
 
 void initJkBmsUart() {
   Serial2.begin(BMS_BAUD, SERIAL_8N1, BMS_RX_PIN, BMS_TX_PIN);
@@ -176,8 +83,9 @@ void parseJkBmsFrame(const uint8_t* f, size_t len) {
   for (size_t i = 0; i + 4 < len; i++) {
     if (f[i] == 0x79) {
       uint16_t rawV = ((uint16_t)f[i + 1] << 8) | f[i + 2];
-      if (rawV > 1000 && rawV < 10000) {
-        jkVolt = rawV / 100.0f;
+      float v = rawV / 100.0f;
+      if (v >= 18.0f && v <= 36.0f) {
+        jkVolt = v;
         hasBmsData = true;
       }
     } else if (f[i] == 0x80) {
@@ -216,7 +124,9 @@ void pollJkBmsUart() {
       uartBufLen = 0;
     }
   }
-  if (lastBmsUartMs == 0 || (millis() - lastBmsUartMs > 10000)) bmsUartOnline = false;
+  if (lastBmsUartMs == 0 || (millis() - lastBmsUartMs > 10000)) {
+    bmsUartOnline = false;
+  }
 }
 
 void initCanBus() {
@@ -226,6 +136,7 @@ void initCanBus() {
   canDriverOk = (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK && twai_start() == ESP_OK);
 }
 
+// Giữ đúng 2 khung 0x351 và 0x380 như bản chạy mượt trước đó
 void sendJkBmsCanFrames() {
   if (!canDriverOk) return;
   twai_status_info_t st;
@@ -280,12 +191,17 @@ void pollCanFrames() {
     } else if (rx.identifier == 0x356 && rx.data_length_code >= 4) {
       uint16_t uV = (uint16_t)rx.data[0] | ((uint16_t)rx.data[1] << 8);
       int16_t sI = (int16_t)((uint16_t)rx.data[2] | ((uint16_t)rx.data[3] << 8));
-      jkVolt = uV / 100.0f;
-      jkCurr = sI / 10.0f;
-      hasBmsData = true;
+      float v = uV / 100.0f;
+      if (v >= 18.0f && v <= 36.0f) {
+        jkVolt = v;
+        jkCurr = sI / 10.0f;
+        hasBmsData = true;
+      }
     }
   }
-  if (lastCanRxMs == 0 || (millis() - lastCanRxMs > 8000)) bmsCanOnline = false;
+  if (lastCanRxMs == 0 || (millis() - lastCanRxMs > 8000)) {
+    bmsCanOnline = false;
+  }
 }
 
 void updateDischargeSchedule() {
@@ -303,7 +219,7 @@ void updateDischargeSchedule() {
 }
 
 void loadPrefs() {
-  prefs.begin("senergy_se4k", true);
+  prefs.begin("senergy_keep", true);
   wifiSsid = prefs.getString("ssid", DEFAULT_SSID);
   wifiPass = prefs.getString("pass", DEFAULT_PASS);
   if (wifiSsid.length() == 0) wifiSsid = DEFAULT_SSID;
@@ -320,7 +236,7 @@ void loadPrefs() {
 }
 
 void saveBmsPrefs() {
-  prefs.begin("senergy_se4k", false);
+  prefs.begin("senergy_keep", false);
   prefs.putFloat("chg_v", chargeVolt);
   prefs.putFloat("chg_a", maxChargeAmp);
   prefs.putFloat("cut_v", cutOffVolt);
@@ -332,7 +248,7 @@ void saveBmsPrefs() {
 }
 
 void saveNetPrefs() {
-  prefs.begin("senergy_se4k", false);
+  prefs.begin("senergy_keep", false);
   prefs.putString("ssid", wifiSsid);
   prefs.putString("pass", wifiPass);
   prefs.end();
@@ -362,13 +278,13 @@ void setupNetwork() {
 String buildHtml() {
   String ipNow = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
   float batKw = hasBmsData ? ((jkVolt * jkCurr) / 1000.0f) : 0.0f;
-  String batStateText = !hasBmsData ? "Chờ BMS" : (jkCurr > 0.3f ? ("Sạc " + String(fabs(batKw), 2) + " kW") : (jkCurr < -0.3f ? ("Xả " + String(fabs(batKw), 2) + " kW") : "Ổn định"));
+  String batStateText = !hasBmsData ? "Chờ BMS" : (jkCurr > 0.3f ? ("Sạc " + String(fabs(batKw), 2) + " kW") : (jkCurr < -0.3f ? ("Xả " + String(fabs(batKw), 2) + " kW") : "Pin 8S"));
   String gridLabel = (gridW >= 0) ? "LƯỚI · BÁN" : "LƯỚI · MUA";
   int gridAbs = abs(gridW);
 
   String html = R"rawliteral(<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Senergy SE 4K 3D</title>
+<title>Senergy 3D</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#070d19;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:10px;max-width:640px;margin-inline:auto}
@@ -406,7 +322,7 @@ input,select{width:52%;background:#070d19;color:#f8fafc;border:1px solid #334155
 </style></head><body>)rawliteral";
 
   html += "<div class='top'><div><div class='top-t'>Senergy SE 4K · JK-BMS</div><div class='top-s'>" + sysMsg + "</div></div><span class='ip-tag'>" + ipNow + "</span></div>";
-  html += "<div class='scene'><div class='scene-head'><div class='state-txt'>" + batStateText + "</div><div class='src-txt'>Dongle .54 " + String(dongleOnline ? "OK" : "OFF") + " (OK:" + String(mbOkCount) + "/ERR:" + String(mbErrCount) + ")</div></div>";
+  html += "<div class='scene'><div class='scene-head'><div class='state-txt'>" + batStateText + "</div><div class='src-txt'>CAN 5/4 · BMS 16/17</div></div>";
 
   html += R"rawliteral(<svg viewBox="0 0 420 265" xmlns="http://www.w3.org/2000/svg">
   <polygon points="210,66 355,149 210,232 65,149" fill="#0b1528" stroke="#1e293b" stroke-width="1.2"/>
@@ -445,13 +361,13 @@ input,select{width:52%;background:#070d19;color:#f8fafc;border:1px solid #334155
   html += "<text x='360' y='100' text-anchor='middle' class='metric-big'>" + String(loadW) + " <tspan font-size='12'>W</tspan></text>";
   html += "<text x='360' y='114' text-anchor='middle' class='metric-sub' fill='#fb7185'>TẢI</text>";
 
-  html += "<text x='304' y='238' text-anchor='middle' class='soc-big'>" + String(jkSoc) + "<tspan font-size='13'>%</tspan></text>";
+  html += "<text x='304' y='238' text-anchor='middle' class='soc-big'>" + (hasBmsData ? (String(jkSoc) + "<tspan font-size='13'>%</tspan>") : "--") + "</text>";
   html += "<text x='304' y='253' text-anchor='middle' class='metric-sub' fill='#34d399'>PIN · " + String(jkVolt, 1) + "V · " + String(jkCurr, 1) + "A</text>";
   html += "</svg></div>";
 
   html += "<div class='mini-bar'>";
   html += "<div class='m-box'><div class='k'>JK-BMS 16/17</div><div class='v'>" + String(bmsUartOnline ? "OK" : "WAIT") + " (" + String(bmsUartRxBytes) + "B)</div></div>";
-  html += "<div class='m-box'><div class='k'>CAN 5/4</div><div class='v'>" + String(bmsCanOnline ? "OK" : "WAIT") + " (R:" + String(canRxCount) + "/T:" + String(canTxCount) + ")</div></div>";
+  html += "<div class='m-box'><div class='k'>CAN 5/4</div><div class='v'>R:" + String(canRxCount) + "/T:" + String(canTxCount) + "</div></div>";
   html += "<div class='m-box'><div class='k'>Lịch xả hiện tại</div><div class='v'>" + String(activeDisLimitW) + " W</div></div>";
   html += "</div>";
 
@@ -501,7 +417,6 @@ void handleSaveNet() {
   if (server.hasArg("pass")) wifiPass = server.arg("pass");
   saveNetPrefs();
   setupNetwork();
-  pollSenergyPower();
   server.sendHeader("Location", "/");
   server.send(302, "text/plain", "");
 }
@@ -541,7 +456,6 @@ void setup() {
   updateDischargeSchedule();
   sendJkBmsCanFrames();
   requestJkBmsUartPoll();
-  pollSenergyPower();
 
   server.on("/", handleRoot);
   server.on("/save_bms", HTTP_POST, handleSaveBms);
@@ -553,7 +467,7 @@ void setup() {
   server.begin();
 }
 
-uint32_t lastPollMs = 0;
+uint32_t lastSchedMs = 0;
 uint32_t lastCanSendMs = 0;
 uint32_t lastBmsReqMs = 0;
 
@@ -562,9 +476,8 @@ void loop() {
   pollJkBmsUart();
   pollCanFrames();
 
-  if (millis() - lastPollMs >= 4000) {
-    lastPollMs = millis();
-    pollSenergyPower();
+  if (millis() - lastSchedMs >= 4000) {
+    lastSchedMs = millis();
     updateDischargeSchedule();
   }
   if (millis() - lastBmsReqMs >= 2000) {
