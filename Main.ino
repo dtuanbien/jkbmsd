@@ -10,7 +10,7 @@ static const char* DEFAULT_SSID = "YOUR_WIFI_SSID";
 static const char* DEFAULT_PASS = "YOUR_WIFI_PASS";
 
 static const IPAddress STATIC_IP(192, 168, 1, 68);
-static const IPAddress STATIC_GW(192, 168, 1, 1);
+static const IPAddress STATIC_GW(192, 168, 1, 2);
 static const IPAddress STATIC_SN(255, 255, 255, 0);
 static const IPAddress STATIC_DNS(8, 8, 8, 8);
 
