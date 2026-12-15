@@ -5,7 +5,7 @@
 #include <time.h>
 #include "driver/twai.h"
 
-// ===== CẤU HÌNH MẠNG, DONGLE & CAN BMS =====
+// ===== CẤU HÌNH MẠNG, DONGLE & CAN =====
 static const char* DEFAULT_SSID = "TUAN BIEN";
 static const char* DEFAULT_PASS = "76767676";
 
@@ -26,12 +26,11 @@ static const gpio_num_t CAN_RX_PIN = GPIO_NUM_4;
 
 Preferences prefs;
 WebServer server(80);
-WiFiClient tcpClient;
 
 String wifiSsid = "";
 String wifiPass = "";
 
-// Thông số sạc / xả & lịch xả (lưu Flash)
+// Cấu hình sạc / xả & lịch xả (lưu Flash)
 float chargeVolt = 28.0f;
 float maxChargeAmp = 70.0f;
 float cutOffVolt = 24.0f;
@@ -46,6 +45,7 @@ bool canDriverOk = false;
 bool bmsCanOnline = false;
 uint32_t canRxCount = 0;
 uint32_t canTxCount = 0;
+uint32_t lastCanRxMs = 0;
 float bmsVolt = 27.0f;
 float bmsCurr = 0.0f;
 int bmsSoc = 56;
@@ -68,21 +68,15 @@ int16_t scalePowerW(uint16_t raw) {
   return s;
 }
 
-bool readDongleBlock(uint16_t startReg, uint16_t count, uint16_t* outRegs) {
-  if (count == 0 || count > 64) return false;
-  if (WiFi.status() != WL_CONNECTED) return false;
+bool readDongleRegOnce(uint16_t regAddr, uint16_t count, uint16_t* outRegs) {
+  if (count == 0 || count > 8 || WiFi.status() != WL_CONNECTED) return false;
 
-  tcpReqCount++;
-  if (!tcpClient.connected()) {
-    tcpClient.stop();
-    if (!tcpClient.connect(DONGLE_IP, DONGLE_PORT, 1500)) {
-      tcpErrCount++;
-      dongleOnline = false;
-      return false;
-    }
+  WiFiClient client;
+  client.setTimeout(1500);
+  if (!client.connect(DONGLE_IP, DONGLE_PORT, 1500)) {
+    client.stop();
+    return false;
   }
-
-  while (tcpClient.available()) tcpClient.read();
 
   static uint16_t transId = 1;
   uint16_t tid = transId++;
@@ -95,57 +89,73 @@ bool readDongleBlock(uint16_t startReg, uint16_t count, uint16_t* outRegs) {
   req[5] = 0x06;
   req[6] = MODBUS_UNIT_ID;
   req[7] = 0x03;
-  req[8] = (uint8_t)(startReg >> 8);
-  req[9] = (uint8_t)(startReg & 0xFF);
+  req[8] = (uint8_t)(regAddr >> 8);
+  req[9] = (uint8_t)(regAddr & 0xFF);
   req[10] = (uint8_t)(count >> 8);
   req[11] = (uint8_t)(count & 0xFF);
 
-  if (tcpClient.write(req, 12) != 12) {
-    tcpErrCount++;
-    tcpClient.stop();
-    dongleOnline = false;
+  if (client.write(req, 12) != 12) {
+    client.stop();
     return false;
   }
 
   size_t expectedLen = 9 + (size_t)count * 2;
-  uint8_t resp[260];
+  uint8_t resp[64];
   size_t got = 0;
   uint32_t t0 = millis();
 
-  while (millis() - t0 < 1200) {
-    while (tcpClient.available() && got < sizeof(resp)) {
-      resp[got++] = (uint8_t)tcpClient.read();
+  while (millis() - t0 < 1500) {
+    while (client.available() && got < sizeof(resp)) {
+      resp[got++] = (uint8_t)client.read();
     }
     if (got >= 9 && (resp[7] & 0x80)) {
-      tcpErrCount++;
+      client.stop();
       return false;
     }
     if (got >= expectedLen) break;
-    delay(2);
+    delay(5);
   }
 
-  if (got < expectedLen) {
-    tcpErrCount++;
-    tcpClient.stop();
-    dongleOnline = false;
-    return false;
-  }
+  client.stop();
+  if (got < expectedLen) return false;
 
   for (uint16_t i = 0; i < count; i++) {
     outRegs[i] = ((uint16_t)resp[9 + i * 2] << 8) | resp[10 + i * 2];
   }
-  tcpOkCount++;
-  dongleOnline = true;
   return true;
 }
 
-void pollDongle() {
-  uint16_t buf[64] = {0};
-  if (!readDongleBlock(0x1300, 64, buf)) return;
+bool readDongleReg(uint16_t regAddr, uint16_t* outVal) {
+  tcpReqCount++;
+  uint16_t v = 0;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (readDongleRegOnce(regAddr, 1, &v)) {
+      *outVal = v;
+      tcpOkCount++;
+      dongleOnline = true;
+      return true;
+    }
+    delay(120);
+  }
+  tcpErrCount++;
+  return false;
+}
 
-  pvW = scalePowerW(buf[0x1327 - 0x1300]);
-  gridW = scalePowerW(buf[0x1333 - 0x1300]);
-  loadW = scalePowerW(buf[0x1337 - 0x1300]);
+void pollDongle() {
+  uint16_t rPv = 0, rGrid = 0, rLoad = 0;
+  bool okPv = readDongleReg(0x1327, &rPv);
+  delay(120);
+  bool okGrid = readDongleReg(0x1333, &rGrid);
+  delay(120);
+  bool okLoad = readDongleReg(0x1337, &rLoad);
+
+  if (okPv) pvW = scalePowerW(rPv);
+  if (okGrid) gridW = scalePowerW(rGrid);
+  if (okLoad) loadW = scalePowerW(rLoad);
+
+  if (!okPv && !okGrid && !okLoad && tcpOkCount == 0) {
+    dongleOnline = false;
+  }
 }
 
 void initCanBus() {
@@ -153,11 +163,7 @@ void initCanBus() {
   twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
-  if (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK && twai_start() == ESP_OK) {
-    canDriverOk = true;
-  } else {
-    canDriverOk = false;
-  }
+  canDriverOk = (twai_driver_install(&g_config, &t_config, &f_config) == ESP_OK && twai_start() == ESP_OK);
 }
 
 void sendBmsLimitsCan() {
@@ -198,12 +204,11 @@ void sendBmsLimitsCan() {
 
 void pollCanFrames() {
   if (!canDriverOk) return;
-  static uint32_t lastRxMs = 0;
   twai_message_t rx;
 
   while (twai_receive(&rx, 0) == ESP_OK) {
     canRxCount++;
-    lastRxMs = millis();
+    lastCanRxMs = millis();
     bmsCanOnline = true;
 
     if (rx.identifier == 0x355 && rx.data_length_code >= 2) {
@@ -217,7 +222,7 @@ void pollCanFrames() {
     }
   }
 
-  if (millis() - lastRxMs > 8000) {
+  if (millis() - lastCanRxMs > 8000) {
     bmsCanOnline = false;
   }
 }
@@ -230,7 +235,7 @@ void updateDischargeSchedule() {
 
   struct tm timeinfo;
   if (!getLocalTime(&timeinfo, 50)) {
-    activeDisLimitW = schedDayW;
+    activeDisLimitW = schedNightW;
     return;
   }
 
@@ -303,7 +308,7 @@ String buildHtml() {
 
   String h = R"rawliteral(<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>3D Senergy Dongle &amp; JK-BMS</title>
+<title>3D Senergy Dongle &amp; CAN BMS</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#070d19;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:12px}
@@ -333,7 +338,7 @@ button{width:100%;border:none;border-radius:11px;padding:11px;font-weight:700;fo
 .mono{background:#070b14;border:1px solid #1e293b;border-radius:10px;padding:9px;font-family:monospace;font-size:12px;color:#cbd5e1}
 </style></head><body>)rawliteral";
 
-  h += "<div class='card'><div class='top'><b>3D Dongle 192.168.1.54 &amp; BMS</b><span class='pill'>" + ipNow + "</span></div>";
+  h += "<div class='card'><div class='top'><b>3D Dongle 192.168.1.54 &amp; CAN BMS</b><span class='pill'>" + ipNow + "</span></div>";
   h += "<div class='mono'>" + opStatus + "<br>Dongle TCP REQ:" + String(tcpReqCount) + " OK:" + String(tcpOkCount) + " ERR:" + String(tcpErrCount) + " (" + String(dongleOnline ? "ONLINE" : "WAIT") + ")<br>CAN RX:" + String(canRxCount) + " TX:" + String(canTxCount) + " | " + String(bmsCanOnline ? "BMS OK" : "BMS WAIT") + "</div>";
 
   h += "<div class='iso-stage'><div class='iso-grid'>";
@@ -349,7 +354,7 @@ button{width:100%;border:none;border-radius:11px;padding:11px;font-weight:700;fo
   h += "<div class='box'><div class='sub'>Tải</div><div class='val'>" + String(loadW) + " W</div></div>";
   h += "</div></div>";
 
-  h += "<div class='card'><b>Cài đặt Sạc / Xả &amp; Lịch xả qua BMS</b>";
+  h += "<div class='card'><b>Cài đặt Sạc / Xả &amp; Lịch xả qua CAN BMS</b>";
   h += "<form method='POST' action='/save_bms_can'>";
   h += "<div class='row'><label>Áp sạc đầy (V)</label><input name='chg_v' value='" + String(chargeVolt, 1) + "'></div>";
   h += "<div class='row'><label>Dòng sạc tối đa (A)</label><input name='chg_a' value='" + String(maxChargeAmp, 1) + "'></div>";
@@ -452,7 +457,7 @@ void loop() {
   server.handleClient();
   pollCanFrames();
 
-  if (millis() - lastPollMs >= 2500) {
+  if (millis() - lastPollMs >= 5000) {
     lastPollMs = millis();
     pollDongle();
     updateDischargeSchedule();
