@@ -7,14 +7,14 @@
 #include <math.h>
 
 // ===== CẤU HÌNH MẶC ĐỊNH =====
-static const char* DEFAULT_SSID = "";
-static const char* DEFAULT_PASS = "";
+static const char* DEFAULT_SSID = "TUAN BIEN";
+static const char* DEFAULT_PASS = "76767676";
 
 static const char* AP_SSID = "Senergy_Setup";
 static const char* AP_PASS = "12345678";
 
 static const IPAddress STATIC_IP(192, 168, 1, 68);
-static const IPAddress STATIC_GW(192, 168, 1, 1);
+static const IPAddress STATIC_GW(192, 168, 1, 2);
 static const IPAddress STATIC_SN(255, 255, 255, 0);
 static const IPAddress STATIC_DNS(8, 8, 8, 8);
 
