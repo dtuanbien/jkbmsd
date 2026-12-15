@@ -169,6 +169,12 @@ void initCanBus() {
 void sendBmsLimitsCan() {
   if (!canDriverOk) return;
 
+  twai_status_info_t st;
+  if (twai_get_status_info(&st) == ESP_OK && st.state == TWAI_STATE_BUS_OFF) {
+    twai_initiate_recovery();
+    return;
+  }
+
   uint16_t chgV10 = (uint16_t)constrain((int)(chargeVolt * 10.0f), 200, 600);
   int16_t chgA10 = (int16_t)constrain((int)(maxChargeAmp * 10.0f), 0, 2000);
   int16_t disA10 = (int16_t)constrain((int)(maxDisAmp * 10.0f), 0, 2000);
@@ -187,7 +193,9 @@ void sendBmsLimitsCan() {
   msg351.data[5] = (uint8_t)(disA10 >> 8);
   msg351.data[6] = (uint8_t)(cutV10 & 0xFF);
   msg351.data[7] = (uint8_t)(cutV10 >> 8);
-  if (twai_transmit(&msg351, pdMS_TO_TICKS(50)) == ESP_OK) canTxCount++;
+  if (twai_transmit(&msg351, pdMS_TO_TICKS(50)) == ESP_OK) {
+    canTxCount++;
+  }
 
   uint16_t disW = (uint16_t)constrain(activeDisLimitW, 0, 10000);
   twai_message_t msg380;
@@ -199,7 +207,9 @@ void sendBmsLimitsCan() {
   msg380.data[1] = (uint8_t)(disW >> 8);
   msg380.data[2] = autoScheduleEn ? 1 : 0;
   msg380.data[3] = 0;
-  if (twai_transmit(&msg380, pdMS_TO_TICKS(50)) == ESP_OK) canTxCount++;
+  if (twai_transmit(&msg380, pdMS_TO_TICKS(50)) == ESP_OK) {
+    canTxCount++;
+  }
 }
 
 void pollCanFrames() {
@@ -222,7 +232,7 @@ void pollCanFrames() {
     }
   }
 
-  if (millis() - lastCanRxMs > 8000) {
+  if (lastCanRxMs == 0 || (millis() - lastCanRxMs > 8000)) {
     bmsCanOnline = false;
   }
 }
@@ -339,7 +349,9 @@ button{width:100%;border:none;border-radius:11px;padding:11px;font-weight:700;fo
 </style></head><body>)rawliteral";
 
   h += "<div class='card'><div class='top'><b>3D Dongle 192.168.1.54 &amp; CAN BMS</b><span class='pill'>" + ipNow + "</span></div>";
-  h += "<div class='mono'>" + opStatus + "<br>Dongle TCP REQ:" + String(tcpReqCount) + " OK:" + String(tcpOkCount) + " ERR:" + String(tcpErrCount) + " (" + String(dongleOnline ? "ONLINE" : "WAIT") + ")<br>CAN RX:" + String(canRxCount) + " TX:" + String(canTxCount) + " | " + String(bmsCanOnline ? "BMS OK" : "BMS WAIT") + "</div>";
+  h += "<div class='mono'>" + opStatus +
+       "<br>Dongle TCP REQ:" + String(tcpReqCount) + " OK:" + String(tcpOkCount) + " ERR:" + String(tcpErrCount) + " (" + String(dongleOnline ? "ONLINE" : "WAIT") + ")" +
+       "<br>CAN RX:" + String(canRxCount) + " TX:" + String(canTxCount) + " | " + String(bmsCanOnline ? "BMS OK" : "BMS WAIT") + "</div>";
 
   h += "<div class='iso-stage'><div class='iso-grid'>";
   h += "<div class='cube3d pv'><div class='c-title'>Mặt trời (PV)</div><div class='c-val'>" + String(pvW) + " W</div><div class='c-sub'>Dongle .54</div></div>";
