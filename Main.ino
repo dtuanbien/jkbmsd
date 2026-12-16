@@ -9,7 +9,7 @@
 #include <time.h>
 
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "";
+const char* DEFAULT_PASS nạp76767676";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
@@ -329,8 +329,6 @@ int getActiveDischargeScheduleWatts() {
   return w1;
 }
 
-// Mode 0: dung chinh xac dong max_discharge_a (nhap 10A -> dung 10.0A)
-// Mode 1: tinh theo lich W / V_pin, gioi han toi da khong vuot qua max_discharge_a
 float getEffectiveDischargeAmps() {
   float setA = (cfg.max_discharge_a > 0.0f) ? cfg.max_discharge_a : 0.0f;
   if (cfg.discharge_mode == 0) {
@@ -625,7 +623,7 @@ String buildHtmlPage() {
   h += "<title>Senergy 4k</title><style>";
   h += ":root{--bg:#0b111e;--card:#131c2e;--border:#1f2d47;--text:#eef3fb;--muted:#8a9bb8;--green:#10b981;--amber:#f59e0b;--blue:#38bdf8}";
   h += "*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}";
-  h += "body{background:var(--bg);color:var(--text);padding:12px 12px 78px;max-width:540px;margin:0 auto}";
+  h += "body{background:var(--bg);color:var(--text);padding:12px 12px 82px;max-width:540px;margin:0 auto}";
   h += ".topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}";
   h += ".pill{background:#162238;border:1px solid var(--border);padding:8px 14px;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}";
   h += ".pill.brand{color:#38bdf8;border-color:#26466d;background:#15253d}";
@@ -675,8 +673,9 @@ String buildHtmlPage() {
   h += "input,select{width:100%;background:#0b1220;border:1px solid var(--border);color:var(--text);padding:9px 10px;border-radius:10px;font-size:14px;font-weight:600}";
   h += ".btn{width:100%;background:var(--green);color:#04130d;border:none;padding:12px;border-radius:12px;font-size:14px;font-weight:800;margin-top:4px}";
   h += ".btn.sec{background:#1e293b;color:var(--text);border:1px solid var(--border)}";
-  h += ".nav{position:fixed;bottom:0;left:0;right:0;background:#0e1626;border-top:1px solid var(--border);display:flex;justify-content:space-around;padding:12px 0;max-width:540px;margin:0 auto}";
-  h += ".nav a{color:var(--muted);text-decoration:none;font-size:14px;font-weight:700}";
+  h += ".nav{position:fixed;bottom:0;left:0;right:0;background:#0e1626;border-top:1px solid var(--border);display:flex;justify-content:space-around;padding:12px 6px;max-width:540px;margin:0 auto;z-index:99}";
+  h += ".nav a{color:var(--text);text-decoration:none;font-size:13px;font-weight:700;padding:4px 8px;border-radius:8px;background:#162238}";
+  h += ".nav a.ota-link{color:#38bdf8;border:1px solid #26466d}";
   h += "</style></head><body>";
 
   h += "<div class='topbar'>";
@@ -788,7 +787,7 @@ String buildHtmlPage() {
   h += "<div class='form-row'><div><label>Lịch đang bật (W)</label><input id='curSchW' type='text' value='0 W' readonly></div><div><label>Dòng xả gửi CAN (A)</label><input id='curDisA' type='text' value='10.0 A' readonly></div></div>";
   h += "<button class='btn' onclick='saveSettings()'>Lưu & Gửi xuống thiết bị</button></div>";
 
-  h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-cfg'>Thiết lập</a><a href='/update'>OTA (.bin)</a></div>";
+  h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-cfg'>Thiết lập</a><a href='/update' class='ota-link'>OTA (.bin)</a></div>";
 
   h += "<script>";
   h += "var cfgLoaded=false;";
@@ -865,16 +864,29 @@ String buildUpdatePage() {
   p += "body{background:#0b111e;color:#eef3fb;font-family:sans-serif;padding:20px;max-width:480px;margin:0 auto}";
   p += ".box{background:#131c2e;border:1px solid #1f2d47;border-radius:18px;padding:18px}";
   p += "h2{margin-bottom:10px;color:#38bdf8}p{font-size:13px;color:#8a9bb8;margin-bottom:14px;line-height:1.4}";
-  p += "input[type=file]{width:100%;margin-bottom:14px;color:#eef3fb}";
+  p += "input[type=file]{width:100%;margin-bottom:14px;color:#eef3fb;background:#0b1220;padding:10px;border-radius:10px;border:1px solid #1f2d47}";
   p += ".btn{width:100%;background:#10b981;color:#04130d;border:none;padding:12px;border-radius:12px;font-size:15px;font-weight:800}";
-  p += "a{display:inline-block;margin-top:14px;color:#38bdf8;text-decoration:none;font-weight:700}";
+  p += ".prog{width:100%;background:#0b1220;border:1px solid #1f2d47;border-radius:10px;height:18px;margin-top:14px;overflow:hidden;display:none}";
+  p += ".bar{height:100%;width:0%;background:#10b981;transition:width 0.2s}";
+  p += "#st{margin-top:10px;font-size:13px;font-weight:700;color:#fbbf24}";
+  p += "a{display:inline-block;margin-top:16px;color:#38bdf8;text-decoration:none;font-weight:700}";
   p += "</style></head><body><div class='box'>";
   p += "<h2>Nạp Firmware OTA (.bin)</h2>";
-  p += "<p>Chọn file <b>.bin</b> tải từ GitHub Actions rồi bấm Nạp lên ESP32. Không rút nguồn khi đang nạp.</p>";
-  p += "<form method='POST' action='/update' enctype='multipart/form-data'>";
-  p += "<input type='file' name='firmware' accept='.bin' required>";
-  p += "<button class='btn' type='submit'>Nạp .bin lên ESP32</button>";
-  p += "</form><a href='/'>&larr; Quay lại trang chính</a></div></body></html>";
+  p += "<p>Chọn file <b>.bin</b> tải từ GitHub Actions rồi bấm Nạp lên ESP32. Không tắt nguồn khi đang nạp.</p>";
+  p += "<input type='file' id='fwFile' accept='.bin'>";
+  p += "<button class='btn' onclick='uploadFw()'>Nạp .bin lên ESP32</button>";
+  p += "<div class='prog' id='progBox'><div class='bar' id='progBar'></div></div>";
+  p += "<div id='st'></div>";
+  p += "<a href='/'>&larr; Quay lại trang chính</a></div>";
+  p += "<script>";
+  p += "function uploadFw(){var f=document.getElementById('fwFile').files[0];if(!f){alert('Hãy chọn file .bin trước!');return;}";
+  p += "var fd=new FormData();fd.append('firmware',f,f.name);";
+  p += "var x=new XMLHttpRequest();document.getElementById('progBox').style.display='block';";
+  p += "x.upload.onprogress=function(e){if(e.lengthComputable){var pct=Math.round((e.loaded/e.total)*100);document.getElementById('progBar').style.width=pct+'%';document.getElementById('st').innerText='Đang nạp: '+pct+'%';}};";
+  p += "x.onload=function(){if(x.status===200){document.getElementById('progBar').style.width='100%';document.getElementById('st').style.color='#10b981';document.getElementById('st').innerText='Nạp xong! ESP32 đang khởi động lại...';setTimeout(function(){location.href='/';},4000);}else{document.getElementById('st').style.color='#f87171';document.getElementById('st').innerText='Lỗi nạp OTA ('+x.status+')';}};";
+  p += "x.onerror=function(){document.getElementById('st').style.color='#f87171';document.getElementById('st').innerText='Mất kết nối khi đang nạp!';};";
+  p += "x.open('POST','/update',true);x.send(fd);}";
+  p += "</script></body></html>";
   return p;
 }
 
@@ -889,18 +901,20 @@ void handleUpdateGet() {
 void handleUpdateUpload() {
   HTTPUpload& upload = server.upload();
   if (upload.status == UPLOAD_FILE_START) {
-    Update.begin(UPDATE_SIZE_UNKNOWN);
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
+      Update.printError(Serial);
+    }
   } else if (upload.status == UPLOAD_FILE_WRITE) {
     if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
       Update.printError(Serial);
     }
   } else if (upload.status == UPLOAD_FILE_END) {
     if (Update.end(true)) {
-      server.send(200, "text/html", "<html><body style='background:#0b111e;color:#10b981;font-family:sans-serif;padding:24px'><h3>Nap OTA thanh cong! Dang khoi dong lai...</h3><a href='/' style='color:#38bdf8'>Ve trang chu</a></body></html>");
-      delay(800);
+      server.send(200, "text/plain", "OK");
+      delay(500);
       ESP.restart();
     } else {
-      server.send(500, "text/plain", "Nap OTA that bai!");
+      server.send(500, "text/plain", "FAIL");
     }
   }
 }
