@@ -61,7 +61,7 @@ String scanResultText = "Chưa dò";
 // Dữ liệu JK-BMS (8S 280Ah)
 float cellV[8] = {3.329, 3.331, 3.328, 3.329, 3.322, 3.329, 3.329, 3.329};
 float batVoltage = 26.6f;
-float batCurrent = 0.0f; // Dương: Sạc, Âm: Xả
+float batCurrent = 0.0f;
 float batSoc = 70.0f;
 float batTemp = 32.0f;
 bool mosCharge = true;
@@ -391,7 +391,7 @@ void sendPylonCanFrames() {
 }
 
 // ================= GIAO DIỆN WEB 3D ISOMETRIC =================
-const char INDEX_HTML[] PROGMEM = R"rawliteral(
+const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -723,7 +723,7 @@ fetchData();
 </script>
 </body>
 </html>
-)rawliteral";
+)HTMLPAGE";
 
 // ================= API HTTP HANDLERS =================
 void handleRoot() {
@@ -837,7 +837,7 @@ void setup() {
   SerialBMS.begin(115200, SERIAL_8N1, BMS_RX, BMS_TX);
   setupCan();
 
-  // IP động (DHCP) - router tự cấp địa chỉ IP
+  // IP động (DHCP)
   WiFi.mode(WIFI_STA);
   WiFi.begin(cfg.wifi_ssid.c_str(), cfg.wifi_pass.c_str());
 
