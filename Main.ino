@@ -9,7 +9,7 @@
 #include <time.h>
 
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "76767676";
+const char* DEFAULT_PASS = "";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
@@ -72,8 +72,8 @@ float batVoltage = 0.0f;
 float batCurrent = 0.0f;
 float batSoc = 0.0f;
 float batTemp = 0.0f;
-bool mosCharge = false;
-bool mosDischarge = false;
+bool mosCharge = true;
+bool mosDischarge = true;
 bool bmsOk = false;
 bool bmsCurrentFromUart = false;
 unsigned long lastBmsMs = 0;
@@ -541,9 +541,14 @@ void sendPylonCanFrames() {
   if (!canOk) return;
 
   float effDisA = getEffectiveDischargeAmps();
+  if (effDisA < 0.0f) effDisA = 0.0f;
+  if (effDisA > 150.0f) effDisA = 150.0f;
+
+  float chgLimitA = (cfg.max_charge_a > 0.0f) ? cfg.max_charge_a : 40.0f;
+  if (chgLimitA > 150.0f) chgLimitA = 150.0f;
 
   uint16_t chgV = (uint16_t)(28.4f * 10);
-  uint16_t chgA = (uint16_t)(cfg.max_charge_a * 10);
+  uint16_t chgA = (uint16_t)(chgLimitA * 10);
   uint16_t disA = (uint16_t)(effDisA * 10);
   uint16_t disV = (uint16_t)(23.2f * 10);
 
@@ -555,16 +560,21 @@ void sendPylonCanFrames() {
   msg351.data[4] = disA & 0xFF; msg351.data[5] = (disA >> 8) & 0xFF;
   msg351.data[6] = disV & 0xFF; msg351.data[7] = (disV >> 8) & 0xFF;
 
-  uint16_t socU = (uint16_t)constrain((int)batSoc, 0, 100);
+  float vSend = (bmsOk && batVoltage > 15.0f) ? batVoltage : 26.4f;
+  float iSend = bmsOk ? batCurrent : 0.0f;
+  float tSend = bmsOk ? batTemp : 30.0f;
+  int socSend = bmsOk ? constrain((int)batSoc, 0, 100) : 50;
+
+  uint16_t socU = (uint16_t)socSend;
   twai_message_t msg355 = {};
   msg355.identifier = 0x355;
   msg355.data_length_code = 4;
   msg355.data[0] = socU & 0xFF; msg355.data[1] = (socU >> 8) & 0xFF;
   msg355.data[2] = 100;         msg355.data[3] = 0;
 
-  uint16_t v100 = (uint16_t)(batVoltage * 100);
-  int16_t  i10  = (int16_t)(batCurrent * 10);
-  int16_t  t10  = (int16_t)(batTemp * 10);
+  uint16_t v100 = (uint16_t)(vSend * 100);
+  int16_t  i10  = (int16_t)(iSend * 10);
+  int16_t  t10  = (int16_t)(tSend * 10);
   twai_message_t msg356 = {};
   msg356.identifier = 0x356;
   msg356.data_length_code = 6;
@@ -582,7 +592,7 @@ void sendPylonCanFrames() {
   twai_message_t msg35C = {};
   msg35C.identifier = 0x35C;
   msg35C.data_length_code = 2;
-  msg35C.data[0] = (mosCharge ? 0x80 : 0x00) | (mosDischarge ? 0x40 : 0x00);
+  msg35C.data[0] = 0xC0; // Cho phep sac & xa qua CAN
 
   twai_message_t* list[5] = {&msg351, &msg355, &msg356, &msg359, &msg35C};
   for (int i = 0; i < 5; i++) {
