@@ -8,7 +8,7 @@
 #include <time.h>
 
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "76767676";
+const char* DEFAULT_PASS = "";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
@@ -99,7 +99,7 @@ void initDefaultConfig() {
   cfg.scale_pv = 0.1f;
   cfg.max_charge_a = 40.0f;
   cfg.max_discharge_a = 80.0f;
-  cfg.grid_export_w = 1700;
+  cfg.grid_export_w = 0;
   cfg.sch1_start = 7;
   cfg.sch1_end = 16;
   cfg.sch1_watts = 5;
@@ -126,7 +126,7 @@ void loadConfig() {
   cfg.scale_pv = prefs.getFloat("s_pv", 0.1f);
   cfg.max_charge_a = prefs.getFloat("chg_a", 40.0f);
   cfg.max_discharge_a = prefs.getFloat("dis_a", 80.0f);
-  cfg.grid_export_w = prefs.getInt("g_exp_w", 1700);
+  cfg.grid_export_w = prefs.getInt("g_exp_w", 0);
   cfg.sch1_start = prefs.getInt("s1_s", 7);
   cfg.sch1_end = prefs.getInt("s1_e", 16);
   cfg.sch1_watts = prefs.getInt("s1_w", 5);
@@ -452,33 +452,18 @@ void setupCan() {
   }
 }
 
-bool hourInRange(int hour, int startH, int endH) {
-  if (startH == endH) return false;
-  if (startH < endH) return (hour >= startH && hour < endH);
-  return (hour >= startH || hour < endH);
-}
-
-int getActiveGridExportWatts() {
-  struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 10)) {
-    return min(cfg.grid_export_w, cfg.sch2_watts);
-  }
-  int h = timeinfo.tm_hour;
-  if (hourInRange(h, cfg.sch1_start, cfg.sch1_end)) {
-    return min(cfg.grid_export_w, cfg.sch1_watts);
-  }
-  if (hourInRange(h, cfg.sch2_start, cfg.sch2_end)) {
-    return min(cfg.grid_export_w, cfg.sch2_watts);
-  }
-  return cfg.grid_export_w;
+// Công suất hòa lưới lấy theo PV và mức tùy chỉnh thủ công (không dùng lịch, 0W khi không hòa hoặc PV = 0W)
+int getPvGridExportWatts() {
+  if (cfg.grid_export_w <= 0 || invPvW <= 1.0f) return 0;
+  int pvAvailableW = (int)invPvW;
+  return min(pvAvailableW, cfg.grid_export_w);
 }
 
 void sendPylonCanFrames() {
   if (!canOk) return;
 
-  int exportLimitW = getActiveGridExportWatts();
-  float exportMaxDisA = (batVoltage > 20.0f) ? (exportLimitW / batVoltage) : cfg.max_discharge_a;
-  float effDisA = min(cfg.max_discharge_a, exportMaxDisA);
+  // Xả lưu trữ riêng biệt theo cài đặt xả tối đa (A), không ăn chung với hòa lưới
+  float effDisA = max(0.0f, cfg.max_discharge_a);
 
   uint16_t chgV = (uint16_t)(28.4f * 10);
   uint16_t chgA = (uint16_t)(cfg.max_charge_a * 10);
@@ -625,7 +610,7 @@ String buildHtmlPage() {
   h += "<span class='badge' id='bRs485'>RS485 OK</span>";
   h += "<span class='badge' id='bCan'>CAN 500K: OK</span>";
   h += "<span class='badge' id='bTemp'>Inv: 35.0C</span>";
-  h += "<span class='badge' id='bSched'>Xa lich: 1.80 kW</span>";
+  h += "<span class='badge' id='bSched'>Hoa luoi PV: 0 W</span>";
   h += "</div></div>";
 
   h += "<div class='grid2'>";
@@ -655,7 +640,7 @@ String buildHtmlPage() {
   h += "<div class='form-row'><div><label>Địa chỉ dò (Hex)</label><input id='inScanAddr' value='0x1300'></div><div><label>Số thanh ghi (8..64)</label><input id='inScanCnt' type='number' value='32'></div></div>";
   h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi</button></div>";
 
-  h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi ESP32, Đẩy lưới & 2 Lịch xả</b>";
+  h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi, Hòa lưới PV & Lịch xả pin</b>";
   h += "<div class='wifi-strip'><span>AP ESP32: <b id='curApName'>Senergy-4K-ESP32</b></span><span>AP IP: <b id='curApIp'>192.168.4.1</b></span></div>";
   h += "<div class='wifi-strip'><span>Wi-Fi nhà: <b id='curWifiName'>TUAN BIEN</b></span><span id='curWifiIp'>IP: --</span></div>";
   h += "<div class='form-row'><div><label>Tên Wi-Fi phát (AP SSID)</label><input id='apSsid' type='text' value='Senergy-4K-ESP32'></div><div><label>Mật khẩu phát (8+ ký tự)</label><input id='apPass' type='text' value='12345678'></div></div>";
@@ -663,10 +648,10 @@ String buildHtmlPage() {
   h += "<div class='form-row'><div><label>Chỉ số Lưới</label><input id='iGrid' type='number' value='1'></div><div><label>Hệ số Lưới</label><input id='sGrid' type='number' step='0.01' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số Tải</label><input id='iLoad' type='number' value='11'></div><div><label>Hệ số Tải</label><input id='sLoad' type='number' step='0.01' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số PV</label><input id='iPv' type='number' value='0'></div><div><label>Hệ số PV</label><input id='sPv' type='number' step='0.01' value='0.1'></div></div>";
-  h += "<div class='form-row'><div><label>Công suất đẩy lưới (W)</label><input id='gridExpW' type='number' value='1700'></div><div><label>Đẩy lưới hiện tại</label><input id='curLimitW' type='text' value='1700 W' readonly></div></div>";
-  h += "<div class='form-row'><div><label>Sạc tối đa (A)</label><input id='maxChg' type='number' value='40'></div><div><label>Xả tối đa (A)</label><input id='maxDis' type='number' value='80'></div></div>";
-  h += "<div class='form-row'><div><label>Lịch 1 (giờ đầu - cuối)</label><input id='s1Range' value='7-16'></div><div><label>Lịch 1 Xả/Đẩy (W)</label><input id='s1W' type='number' value='5'></div></div>";
-  h += "<div class='form-row'><div><label>Lịch 2 (giờ đầu - cuối)</label><input id='s2Range' value='16-7'></div><div><label>Lịch 2 Xả/Đẩy (W)</label><input id='s2W' type='number' value='1700'></div></div>";
+  h += "<div class='form-row'><div><label>CS hòa lưới PV (0 = tắt)</label><input id='gridExpW' type='number' value='0'></div><div><label>Hòa lưới PV thực tế</label><input id='curLimitW' type='text' value='0 W' readonly></div></div>";
+  h += "<div class='form-row'><div><label>Sạc lưu trữ tối đa (A)</label><input id='maxChg' type='number' value='40'></div><div><label>Xả lưu trữ tối đa (A)</label><input id='maxDis' type='number' value='80'></div></div>";
+  h += "<div class='form-row'><div><label>Lịch xả 1 (giờ đầu - cuối)</label><input id='s1Range' value='7-16'></div><div><label>Lịch xả 1 tối đa (W)</label><input id='s1W' type='number' value='5'></div></div>";
+  h += "<div class='form-row'><div><label>Lịch xả 2 (giờ đầu - cuối)</label><input id='s2Range' value='16-7'></div><div><label>Lịch xả 2 tối đa (W)</label><input id='s2W' type='number' value='1700'></div></div>";
   h += "<button class='btn' onclick='saveSettings()'>Lưu & Gửi xuống thiết bị</button></div>";
 
   h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-cfg'>Thiết lập</a><a href='/update'>OTA (.bin)</a></div>";
@@ -695,8 +680,8 @@ String buildHtmlPage() {
   h += "document.getElementById('bRs485').innerText=d.rs485Ok?'RS485 OK':'RS485 LOI';";
   h += "document.getElementById('bCan').innerText=d.canOk?'CAN 500K: OK':'CAN LOI';";
   h += "document.getElementById('bTemp').innerText='Inv: '+d.invTemp.toFixed(1)+'C';";
-  h += "document.getElementById('bSched').innerText='Xa lich: '+(d.activeExportW/1000).toFixed(2)+' kW';";
-  h += "document.getElementById('curLimitW').value=d.activeExportW+' W';";
+  h += "document.getElementById('bSched').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
+  h += "document.getElementById('curLimitW').value=d.activeExportW+' W (Cai: '+d.cfg.gridExpW+'W)';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
   h += "document.getElementById('stChg').innerHTML=d.kwhChg.toFixed(1)+' <span class=\"unit\">kWh</span>';";
@@ -781,7 +766,7 @@ void handleStatus() {
   }
 
   float batW = batVoltage * batCurrent;
-  int activeExportW = getActiveGridExportWatts();
+  int activeExportW = getPvGridExportWatts();
 
   String safeSsid = cfg.wifi_ssid; safeSsid.replace("\"", "'");
   String safePass = cfg.wifi_pass; safePass.replace("\"", "'");
