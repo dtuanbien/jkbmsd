@@ -9,7 +9,7 @@
 #include <time.h>
 
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "76767676";
+const char* DEFAULT_PASS = "";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
@@ -575,12 +575,17 @@ String buildHtmlPage() {
   h += ".hero{text-align:center}";
   h += ".pv-val{font-size:40px;font-weight:800;letter-spacing:-0.5px}";
   h += ".pv-lbl{color:var(--amber);font-size:13px;font-weight:700;margin-top:4px;letter-spacing:0.6px}";
-  h += ".mid-row{display:flex;align-items:center;justify-content:space-between;margin:10px 0 6px}";
-  h += ".side-box{width:23%;text-align:center}";
-  h += ".side-val{font-size:24px;font-weight:800}";
+  h += ".mid-row{display:flex;align-items:center;justify-content:space-between;margin:8px 0 6px}";
+  h += ".side-box{width:21%;text-align:center}";
+  h += ".side-val{font-size:23px;font-weight:800}";
   h += ".side-lbl{font-size:11px;font-weight:700;margin-top:4px;color:var(--muted);letter-spacing:0.4px}";
-  h += ".house-wrap{width:54%;display:flex;justify-content:center;align-items:center}";
-  h += ".house-svg{width:100%;max-width:310px;height:auto;display:block}";
+  h += ".house-wrap{width:58%;display:flex;justify-content:center;align-items:center}";
+  h += ".house-svg{width:100%;max-width:340px;height:auto;display:block;overflow:visible}";
+  h += ".flow-base{fill:none;stroke-linecap:round;stroke-linejoin:round;opacity:0.28}";
+  h += ".flow-stream{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:14 10;animation:flowMove 1.15s linear infinite;opacity:0}";
+  h += ".flow-stream.rev{animation-direction:reverse}";
+  h += ".flow-stream.active{opacity:0.96}";
+  h += "@keyframes flowMove{to{stroke-dashoffset:-48}}";
   h += ".bat-val{font-size:38px;font-weight:800;margin-top:6px}";
   h += ".bat-lbl{font-size:13px;font-weight:700;color:var(--green);margin-top:3px;letter-spacing:0.5px}";
   h += ".badges{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:16px}";
@@ -626,27 +631,54 @@ String buildHtmlPage() {
   h += "<div class='mid-row'>";
   h += "<div class='side-box'><div class='side-val' id='gridW'>0 W</div><div class='side-lbl' id='gridLbl'>LƯỚI · 0 W</div></div>";
   h += "<div class='house-wrap'>";
-  h += "<svg class='house-svg' viewBox='0 0 320 245' xmlns='http://www.w3.org/2000/svg'>";
-  h += "<polygon points='160,224 28,162 160,98 292,162' fill='#0e192d' stroke='#243a63' stroke-width='1.8'/>";
-  h += "<line x1='44' y1='150' x2='44' y2='42' stroke='#64748b' stroke-width='3'/>";
-  h += "<line x1='28' y1='58' x2='60' y2='58' stroke='#64748b' stroke-width='2.4'/>";
-  h += "<line x1='32' y1='74' x2='56' y2='74' stroke='#64748b' stroke-width='2.4'/>";
-  h += "<path d='M44,110 L118,144' stroke='#38bdf8' stroke-width='2.5' fill='none'/>";
-  h += "<polygon points='82,156 160,194 160,118 82,80' fill='#162642' stroke='#335082' stroke-width='1.8'/>";
-  h += "<polygon points='160,194 242,154 242,80 160,118' fill='#1b2f52' stroke='#3b5c94' stroke-width='1.8'/>";
-  h += "<polygon points='98,120 122,132 122,154 98,142' fill='#f59e0b' opacity='0.88'/>";
-  h += "<polygon points='196,132 220,120 220,142 196,154' fill='#f59e0b' opacity='0.88'/>";
-  h += "<polygon points='64,82 160,28 258,80 162,130' fill='#0f294a' stroke='#38bdf8' stroke-width='2.4'/>";
-  h += "<polygon points='84,78 160,36 240,78 162,120' fill='#1d4ed8' stroke='#7dd3fc' stroke-width='2'/>";
-  h += "<line x1='110' y1='64' x2='188' y2='106' stroke='#93c5fd' stroke-width='1.3'/>";
-  h += "<line x1='135' y1='50' x2='214' y2='92' stroke='#93c5fd' stroke-width='1.3'/>";
-  h += "<line x1='160' y1='36' x2='123' y2='99' stroke='#93c5fd' stroke-width='1.3'/>";
-  h += "<line x1='200' y1='57' x2='162' y2='120' stroke='#93c5fd' stroke-width='1.3'/>";
-  h += "<rect x='128' y='136' width='22' height='28' rx='4' fill='#10b981' stroke='#ecfdf5' stroke-width='1.5'/>";
-  h += "<path d='M160,96 L139,136' stroke='#f59e0b' stroke-width='2.8' fill='none'/>";
-  h += "<polygon points='220,176 260,156 260,116 220,136' fill='#0f2922' stroke='#10b981' stroke-width='2.2'/>";
-  h += "<polygon points='204,168 220,176 220,136 204,128' fill='#0b1f1a' stroke='#10b981' stroke-width='1.8'/>";
-  h += "<path d='M150,154 L204,156' stroke='#10b981' stroke-width='2.8' fill='none'/>";
+  h += "<svg class='house-svg' viewBox='0 0 360 280' xmlns='http://www.w3.org/2000/svg'>";
+  h += "<polygon points='180,256 22,182 180,108 338,182' fill='#0d182b' stroke='#243a63' stroke-width='2'/>";
+  h += "<polygon points='180,236 52,176 180,116 308,176' fill='none' stroke='#1b2d4d' stroke-width='1.2' stroke-dasharray='6 6'/>";
+
+  // Cột điện lưới rộng bên trái
+  h += "<line x1='34' y1='174' x2='34' y2='42' stroke='#64748b' stroke-width='3.6' stroke-linecap='round'/>";
+  h += "<line x1='16' y1='60' x2='52' y2='60' stroke='#64748b' stroke-width='2.8' stroke-linecap='round'/>";
+  h += "<line x1='20' y1='78' x2='48' y2='78' stroke='#64748b' stroke-width='2.8' stroke-linecap='round'/>";
+
+  // Đường dòng chảy Lưới <-> Nhà (rộng & dài)
+  h += "<path id='pathGridBase' class='flow-base' d='M34,126 L124,168' stroke='#38bdf8' stroke-width='5'/>";
+  h += "<path id='pathGridFlow' class='flow-stream' d='M34,126 L124,168' stroke='#38bdf8' stroke-width='5'/>";
+
+  // Khối nhà 3D
+  h += "<polygon points='92,174 180,216 180,128 92,86' fill='#162642' stroke='#335082' stroke-width='2'/>";
+  h += "<polygon points='180,216 268,174 268,86 180,128' fill='#1b2f52' stroke='#3b5c94' stroke-width='2'/>";
+  h += "<polygon points='110,132 136,145 136,170 110,157' fill='#f59e0b' opacity='0.9'/>";
+  h += "<polygon points='222,145 248,132 248,157 222,170' fill='#f59e0b' opacity='0.9'/>";
+
+  // Mái pin mặt trời 3D
+  h += "<polygon points='68,88 180,26 292,86 180,144' fill='#0f294a' stroke='#38bdf8' stroke-width='2.6'/>";
+  h += "<polygon points='90,84 180,34 270,84 180,132' fill='#1d4ed8' stroke='#7dd3fc' stroke-width='2.2'/>";
+  h += "<line x1='120' y1='67' x2='210' y2='115' stroke='#93c5fd' stroke-width='1.5'/>";
+  h += "<line x1='150' y1='50' x2='240' y2='99' stroke='#93c5fd' stroke-width='1.5'/>";
+  h += "<line x1='180' y1='34' x2='135' y2='108' stroke='#93c5fd' stroke-width='1.5'/>";
+  h += "<line x1='225' y1='59' x2='180' y2='132' stroke='#93c5fd' stroke-width='1.5'/>";
+
+  // Dòng chảy PV từ mái xuống tâm điều khiển
+  h += "<path id='pathPvBase' class='flow-base' d='M180,104 L156,154' stroke='#f59e0b' stroke-width='5'/>";
+  h += "<path id='pathPvFlow' class='flow-stream' d='M180,104 L156,154' stroke='#fbbf24' stroke-width='5'/>";
+
+  // Khối Inverter / Điều khiển trung tâm
+  h += "<rect x='142' y='152' width='28' height='34' rx='5' fill='#10b981' stroke='#ecfdf5' stroke-width='1.8'/>";
+
+  // Khối Pin Lưu Trữ 3D bên phải-dưới
+  h += "<polygon points='248,208 296,184 296,138 248,162' fill='#0f2922' stroke='#10b981' stroke-width='2.4'/>";
+  h += "<polygon points='230,199 248,208 248,162 230,153' fill='#0b1f1a' stroke='#10b981' stroke-width='2'/>";
+  h += "<polygon points='230,153 278,129 296,138 248,162' fill='#143b30' stroke='#34d399' stroke-width='1.6'/>";
+
+  // Dòng chảy Lưu trữ <-> Nhà (rộng & dài)
+  h += "<path id='pathBatBase' class='flow-base' d='M170,174 L230,178' stroke='#10b981' stroke-width='5'/>";
+  h += "<path id='pathBatFlow' class='flow-stream' d='M170,174 L230,178' stroke='#34d399' stroke-width='5'/>";
+
+  // Nhánh dòng chảy Tải mở rộng sang phải
+  h += "<path id='pathLoadBase' class='flow-base' d='M268,142 L326,170' stroke='#f59e0b' stroke-width='4.5'/>";
+  h += "<path id='pathLoadFlow' class='flow-stream' d='M268,142 L326,170' stroke='#fbbf24' stroke-width='4.5'/>";
+  h += "<circle cx='326' cy='170' r='5' fill='#f59e0b' opacity='0.85'/>";
+
   h += "</svg></div>";
   h += "<div class='side-box'><div class='side-val' id='loadW'>0 W</div><div class='side-lbl'>TẢI</div></div>";
   h += "</div>";
@@ -706,6 +738,16 @@ String buildHtmlPage() {
   h += "<script>";
   h += "var cfgLoaded=false;";
   h += "function renderBars(soc){var n=Math.round(soc/10),s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
+  h += "function updateFlows(d){";
+  h += "var pvEl=document.getElementById('pathPvFlow');";
+  h += "var gEl=document.getElementById('pathGridFlow');";
+  h += "var bEl=document.getElementById('pathBatFlow');";
+  h += "var lEl=document.getElementById('pathLoadFlow');";
+  h += "pvEl.className.baseVal='flow-stream'+(d.pvW>5?' active':'');";
+  h += "if(Math.abs(d.gridW)>5){gEl.className.baseVal='flow-stream active'+(d.gridW<-5?' rev':'');}else{gEl.className.baseVal='flow-stream';}";
+  h += "if(Math.abs(d.batA)>0.15){bEl.className.baseVal='flow-stream active'+(d.batA<-0.15?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
+  h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
+  h += "}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
   h += "document.getElementById('clock').innerText=d.time;";
   h += "document.getElementById('weatherTemp').innerText=d.weatherOk?('Thời tiết: '+d.weatherTemp.toFixed(1)+'°C'):'Thời tiết: --°C';";
@@ -724,7 +766,7 @@ String buildHtmlPage() {
   h += "if(d.batA<-0.15){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · '+Math.abs(d.batA).toFixed(1)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
   h += "else if(d.batA>0.15){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · '+d.batA.toFixed(1)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
   h += "else{document.getElementById('batState').innerText='PIN · CHỜ 0 W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · 0.0 A · '+d.batTemp.toFixed(1)+'°C';}";
-  h += "renderBars(d.soc);";
+  h += "renderBars(d.soc);updateFlows(d);";
   h += "document.getElementById('bRs485').innerText=d.rs485Ok?'RS485 OK':'RS485 LOI';";
   h += "document.getElementById('bCan').innerText=d.canOk?'CAN 500K: OK':'CAN LOI';";
   h += "document.getElementById('bTemp').innerText='Inv: '+d.invTemp.toFixed(1)+'C';";
