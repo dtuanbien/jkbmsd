@@ -34,7 +34,6 @@ const unsigned long NTP_RESYNC_MS      = 6UL * 3600UL * 1000UL;
 #define RS485_TX_PIN 26
 #define RS485_BAUD   9600
 #define SENERGY_ID   1
-#define RS485_LOOPBACK_TEST 0
 
 #define BMS_RX_PIN   16
 #define BMS_TX_PIN   17
@@ -94,6 +93,8 @@ struct SystemState {
   float pv1W = 0.0f;
   float pv2W = 0.0f;
   float pvKwhToday = 0.0f;
+  int   pvRegIdx = 9;
+  float pvScale  = 0.1f;
 
   float gridW = 0.0f;
   float gridV = 230.0f;
@@ -101,11 +102,15 @@ struct SystemState {
   float gridHz = 50.0f;
   float gridBuyKwhToday = 0.0f;
   float gridSellKwhToday = 0.0f;
+  int   gridRegIdx = -1; // -1: tự tính cân bằng/0x1036, 0..15: lấy từ raw1300
+  float gridScale  = 0.1f;
 
   float loadW = 0.0f;
   float loadA = 0.0f;
   float loadKwhToday = 0.0f;
   float backupLoadW = 0.0f;
+  int   loadRegIdx = -1; // -1: 0x103C hoặc cân bằng, 0..15: lấy từ raw1300
+  float loadScale  = 0.1f;
 
   float invTempC = 35.0f;
   bool  acChargeEnabled = false;
@@ -188,7 +193,6 @@ struct SystemState {
   uint32_t activeRs485Baud = RS485_BAUD;
   uint8_t  activeRs485Id   = SENERGY_ID;
   uint8_t  activeRs485Fc   = 0x03;
-  uint16_t activeRs485Base = 0x1300;
   int      lastRxBytes     = 0;
   String   rs485Diag       = "Đang chờ đọc RS485";
   bool     pendingPushCfg  = false;
@@ -260,7 +264,7 @@ void updateBatteryCapacityCalc() {
 }
 
 void syncFallbackPowersFromBms() {
-  if (st.bmsConnected && st.batV > 1.0f && !st.rs485Connected) {
+  if (st.bmsConnected && st.batV > 1.0f) {
     st.batW = st.batV * st.batA;
   }
   if (!st.rs485Connected) {
@@ -657,11 +661,6 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
   st.rawProbeHex = "RX(" + String(idx) + "B @ " + String(st.activeRs485Baud) + "bps): [" +
                    formatHexShort(resp, idx, 48) + "]";
 
-#if RS485_LOOPBACK_TEST
-  st.rs485Diag = "LOOPBACK RX(" + String(idx) + "B): [" + formatHexShort(resp, idx, 24) + "]";
-  return false;
-#endif
-
   size_t startOff = 0;
   for (size_t off = 0; off < 6 && (off + 5) <= idx; off++) {
     if (resp[off] == id && (resp[off + 1] == fc || resp[off + 1] == (fc | 0x80))) {
@@ -704,10 +703,6 @@ bool readRegsOnceFc(uint8_t id, uint8_t fc, uint16_t reg, uint16_t count, uint16
     out[i] = ((uint16_t)p[3 + i * 2] << 8) | p[4 + i * 2];
   }
   return true;
-}
-
-bool readRegsOnce(uint8_t id, uint16_t reg, uint16_t count, uint16_t* out) {
-  return readRegsOnceFc(id, 0x03, reg, count, out);
 }
 
 void scanRegisterRange(uint16_t startReg, int totalRegs) {
@@ -789,6 +784,13 @@ void loadChargeSettingsFromFlash() {
   st.probeRegBase    = (uint16_t)prefs.getUShort("probe_reg", 0x1300);
   st.probeCount      = clampI((int)prefs.getInt("probe_cnt", 32), 8, 64);
 
+  st.pvRegIdx   = clampI((int)prefs.getInt("pv_idx", 9), 0, 15);
+  st.pvScale    = clampF(prefs.getFloat("pv_scl", 0.1f), 0.01f, 10.0f);
+  st.gridRegIdx = clampI((int)prefs.getInt("grd_idx", -1), -1, 15);
+  st.gridScale  = clampF(prefs.getFloat("grd_scl", 0.1f), 0.01f, 10.0f);
+  st.loadRegIdx = clampI((int)prefs.getInt("lod_idx", -1), -1, 15);
+  st.loadScale  = clampF(prefs.getFloat("lod_scl", 0.1f), 0.01f, 10.0f);
+
   st.dis1Enabled    = prefs.getBool("d1_en", true);
   st.dis1StartHour  = clampI((int)prefs.getInt("d1_s", 7), 0, 23);
   st.dis1EndHour    = clampI((int)prefs.getInt("d1_e", 16), 0, 23);
@@ -817,6 +819,13 @@ void saveChargeSettingsToFlash() {
   prefs.putFloat("kwh_vnd", st.kwhPriceVnd);
   prefs.putUShort("probe_reg", st.probeRegBase);
   prefs.putInt("probe_cnt", st.probeCount);
+
+  prefs.putInt("pv_idx", st.pvRegIdx);
+  prefs.putFloat("pv_scl", st.pvScale);
+  prefs.putInt("grd_idx", st.gridRegIdx);
+  prefs.putFloat("grd_scl", st.gridScale);
+  prefs.putInt("lod_idx", st.loadRegIdx);
+  prefs.putFloat("lod_scl", st.loadScale);
 
   prefs.putBool("d1_en", st.dis1Enabled);
   prefs.putInt("d1_s", st.dis1StartHour);
@@ -946,94 +955,78 @@ void pollSenergy() {
   bool gotPv = false;
   bool gotGrid = false;
   bool gotLoad = false;
-  bool gotBat = false;
 
-  // 1) Thử dải chuẩn 0x10xx trước
-  if (readRegsOnceFc(st.activeRs485Id, 0x03, 0x100A, 2, pair)) {
-    anyOk = true;
-    float pvSum = (float)regsToU32(pair[0], pair[1]);
-    if (isReasonablePowerW(pvSum) && pvSum > 0.0f) {
-      st.pvW = pvSum;
-      gotPv = true;
-    }
-  }
-  if (readRegsOnceFc(st.activeRs485Id, 0x03, 0x1036, 2, pair)) {
-    anyOk = true;
-    float gw = (float)regsToS32(pair[0], pair[1]);
-    if (isReasonablePowerW(gw) && std::fabs(gw) > 0.0f) {
-      st.gridW = gw;
-      gotGrid = true;
-    }
-  }
-  if (readRegsOnceFc(st.activeRs485Id, 0x03, 0x103C, 2, pair)) {
-    anyOk = true;
-    float lw = (float)regsToU32(pair[0], pair[1]);
-    if (isReasonablePowerW(lw) && lw > 0.0f) {
-      st.loadW = lw;
-      gotLoad = true;
-    }
-  }
-  if (readRegsOnceFc(st.activeRs485Id, 0x03, 0x1022, 2, pair)) {
-    anyOk = true;
-    float bw = (float)regsToS32(pair[0], pair[1]);
-    if (st.invertBatSign) bw = -bw;
-    if (isReasonablePowerW(bw) && std::fabs(bw) > 0.0f) {
-      st.batW = bw;
-      gotBat = true;
-    }
-  }
-
-  // 2) Đọc khối 32 thanh ghi từ 0x1300 (nơi có tín hiệu thực tế trên máy của bạn)
+  // 1) Đọc khối 32 thanh ghi 0x1300..0x131F
   bool ok1300 = readRegsOnceFc(st.activeRs485Id, 0x03, 0x1300, 32, blk1300);
   if (ok1300) {
     anyOk = true;
     st.has1300 = true;
     for (int k = 0; k < 16; k++) st.raw1300[k] = blk1300[k];
 
-    // Kiểm tra các cặp U32/S32 hợp lý (0..8000W) trong vùng 0x1300..0x131F
-    float cand[6] = {0};
-    int candCnt = 0;
-    for (int idx = 0; idx + 1 < 32 && candCnt < 6; idx += 2) {
-      uint32_t u = regsToU32(blk1300[idx], blk1300[idx + 1]);
-      int32_t  s = regsToS32(blk1300[idx], blk1300[idx + 1]);
-      if (u > 0 && u <= 8000UL && std::abs(s) <= 8000L) {
-        cand[candCnt++] = (float)s;
+    if (st.pvRegIdx >= 0 && st.pvRegIdx < 16) {
+      float pvVal = (float)st.raw1300[st.pvRegIdx] * st.pvScale;
+      if (isReasonablePowerW(pvVal)) {
+        st.pvW = maxF(0.0f, pvVal);
+        gotPv = true;
       }
     }
 
-    if (!gotPv && candCnt >= 1) {
-      st.pvW = maxF(0.0f, cand[0]);
+    if (st.gridRegIdx >= 0 && st.gridRegIdx < 16) {
+      float grdVal = (float)((int16_t)st.raw1300[st.gridRegIdx]) * st.gridScale;
+      if (isReasonablePowerW(grdVal)) {
+        st.gridW = grdVal;
+        gotGrid = true;
+      }
+    }
+
+    if (st.loadRegIdx >= 0 && st.loadRegIdx < 16) {
+      float lodVal = (float)st.raw1300[st.loadRegIdx] * st.loadScale;
+      if (isReasonablePowerW(lodVal)) {
+        st.loadW = maxF(0.0f, lodVal);
+        gotLoad = true;
+      }
+    }
+  }
+
+  // 2) Thử các thanh ghi chuẩn 0x10xx nếu chưa lấy được trực tiếp từ 0x1300
+  if (!gotPv && readRegsOnceFc(st.activeRs485Id, 0x03, 0x100A, 2, pair)) {
+    anyOk = true;
+    float pvSum = (float)regsToU32(pair[0], pair[1]);
+    if (isReasonablePowerW(pvSum)) {
+      st.pvW = maxF(0.0f, pvSum);
       gotPv = true;
     }
-    if (!gotGrid && candCnt >= 2) {
-      st.gridW = cand[1];
+  }
+
+  if (!gotGrid && readRegsOnceFc(st.activeRs485Id, 0x03, 0x1036, 2, pair)) {
+    anyOk = true;
+    float gw = (float)regsToS32(pair[0], pair[1]);
+    if (isReasonablePowerW(gw) && std::fabs(gw) > 0.1f) {
+      st.gridW = gw;
       gotGrid = true;
     }
-    if (!gotLoad && candCnt >= 3) {
-      st.loadW = maxF(0.0f, cand[2]);
+  }
+
+  if (!gotLoad && readRegsOnceFc(st.activeRs485Id, 0x03, 0x103C, 2, pair)) {
+    anyOk = true;
+    float lw = (float)regsToU32(pair[0], pair[1]);
+    if (isReasonablePowerW(lw) && lw > 0.1f) {
+      st.loadW = lw;
       gotLoad = true;
     }
-    if (!gotBat && candCnt >= 4) {
-      float bw = cand[3];
-      if (st.invertBatSign) bw = -bw;
-      st.batW = bw;
-      gotBat = true;
-    }
   }
 
-  // 3) Nếu đã có JK-BMS thì dùng công suất pin từ BMS khi chưa có thanh ghi pin riêng
+  // 3) Công suất pin từ BMS
   if (st.bmsConnected && st.batV > 10.0f) {
-    float bmsPwrW = st.batV * st.batA;
-    if (!gotBat || std::fabs(st.batW) < 1.0f) {
-      st.batW = bmsPwrW;
-    }
+    st.batW = st.batV * st.batA;
   }
 
-  // 4) Bù công suất cân bằng nếu thiếu tải/lưới: PV + Grid = Load + Bat (Bat > 0 là sạc, Bat < 0 là xả)
-  if (anyOk && !gotLoad) {
-    float estLoad = st.pvW + st.gridW - st.batW;
-    if (isReasonablePowerW(estLoad) && estLoad >= 0.0f) {
-      st.loadW = estLoad;
+  // 4) Tính công suất lưới khi biến tần đang chạy (pvW + batW + gridW = loadW => gridW = loadW - pvW - batW)
+  // Lưu ý quy ước: batW > 0 là sạc pin (tiêu thụ), batW < 0 là xả pin (cấp ra); gridW > 0 là mua lưới, gridW < 0 là bán lưới
+  if (anyOk && !gotGrid) {
+    float calcGridW = st.loadW - st.pvW - st.batW;
+    if (isReasonablePowerW(calcGridW)) {
+      st.gridW = calcGridW;
     }
   }
 
@@ -1041,7 +1034,7 @@ void pollSenergy() {
     st.rs485Connected = false;
     syncFallbackPowersFromBms();
     updateEnergyCounters();
-    st.rs485Diag = "Không phản hồi RS485 (thử đổi baud/ID/FC)";
+    st.rs485Diag = "Không phản hồi RS485";
     return;
   }
 
@@ -1049,7 +1042,6 @@ void pollSenergy() {
   st.rs485OkCount++;
   st.rs485Diag = "OK @" + String(st.activeRs485Baud) + "bps, ID=" + String(st.activeRs485Id);
 
-  syncFallbackPowersFromBms();
   updateEnergyCounters();
 
   if (st.pendingPushCfg) {
@@ -1265,7 +1257,7 @@ void sendMainPageStream() {
   int batFlow  = (st.batW > 15.0f) ? 1 : ((st.batW < -15.0f) ? -1 : 0);
 
   String html;
-  html.reserve(19500);
+  html.reserve(20500);
 
   html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
   html += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
@@ -1450,8 +1442,12 @@ void sendMainPageStream() {
           "<div class='sub'>" + netInfo + "</div>"
           "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>";
 
-  html += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW & 2 lịch xả</b>"
+  html += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Ánh xạ & 2 lịch xả</b>"
           "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W (" + activeDisTxt + ")</b></div>"
+          "<span class='sec-title'>Ánh xạ thanh ghi 0x1300 (R0..R15, -1 = tự động)</span>"
+          "<div class='row'><span>Chỉ số PV (0..15) & Hệ số</span><div><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "' style='width:54px'> <input type='number' min='0.01' max='10' step='0.01' name='pv_scl' value='" + String(st.pvScale, 2) + "' style='width:64px'></div></div>"
+          "<div class='row'><span>Chỉ số Lưới (-1..15) & Hệ số</span><div><input type='number' min='-1' max='15' name='grd_idx' value='" + String(st.gridRegIdx) + "' style='width:54px'> <input type='number' min='0.01' max='10' step='0.01' name='grd_scl' value='" + String(st.gridScale, 2) + "' style='width:64px'></div></div>"
+          "<div class='row'><span>Chỉ số Tải (-1..15) & Hệ số</span><div><input type='number' min='-1' max='15' name='lod_idx' value='" + String(st.loadRegIdx) + "' style='width:54px'> <input type='number' min='0.01' max='10' step='0.01' name='lod_scl' value='" + String(st.loadScale, 2) + "' style='width:64px'></div></div>"
           "<span class='sec-title'>Áp sạc, Ah sạc & CS sạc hòa lưới</span>"
           "<div class='row'><span>Áp sạc (24.0 - 30.0 V)</span><input type='number' min='24.0' max='30.0' step='0.1' name='chg_v' value='" + String(st.chargeVoltV, 1) + "'></div>"
           "<div class='row'><span>Ah sạc (10 - 100 Ah)</span><input type='number' min='10' max='100' step='1' name='chg_ah' value='" + String(st.chargeAh) + "'></div>"
@@ -1467,9 +1463,8 @@ void sendMainPageStream() {
           "<div class='row'><span>Giờ xả 2 (từ - đến h)</span><div><input type='number' min='0' max='23' name='d2_s' value='" + String(st.dis2StartHour) + "' style='width:54px'> <input type='number' min='0' max='23' name='d2_e' value='" + String(st.dis2EndHour) + "' style='width:54px'></div></div>"
           "<div class='row'><span>Công suất xả 2 (W)</span><input type='number' min='0' max='4000' name='d2_w' value='" + String(st.dis2PowerW) + "'></div>";
 
-  html += "<span class='sec-title'>Ngưỡng, giới hạn, đơn giá & Dò thanh ghi RS485</span>"
+  html += "<span class='sec-title'>Ngưỡng, giới hạn & đơn giá</span>"
           "<div class='row'><span>Đơn giá điện (đ/kWh)</span><input type='number' min='500' max='10000' step='50' name='kwh_vnd' value='" + String(st.kwhPriceVnd, 0) + "'></div>"
-          "<div class='row'><span>Vùng thanh ghi dò (Hex)</span><input type='text' name='probe_reg' value='" + String(probeHex) + "'></div>"
           "<div class='row'><span>CS đẩy lưới (W)</span><input type='number' min='0' max='4000' name='exp_w' value='" + String(st.gridExportLimitW) + "'></div>"
           "<div class='row'><span>CS xả tối đa (W)</span><input type='number' min='0' max='4000' name='dis_max_w' value='" + String(st.invDischargeMaxW) + "'></div>"
           "<div class='row'><span>Điện áp dừng xả (V)</span><input type='number' step='0.1' name='dis_cut_v' value='" + String(st.invDischargeCutV, 1) + "'></div>"
@@ -1560,14 +1555,12 @@ void setupWeb() {
     if (server.hasArg("kwh_vnd"))    st.kwhPriceVnd    = clampF(server.arg("kwh_vnd").toFloat(), 500.0f, 10000.0f);
     st.invertBatSign = server.hasArg("inv_sign");
 
-    if (server.hasArg("probe_reg")) {
-      String pr = server.arg("probe_reg");
-      pr.trim();
-      long parsed = strtol(pr.c_str(), nullptr, 0);
-      if (parsed >= 0 && parsed <= 0xFFFF) {
-        st.probeRegBase = (uint16_t)parsed;
-      }
-    }
+    if (server.hasArg("pv_idx"))  st.pvRegIdx   = clampI(server.arg("pv_idx").toInt(), 0, 15);
+    if (server.hasArg("pv_scl"))  st.pvScale    = clampF(server.arg("pv_scl").toFloat(), 0.01f, 10.0f);
+    if (server.hasArg("grd_idx")) st.gridRegIdx = clampI(server.arg("grd_idx").toInt(), -1, 15);
+    if (server.hasArg("grd_scl")) st.gridScale  = clampF(server.arg("grd_scl").toFloat(), 0.01f, 10.0f);
+    if (server.hasArg("lod_idx")) st.loadRegIdx = clampI(server.arg("lod_idx").toInt(), -1, 15);
+    if (server.hasArg("lod_scl")) st.loadScale  = clampF(server.arg("lod_scl").toFloat(), 0.01f, 10.0f);
 
     st.dis1Enabled = server.hasArg("d1_en");
     if (server.hasArg("d1_s")) st.dis1StartHour = server.arg("d1_s").toInt();
