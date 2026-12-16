@@ -295,12 +295,47 @@ bool readModbusRegisters(uint8_t id, uint8_t func, uint16_t startAddr, uint16_t 
   return false;
 }
 
+bool hourInRange(int hour, int startH, int endH) {
+  if (startH == endH) return false;
+  if (startH < endH) return (hour >= startH && hour < endH);
+  return (hour >= startH || hour < endH);
+}
+
+// Lấy công suất xả tối đa (W) theo Lịch 1 / Lịch 2 đang hoạt động
+int getActiveDischargeScheduleWatts() {
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo, 10)) {
+    return cfg.sch2_watts;
+  }
+  int h = timeinfo.tm_hour;
+  if (hourInRange(h, cfg.sch1_start, cfg.sch1_end)) {
+    return max(0, cfg.sch1_watts);
+  }
+  if (hourInRange(h, cfg.sch2_start, cfg.sch2_end)) {
+    return max(0, cfg.sch2_watts);
+  }
+  return max(0, cfg.sch2_watts);
+}
+
+// Quy đổi công suất lịch xả (W) sang dòng xả tối đa (A), giới hạn bởi max_discharge_a
+float getEffectiveDischargeAmps() {
+  float hardMaxA = max(0.0f, cfg.max_discharge_a);
+  int schedW = getActiveDischargeScheduleWatts();
+  float vRef = (batVoltage > 20.0f) ? batVoltage : 26.4f;
+  float schedA = (float)schedW / vRef;
+  return min(hardMaxA, schedA);
+}
+
 void updateStorageFromBalanceIfNeeded() {
   if (bmsCurrentFromUart && (millis() - lastBmsMs < 6000)) return;
   if (!rs485Ok) return;
   float netBatW = invGridW + invLoadW - invPvW;
   if (batVoltage > 20.0f) {
-    batCurrent = netBatW / batVoltage;
+    float rawA = netBatW / batVoltage;
+    float maxDisA = getEffectiveDischargeAmps();
+    if (rawA < -maxDisA) rawA = -maxDisA;
+    if (rawA > cfg.max_charge_a) rawA = cfg.max_charge_a;
+    batCurrent = rawA;
   }
 }
 
@@ -505,8 +540,8 @@ int getPvGridExportWatts() {
 void sendPylonCanFrames() {
   if (!canOk) return;
 
-  // Xả lưu trữ riêng biệt theo cài đặt xả tối đa (A), không ăn chung với hòa lưới
-  float effDisA = max(0.0f, cfg.max_discharge_a);
+  // Áp dụng dòng xả lưu trữ theo Lịch 1 / Lịch 2 đang hoạt động (tách rời khỏi CS hòa lưới PV)
+  float effDisA = getEffectiveDischargeAmps();
 
   uint16_t chgV = (uint16_t)(28.4f * 10);
   uint16_t chgA = (uint16_t)(cfg.max_charge_a * 10);
@@ -635,22 +670,18 @@ String buildHtmlPage() {
   h += "<polygon points='180,256 22,182 180,108 338,182' fill='#0d182b' stroke='#243a63' stroke-width='2'/>";
   h += "<polygon points='180,236 52,176 180,116 308,176' fill='none' stroke='#1b2d4d' stroke-width='1.2' stroke-dasharray='6 6'/>";
 
-  // Cột điện lưới rộng bên trái
   h += "<line x1='34' y1='174' x2='34' y2='42' stroke='#64748b' stroke-width='3.6' stroke-linecap='round'/>";
   h += "<line x1='16' y1='60' x2='52' y2='60' stroke='#64748b' stroke-width='2.8' stroke-linecap='round'/>";
   h += "<line x1='20' y1='78' x2='48' y2='78' stroke='#64748b' stroke-width='2.8' stroke-linecap='round'/>";
 
-  // Đường dòng chảy Lưới <-> Nhà (rộng & dài)
   h += "<path id='pathGridBase' class='flow-base' d='M34,126 L124,168' stroke='#38bdf8' stroke-width='5'/>";
   h += "<path id='pathGridFlow' class='flow-stream' d='M34,126 L124,168' stroke='#38bdf8' stroke-width='5'/>";
 
-  // Khối nhà 3D
   h += "<polygon points='92,174 180,216 180,128 92,86' fill='#162642' stroke='#335082' stroke-width='2'/>";
   h += "<polygon points='180,216 268,174 268,86 180,128' fill='#1b2f52' stroke='#3b5c94' stroke-width='2'/>";
   h += "<polygon points='110,132 136,145 136,170 110,157' fill='#f59e0b' opacity='0.9'/>";
   h += "<polygon points='222,145 248,132 248,157 222,170' fill='#f59e0b' opacity='0.9'/>";
 
-  // Mái pin mặt trời 3D
   h += "<polygon points='68,88 180,26 292,86 180,144' fill='#0f294a' stroke='#38bdf8' stroke-width='2.6'/>";
   h += "<polygon points='90,84 180,34 270,84 180,132' fill='#1d4ed8' stroke='#7dd3fc' stroke-width='2.2'/>";
   h += "<line x1='120' y1='67' x2='210' y2='115' stroke='#93c5fd' stroke-width='1.5'/>";
@@ -658,23 +689,18 @@ String buildHtmlPage() {
   h += "<line x1='180' y1='34' x2='135' y2='108' stroke='#93c5fd' stroke-width='1.5'/>";
   h += "<line x1='225' y1='59' x2='180' y2='132' stroke='#93c5fd' stroke-width='1.5'/>";
 
-  // Dòng chảy PV từ mái xuống tâm điều khiển
   h += "<path id='pathPvBase' class='flow-base' d='M180,104 L156,154' stroke='#f59e0b' stroke-width='5'/>";
   h += "<path id='pathPvFlow' class='flow-stream' d='M180,104 L156,154' stroke='#fbbf24' stroke-width='5'/>";
 
-  // Khối Inverter / Điều khiển trung tâm
   h += "<rect x='142' y='152' width='28' height='34' rx='5' fill='#10b981' stroke='#ecfdf5' stroke-width='1.8'/>";
 
-  // Khối Pin Lưu Trữ 3D bên phải-dưới
   h += "<polygon points='248,208 296,184 296,138 248,162' fill='#0f2922' stroke='#10b981' stroke-width='2.4'/>";
   h += "<polygon points='230,199 248,208 248,162 230,153' fill='#0b1f1a' stroke='#10b981' stroke-width='2'/>";
   h += "<polygon points='230,153 278,129 296,138 248,162' fill='#143b30' stroke='#34d399' stroke-width='1.6'/>";
 
-  // Dòng chảy Lưu trữ <-> Nhà (rộng & dài)
   h += "<path id='pathBatBase' class='flow-base' d='M170,174 L230,178' stroke='#10b981' stroke-width='5'/>";
   h += "<path id='pathBatFlow' class='flow-stream' d='M170,174 L230,178' stroke='#34d399' stroke-width='5'/>";
 
-  // Nhánh dòng chảy Tải mở rộng sang phải
   h += "<path id='pathLoadBase' class='flow-base' d='M268,142 L326,170' stroke='#f59e0b' stroke-width='4.5'/>";
   h += "<path id='pathLoadFlow' class='flow-stream' d='M268,142 L326,170' stroke='#fbbf24' stroke-width='4.5'/>";
   h += "<circle cx='326' cy='170' r='5' fill='#f59e0b' opacity='0.85'/>";
@@ -689,7 +715,8 @@ String buildHtmlPage() {
   h += "<span class='badge' id='bCan'>CAN 500K: OK</span>";
   h += "<span class='badge' id='bTemp'>Inv: 35.0C</span>";
   h += "<span class='badge' id='bBatTemp'>Pin: 32.0C</span>";
-  h += "<span class='badge' id='bSched'>Hoa luoi PV: 0 W</span>";
+  h += "<span class='badge' id='bSched'>Xa lich: 1700 W</span>";
+  h += "<span class='badge' id='bExport'>Hoa luoi PV: 0 W</span>";
   h += "</div></div>";
 
   h += "<div class='grid2'>";
@@ -719,7 +746,7 @@ String buildHtmlPage() {
   h += "<div class='form-row'><div><label>Địa chỉ dò (Hex)</label><input id='inScanAddr' value='0x1300'></div><div><label>Số thanh ghi (8..64)</label><input id='inScanCnt' type='number' value='32'></div></div>";
   h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi</button></div>";
 
-  h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi, Hòa lưới PV & Lịch xả pin</b>";
+  h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi, Lịch xả pin & Hòa lưới PV</b>";
   h += "<div class='wifi-strip'><span>AP ESP32: <b id='curApName'>Senergy-4K-ESP32</b></span><span>AP IP: <b id='curApIp'>192.168.4.1</b></span></div>";
   h += "<div class='wifi-strip'><span>Wi-Fi nhà: <b id='curWifiName'>TUAN BIEN</b></span><span id='curWifiIp'>IP: --</span></div>";
   h += "<div class='form-row'><div><label>Tên Wi-Fi phát (AP SSID)</label><input id='apSsid' type='text' value='Senergy-4K-ESP32'></div><div><label>Mật khẩu phát (8+ ký tự)</label><input id='apPass' type='text' value='12345678'></div></div>";
@@ -727,10 +754,10 @@ String buildHtmlPage() {
   h += "<div class='form-row'><div><label>Chỉ số Lưới</label><input id='iGrid' type='number' value='1'></div><div><label>Hệ số Lưới</label><input id='sGrid' type='number' step='0.01' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số Tải</label><input id='iLoad' type='number' value='11'></div><div><label>Hệ số Tải</label><input id='sLoad' type='number' step='0.01' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số PV</label><input id='iPv' type='number' value='0'></div><div><label>Hệ số PV</label><input id='sPv' type='number' step='0.01' value='0.1'></div></div>";
-  h += "<div class='form-row'><div><label>CS hòa lưới PV (0 = tắt)</label><input id='gridExpW' type='number' value='0'></div><div><label>Hòa lưới PV thực tế</label><input id='curLimitW' type='text' value='0 W' readonly></div></div>";
   h += "<div class='form-row'><div><label>Sạc lưu trữ tối đa (A)</label><input id='maxChg' type='number' value='40'></div><div><label>Xả lưu trữ tối đa (A)</label><input id='maxDis' type='number' value='80'></div></div>";
-  h += "<div class='form-row'><div><label>Lịch xả 1 (giờ đầu - cuối)</label><input id='s1Range' value='7-16'></div><div><label>Lịch xả 1 tối đa (W)</label><input id='s1W' type='number' value='5'></div></div>";
-  h += "<div class='form-row'><div><label>Lịch xả 2 (giờ đầu - cuối)</label><input id='s2Range' value='16-7'></div><div><label>Lịch xả 2 tối đa (W)</label><input id='s2W' type='number' value='1700'></div></div>";
+  h += "<div class='form-row'><div><label>Lịch xả 1 (giờ đầu - cuối)</label><input id='s1Range' value='7-16'></div><div><label>Lịch xả 1 (W)</label><input id='s1W' type='number' value='5'></div></div>";
+  h += "<div class='form-row'><div><label>Lịch xả 2 (giờ đầu - cuối)</label><input id='s2Range' value='16-7'></div><div><label>Lịch xả 2 (W)</label><input id='s2W' type='number' value='1700'></div></div>";
+  h += "<div class='form-row'><div><label>CS hòa lưới PV (0 = tắt)</label><input id='gridExpW' type='number' value='0'></div><div><label>Lịch xả / Hòa lưới hiện tại</label><input id='curLimitW' type='text' value='0 W' readonly></div></div>";
   h += "<button class='btn' onclick='saveSettings()'>Lưu & Gửi xuống thiết bị</button></div>";
 
   h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-cfg'>Thiết lập</a><a href='/update'>OTA (.bin)</a></div>";
@@ -771,8 +798,9 @@ String buildHtmlPage() {
   h += "document.getElementById('bCan').innerText=d.canOk?'CAN 500K: OK':'CAN LOI';";
   h += "document.getElementById('bTemp').innerText='Inv: '+d.invTemp.toFixed(1)+'C';";
   h += "document.getElementById('bBatTemp').innerText='Pin: '+d.batTemp.toFixed(1)+'C';";
-  h += "document.getElementById('bSched').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
-  h += "document.getElementById('curLimitW').value=d.activeExportW+' W (Cai: '+d.cfg.gridExpW+'W)';";
+  h += "document.getElementById('bSched').innerText='Xa lich: '+d.activeSchW+' W ('+d.effDisA.toFixed(1)+'A)';";
+  h += "document.getElementById('bExport').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
+  h += "document.getElementById('curLimitW').value='Xa lich '+d.activeSchW+'W · PV '+d.activeExportW+'W';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
   h += "document.getElementById('stChg').innerHTML=d.kwhChg.toFixed(1)+' <span class=\"unit\">kWh</span>';";
@@ -785,7 +813,7 @@ String buildHtmlPage() {
   h += "document.getElementById('deltaCell').innerText='Lech '+Math.round((mx-mn)*1000)+' mV';";
   h += "document.getElementById('bmsStatus').innerText=d.bmsOk?'UART OK':(d.bmsUartA?'CAN-BAL':'MAT UART');";
   h += "document.getElementById('diagRs485').innerText='RS485 (9600bps, ID='+d.mbId+', GPIO 26/27): Gui '+d.rsTx+' | OK '+d.rsOk;";
-  h += "document.getElementById('diagCan').innerText='CAN Pylon (500kbps): TX '+d.canTx+' | ERR '+d.canErr;";
+  h += "document.getElementById('diagCan').innerText='CAN Pylon (500kbps): TX '+d.canTx+' | ERR '+d.canErr+' | DisA '+d.effDisA.toFixed(1)+'A';";
   h += "document.getElementById('diagBms').innerText='BMS UART (GPIO 16/17): Frame '+d.bmsFrames+' | NguonDong: '+(d.bmsUartA?'UART':'CanBang');";
   h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300: '+rw.join(' | ');";
   h += "document.getElementById('diagScan').innerText='Ket qua do: '+d.scanRes;";
@@ -858,6 +886,8 @@ void handleStatus() {
 
   float batW = batVoltage * batCurrent;
   int activeExportW = getPvGridExportWatts();
+  int activeSchW = getActiveDischargeScheduleWatts();
+  float effDisA = getEffectiveDischargeAmps();
 
   String safeSsid = cfg.wifi_ssid; safeSsid.replace("\"", "'");
   String safePass = cfg.wifi_pass; safePass.replace("\"", "'");
@@ -883,6 +913,8 @@ void handleStatus() {
   json += "\"batW\":" + String(batW, 1) + ",";
   json += "\"batTemp\":" + String(batTemp, 1) + ",";
   json += "\"invTemp\":" + String(invTemp, 1) + ",";
+  json += "\"activeSchW\":" + String(activeSchW) + ",";
+  json += "\"effDisA\":" + String(effDisA, 1) + ",";
   json += "\"activeExportW\":" + String(activeExportW) + ",";
   json += "\"rs485Ok\":" + String(rs485Ok ? "true" : "false") + ",";
   json += "\"canOk\":" + String(canOk ? "true" : "false") + ",";
