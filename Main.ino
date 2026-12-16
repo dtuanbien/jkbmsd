@@ -307,7 +307,6 @@ bool hourInRange(int hour, int startH, int endH) {
   return (hour >= startH || hour < endH);
 }
 
-// Trả về đúng công suất xả (W) của lịch đang chạy; nếu <= 0 trả về 0; ngoài lịch trả về 0
 int getActiveDischargeScheduleWatts() {
   struct tm timeinfo;
   if (!getLocalTime(&timeinfo, 10)) {
@@ -323,7 +322,6 @@ int getActiveDischargeScheduleWatts() {
   return 0;
 }
 
-// Tính chính xác dòng xả tối đa (A) theo công suất lịch (W)
 float getEffectiveDischargeAmps() {
   int schedW = getActiveDischargeScheduleWatts();
   if (schedW <= 0) return 0.0f;
@@ -540,7 +538,7 @@ void setupCan() {
 int getPvGridExportWatts() {
   if (cfg.grid_export_w <= 0 || invPvW <= 1.0f) return 0;
   int pvAvailableW = (int)invPvW;
-  return min(pvAvailableW, cfg.grid_export_w);
+  return (pvAvailableW < cfg.grid_export_w) ? pvAvailableW : cfg.grid_export_w;
 }
 
 void sendPylonCanFrames() {
@@ -1015,15 +1013,21 @@ void handleSave() {
   if (server.hasArg("sLoad")) cfg.scale_load = server.arg("sLoad").toFloat();
   if (server.hasArg("iPv"))   cfg.idx_pv = server.arg("iPv").toInt();
   if (server.hasArg("sPv"))   cfg.scale_pv = server.arg("sPv").toFloat();
-  if (server.hasArg("gridExpW")) cfg.grid_export_w = server.arg("gridExpW").toInt();
+  if (server.hasArg("gridExpW")) cfg.grid_export_w = (int)server.arg("gridExpW").toInt();
   if (server.hasArg("maxChg")) cfg.max_charge_a = server.arg("maxChg").toFloat();
   if (server.hasArg("maxDis")) cfg.max_discharge_a = server.arg("maxDis").toFloat();
-  if (server.hasArg("s1s")) cfg.sch1_start = server.arg("s1s").toInt();
-  if (server.hasArg("s1e")) cfg.sch1_end = server.arg("s1e").toInt();
-  if (server.hasArg("s1w")) cfg.sch1_watts = max(0, server.arg("s1w").toInt());
-  if (server.hasArg("s2s")) cfg.sch2_start = server.arg("s2s").toInt();
-  if (server.hasArg("s2e")) cfg.sch2_end = server.arg("s2e").toInt();
-  if (server.hasArg("s2w")) cfg.sch2_watts = max(0, server.arg("s2w").toInt());
+  if (server.hasArg("s1s")) cfg.sch1_start = (int)server.arg("s1s").toInt();
+  if (server.hasArg("s1e")) cfg.sch1_end = (int)server.arg("s1e").toInt();
+  if (server.hasArg("s1w")) {
+    int v1 = (int)server.arg("s1w").toInt();
+    cfg.sch1_watts = (v1 < 0) ? 0 : v1;
+  }
+  if (server.hasArg("s2s")) cfg.sch2_start = (int)server.arg("s2s").toInt();
+  if (server.hasArg("s2e")) cfg.sch2_end = (int)server.arg("s2e").toInt();
+  if (server.hasArg("s2w")) {
+    int v2 = (int)server.arg("s2w").toInt();
+    cfg.sch2_watts = (v2 < 0) ? 0 : v2;
+  }
   saveConfig();
   server.send(200, "text/plain", "SAVED");
   if (wifiChanged) {
