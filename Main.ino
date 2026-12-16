@@ -9,7 +9,7 @@
 #include <time.h>
 
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "";
+const char* DEFAULT_PASS = "76767676";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
