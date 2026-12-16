@@ -1,4 +1,5 @@
 #include <WiFi.h>
+#include <HTTPClient.h>
 #include <WebServer.h>
 #include <Preferences.h>
 #include <ArduinoOTA.h>
@@ -8,7 +9,7 @@
 #include <time.h>
 
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "";
+const char* DEFAULT_PASS = "76767676";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
@@ -74,6 +75,10 @@ bool bmsOk = false;
 bool bmsCurrentFromUart = false;
 unsigned long lastBmsMs = 0;
 uint32_t bmsFrameCount = 0;
+
+float weatherTempC = NAN;
+bool weatherOk = false;
+unsigned long lastWeatherMs = 0;
 
 uint32_t canTxCount = 0;
 uint32_t canErrCount = 0;
@@ -176,6 +181,43 @@ void startSoftApIfConfigured() {
   }
 }
 
+void fetchWeatherTemp() {
+  if (WiFi.status() != WL_CONNECTED) {
+    weatherOk = false;
+    return;
+  }
+  HTTPClient http;
+  http.setTimeout(3500);
+  const char* url = "http://api.open-meteo.com/v1/forecast?latitude=15.05&longitude=108.85&current=temperature_2m&timezone=Asia%2FBangkok";
+  if (http.begin(url)) {
+    int code = http.GET();
+    if (code > 0) {
+      String body = http.getString();
+      int curIdx = body.indexOf("\"current\":");
+      if (curIdx >= 0) {
+        int tIdx = body.indexOf("\"temperature_2m\":", curIdx);
+        if (tIdx >= 0) {
+          int colonIdx = body.indexOf(":", tIdx);
+          if (colonIdx >= 0) {
+            float val = body.substring(colonIdx + 1).toFloat();
+            if (val > -20.0f && val < 60.0f) {
+              weatherTempC = val;
+              weatherOk = true;
+              lastWeatherMs = millis();
+              http.end();
+              return;
+            }
+          }
+        }
+      }
+    }
+    http.end();
+  }
+  if (millis() - lastWeatherMs > 3600000) {
+    weatherOk = false;
+  }
+}
+
 void connectWiFiModes() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.disconnect();
@@ -189,6 +231,7 @@ void connectWiFiModes() {
     }
   }
   configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+  fetchWeatherTemp();
 }
 
 uint16_t modbusCRC(const uint8_t* buf, size_t len) {
@@ -522,10 +565,12 @@ String buildHtmlPage() {
   h += ":root{--bg:#0b111e;--card:#131c2e;--border:#1f2d47;--text:#eef3fb;--muted:#8a9bb8;--green:#10b981;--amber:#f59e0b;--blue:#38bdf8}";
   h += "*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}";
   h += "body{background:var(--bg);color:var(--text);padding:12px 12px 78px;max-width:540px;margin:0 auto}";
-  h += ".topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px}";
+  h += ".topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}";
   h += ".pill{background:#162238;border:1px solid var(--border);padding:8px 14px;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}";
   h += ".pill.brand{color:#38bdf8;border-color:#26466d;background:#15253d}";
   h += ".dot{width:8px;height:8px;border-radius:50%;background:var(--green)}";
+  h += ".sub-top{display:flex;justify-content:flex-end;margin-bottom:10px}";
+  h += ".temp-pill{background:#131c2e;border:1px solid var(--border);color:#fbbf24;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700}";
   h += ".card{background:var(--card);border:1px solid var(--border);border-radius:22px;padding:18px 14px;margin-bottom:14px}";
   h += ".hero{text-align:center}";
   h += ".pv-val{font-size:40px;font-weight:800;letter-spacing:-0.5px}";
@@ -573,6 +618,7 @@ String buildHtmlPage() {
   h += "<div class='pill' id='ntpBadge'>IP: --</div>";
   h += "<div class='pill'><span class='dot'></span><span id='clock'>--:--:--</span></div>";
   h += "</div>";
+  h += "<div class='sub-top'><div class='temp-pill' id='weatherTemp'>Thời tiết: --°C</div></div>";
 
   h += "<div class='card hero' id='sec-overview'>";
   h += "<div class='pv-val' id='pvW'>0 W</div>";
@@ -610,12 +656,13 @@ String buildHtmlPage() {
   h += "<span class='badge' id='bRs485'>RS485 OK</span>";
   h += "<span class='badge' id='bCan'>CAN 500K: OK</span>";
   h += "<span class='badge' id='bTemp'>Inv: 35.0C</span>";
+  h += "<span class='badge' id='bBatTemp'>Pin: 32.0C</span>";
   h += "<span class='badge' id='bSched'>Hoa luoi PV: 0 W</span>";
   h += "</div></div>";
 
   h += "<div class='grid2'>";
   h += "<div class='card'><div class='mini-title'>Mặt trời hôm nay</div><div class='big-num'><span id='kwhPv'>0.0</span> <span class='unit'>kWh</span></div><div class='sub-txt'>Công suất: <b id='pvSub'>0 W</b></div></div>";
-  h += "<div class='card'><div class='mini-title'>Pin (8S 280Ah)</div><div class='big-num' id='batWCard'>0 W</div><div class='bars' id='socBars'></div><div class='sub-txt' id='batSub'>70% · 26.6 V · 0.0 A</div></div>";
+  h += "<div class='card'><div class='mini-title'>Pin (8S 280Ah)</div><div class='big-num' id='batWCard'>0 W</div><div class='bars' id='socBars'></div><div class='sub-txt' id='batSub'>70% · 26.6 V · 0.0 A · 32.0°C</div></div>";
   h += "</div>";
 
   h += "<div class='card' id='sec-stats'>";
@@ -661,6 +708,7 @@ String buildHtmlPage() {
   h += "function renderBars(soc){var n=Math.round(soc/10),s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
   h += "document.getElementById('clock').innerText=d.time;";
+  h += "document.getElementById('weatherTemp').innerText=d.weatherOk?('Thời tiết: '+d.weatherTemp.toFixed(1)+'°C'):'Thời tiết: --°C';";
   h += "document.getElementById('ntpBadge').innerText='IP: '+d.wifiIp;";
   h += "document.getElementById('curApName').innerText=d.apSsid;";
   h += "document.getElementById('curApIp').innerText=d.apIp;";
@@ -673,13 +721,14 @@ String buildHtmlPage() {
   h += "document.getElementById('loadW').innerText=Math.round(d.loadW)+' W';";
   h += "document.getElementById('batSoc').innerText=Math.round(d.soc)+'%';";
   h += "var bw=Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
-  h += "if(d.batA<-0.15){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · '+Math.abs(d.batA).toFixed(1)+' A xa';}";
-  h += "else if(d.batA>0.15){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · '+d.batA.toFixed(1)+' A sac';}";
-  h += "else{document.getElementById('batState').innerText='PIN · CHỜ 0 W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · 0.0 A';}";
+  h += "if(d.batA<-0.15){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · '+Math.abs(d.batA).toFixed(1)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
+  h += "else if(d.batA>0.15){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · '+d.batA.toFixed(1)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
+  h += "else{document.getElementById('batState').innerText='PIN · CHỜ 0 W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · 0.0 A · '+d.batTemp.toFixed(1)+'°C';}";
   h += "renderBars(d.soc);";
   h += "document.getElementById('bRs485').innerText=d.rs485Ok?'RS485 OK':'RS485 LOI';";
   h += "document.getElementById('bCan').innerText=d.canOk?'CAN 500K: OK':'CAN LOI';";
   h += "document.getElementById('bTemp').innerText='Inv: '+d.invTemp.toFixed(1)+'C';";
+  h += "document.getElementById('bBatTemp').innerText='Pin: '+d.batTemp.toFixed(1)+'C';";
   h += "document.getElementById('bSched').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
   h += "document.getElementById('curLimitW').value=d.activeExportW+' W (Cai: '+d.cfg.gridExpW+'W)';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
@@ -776,6 +825,8 @@ void handleStatus() {
   String json = "{";
   json += "\"time\":\"" + String(timeStr) + "\",";
   json += "\"ntp\":" + String(ntpOk ? "true" : "false") + ",";
+  json += "\"weatherOk\":" + String(weatherOk ? "true" : "false") + ",";
+  json += "\"weatherTemp\":" + String(weatherOk ? weatherTempC : 0.0f, 1) + ",";
   json += "\"apSsid\":\"" + safeApSsid + "\",";
   json += "\"apIp\":\"" + WiFi.softAPIP().toString() + "\",";
   json += "\"wifiSsid\":\"" + safeSsid + "\",";
@@ -788,6 +839,7 @@ void handleStatus() {
   json += "\"batV\":" + String(batVoltage, 2) + ",";
   json += "\"batA\":" + String(batCurrent, 2) + ",";
   json += "\"batW\":" + String(batW, 1) + ",";
+  json += "\"batTemp\":" + String(batTemp, 1) + ",";
   json += "\"invTemp\":" + String(invTemp, 1) + ",";
   json += "\"activeExportW\":" + String(activeExportW) + ",";
   json += "\"rs485Ok\":" + String(rs485Ok ? "true" : "false") + ",";
@@ -924,6 +976,11 @@ void loop() {
     pollSenergy();
     requestJkBms();
     sendPylonCanFrames();
+  }
+
+  if (now - lastWeatherMs >= 600000 || lastWeatherMs == 0) {
+    lastWeatherMs = now;
+    fetchWeatherTemp();
   }
 
   if (now - lastEnergyMs >= 2000) {
