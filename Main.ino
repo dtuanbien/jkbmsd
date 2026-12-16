@@ -102,14 +102,14 @@ struct SystemState {
   float gridHz = 50.0f;
   float gridBuyKwhToday = 0.0f;
   float gridSellKwhToday = 0.0f;
-  int   gridRegIdx = -1; // -1: tự tính cân bằng/0x1036, 0..15: lấy từ raw1300
+  int   gridRegIdx = -1; // -1: chỉ lấy từ 0x1036 nếu có, 0..15: lấy từ raw1300
   float gridScale  = 0.1f;
 
   float loadW = 0.0f;
   float loadA = 0.0f;
   float loadKwhToday = 0.0f;
   float backupLoadW = 0.0f;
-  int   loadRegIdx = -1; // -1: 0x103C hoặc cân bằng, 0..15: lấy từ raw1300
+  int   loadRegIdx = -1; // -1: chỉ lấy từ 0x103C nếu có, 0..15: lấy từ raw1300
   float loadScale  = 0.1f;
 
   float invTempC = 35.0f;
@@ -956,6 +956,10 @@ void pollSenergy() {
   bool gotGrid = false;
   bool gotLoad = false;
 
+  st.pvW = 0.0f;
+  st.gridW = 0.0f;
+  st.loadW = 0.0f;
+
   // 1) Đọc khối 32 thanh ghi 0x1300..0x131F
   bool ok1300 = readRegsOnceFc(st.activeRs485Id, 0x03, 0x1300, 32, blk1300);
   if (ok1300) {
@@ -988,7 +992,7 @@ void pollSenergy() {
     }
   }
 
-  // 2) Thử các thanh ghi chuẩn 0x10xx nếu chưa lấy được trực tiếp từ 0x1300
+  // 2) Chỉ lấy thanh ghi trực tiếp nếu chưa ánh xạ từ 0x1300 (không tự trừ bù ra số ảo)
   if (!gotPv && readRegsOnceFc(st.activeRs485Id, 0x03, 0x100A, 2, pair)) {
     anyOk = true;
     float pvSum = (float)regsToU32(pair[0], pair[1]);
@@ -998,20 +1002,20 @@ void pollSenergy() {
     }
   }
 
-  if (!gotGrid && readRegsOnceFc(st.activeRs485Id, 0x03, 0x1036, 2, pair)) {
+  if (!gotGrid && st.gridRegIdx < 0 && readRegsOnceFc(st.activeRs485Id, 0x03, 0x1036, 2, pair)) {
     anyOk = true;
     float gw = (float)regsToS32(pair[0], pair[1]);
-    if (isReasonablePowerW(gw) && std::fabs(gw) > 0.1f) {
+    if (isReasonablePowerW(gw)) {
       st.gridW = gw;
       gotGrid = true;
     }
   }
 
-  if (!gotLoad && readRegsOnceFc(st.activeRs485Id, 0x03, 0x103C, 2, pair)) {
+  if (!gotLoad && st.loadRegIdx < 0 && readRegsOnceFc(st.activeRs485Id, 0x03, 0x103C, 2, pair)) {
     anyOk = true;
     float lw = (float)regsToU32(pair[0], pair[1]);
-    if (isReasonablePowerW(lw) && lw > 0.1f) {
-      st.loadW = lw;
+    if (isReasonablePowerW(lw)) {
+      st.loadW = maxF(0.0f, lw);
       gotLoad = true;
     }
   }
@@ -1019,15 +1023,6 @@ void pollSenergy() {
   // 3) Công suất pin từ BMS
   if (st.bmsConnected && st.batV > 10.0f) {
     st.batW = st.batV * st.batA;
-  }
-
-  // 4) Tính công suất lưới khi biến tần đang chạy (pvW + batW + gridW = loadW => gridW = loadW - pvW - batW)
-  // Lưu ý quy ước: batW > 0 là sạc pin (tiêu thụ), batW < 0 là xả pin (cấp ra); gridW > 0 là mua lưới, gridW < 0 là bán lưới
-  if (anyOk && !gotGrid) {
-    float calcGridW = st.loadW - st.pvW - st.batW;
-    if (isReasonablePowerW(calcGridW)) {
-      st.gridW = calcGridW;
-    }
   }
 
   if (!anyOk) {
@@ -1444,7 +1439,7 @@ void sendMainPageStream() {
 
   html += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, Ánh xạ & 2 lịch xả</b>"
           "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W (" + activeDisTxt + ")</b></div>"
-          "<span class='sec-title'>Ánh xạ thanh ghi 0x1300 (R0..R15, -1 = tự động)</span>"
+          "<span class='sec-title'>Ánh xạ thanh ghi 0x1300 (R0..R15, -1 = không ép)</span>"
           "<div class='row'><span>Chỉ số PV (0..15) & Hệ số</span><div><input type='number' min='0' max='15' name='pv_idx' value='" + String(st.pvRegIdx) + "' style='width:54px'> <input type='number' min='0.01' max='10' step='0.01' name='pv_scl' value='" + String(st.pvScale, 2) + "' style='width:64px'></div></div>"
           "<div class='row'><span>Chỉ số Lưới (-1..15) & Hệ số</span><div><input type='number' min='-1' max='15' name='grd_idx' value='" + String(st.gridRegIdx) + "' style='width:54px'> <input type='number' min='0.01' max='10' step='0.01' name='grd_scl' value='" + String(st.gridScale, 2) + "' style='width:64px'></div></div>"
           "<div class='row'><span>Chỉ số Tải (-1..15) & Hệ số</span><div><input type='number' min='-1' max='15' name='lod_idx' value='" + String(st.loadRegIdx) + "' style='width:54px'> <input type='number' min='0.01' max='10' step='0.01' name='lod_scl' value='" + String(st.loadScale, 2) + "' style='width:64px'></div></div>"
