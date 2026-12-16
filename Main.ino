@@ -6,48 +6,47 @@
 #include <driver/twai.h>
 #include <time.h>
 
-// ================= CẤU HÌNH MẠNG & CHÂN KẾT NỐI =================
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = ""; // Điền mật khẩu Wi-Fi nếu nạp mới lần đầu
+const char* DEFAULT_PASS = "";
 
-// RS485 Senergy 4K (RX=27, TX=26, 9600bps)
 #define RS485_RX 27
 #define RS485_TX 26
 HardwareSerial SerialInv(1);
 
-// JK-BMS UART (RX=16, TX=17, 115200bps)
 #define BMS_RX 16
 #define BMS_TX 17
 HardwareSerial SerialBMS(2);
 
-// CAN SN65HVD230 (TX=5, RX=4, 500kbps)
 #define CAN_TX GPIO_NUM_5
 #define CAN_RX GPIO_NUM_4
 
 WebServer server(80);
 Preferences prefs;
 
-// ================= BIẾN DỮ LIỆU HỆ THỐNG =================
 struct SystemConfig {
   String wifi_ssid;
   String wifi_pass;
-  uint8_t modbus_id = 1;
-  uint16_t scan_addr = 0x1300;
-  uint8_t scan_count = 32;
+  uint8_t modbus_id;
+  uint16_t scan_addr;
+  uint8_t scan_count;
 
-  // Ánh xạ thanh ghi khối 0x1300
-  uint8_t idx_grid = 1;    float scale_grid = 0.1f;
-  uint8_t idx_load = 11;   float scale_load = 0.1f;
-  uint8_t idx_pv   = 0;    float scale_pv   = 0.1f;
+  uint8_t idx_grid;
+  float scale_grid;
+  uint8_t idx_load;
+  float scale_load;
+  uint8_t idx_pv;
+  float scale_pv;
 
-  // Giới hạn sạc/xả & 2 lịch xả
-  float max_charge_a = 40.0f;
-  float max_discharge_a = 80.0f;
-  int sch1_start = 7, sch1_end = 16, sch1_watts = 5;
-  int sch2_start = 16, sch2_end = 7, sch2_watts = 1800;
+  float max_charge_a;
+  float max_discharge_a;
+  int sch1_start;
+  int sch1_end;
+  int sch1_watts;
+  int sch2_start;
+  int sch2_end;
+  int sch2_watts;
 } cfg;
 
-// Dữ liệu biến tần Senergy
 uint16_t rawRegs[64] = {0};
 float invGridW = 0.0f;
 float invLoadW = 0.0f;
@@ -56,9 +55,8 @@ float invTemp  = 35.0f;
 uint32_t rs485TxCount = 0;
 uint32_t rs485OkCount = 0;
 bool rs485Ok = false;
-String scanResultText = "Chưa dò";
+String scanResultText = "Chua do";
 
-// Dữ liệu JK-BMS (8S 280Ah)
 float cellV[8] = {3.329, 3.331, 3.328, 3.329, 3.322, 3.329, 3.329, 3.329};
 float batVoltage = 26.6f;
 float batCurrent = 0.0f;
@@ -69,32 +67,50 @@ bool mosDischarge = true;
 bool bmsOk = false;
 unsigned long lastBmsMs = 0;
 
-// Dữ liệu CAN Pylontech
 uint32_t canTxCount = 0;
 uint32_t canErrCount = 0;
 bool canOk = false;
 
-// Năng lượng thống kê trong ngày (kWh)
 float kwhPv = 0.0f, kwhChg = 0.0f, kwhDis = 0.0f, kwhBuy = 0.0f, kwhSell = 0.0f, kwhLoad = 0.0f;
 unsigned long lastEnergyMs = 0;
 int lastDay = -1;
 
-// ================= LƯU & TẢI CẤU HÌNH FLASH =================
+void initDefaultConfig() {
+  cfg.wifi_ssid = DEFAULT_SSID;
+  cfg.wifi_pass = DEFAULT_PASS;
+  cfg.modbus_id = 1;
+  cfg.scan_addr = 0x1300;
+  cfg.scan_count = 32;
+  cfg.idx_grid = 1;
+  cfg.scale_grid = 0.1f;
+  cfg.idx_load = 11;
+  cfg.scale_load = 0.1f;
+  cfg.idx_pv = 0;
+  cfg.scale_pv = 0.1f;
+  cfg.max_charge_a = 40.0f;
+  cfg.max_discharge_a = 80.0f;
+  cfg.sch1_start = 7;
+  cfg.sch1_end = 16;
+  cfg.sch1_watts = 5;
+  cfg.sch2_start = 16;
+  cfg.sch2_end = 7;
+  cfg.sch2_watts = 1800;
+}
+
 void loadConfig() {
+  initDefaultConfig();
   prefs.begin("senergy_cfg", true);
   cfg.wifi_ssid = prefs.getString("ssid", DEFAULT_SSID);
   cfg.wifi_pass = prefs.getString("pass", DEFAULT_PASS);
   cfg.modbus_id = prefs.getUChar("mb_id", 1);
   cfg.scan_addr = prefs.getUShort("sc_addr", 0x1300);
   cfg.scan_count = prefs.getUChar("sc_cnt", 32);
-
   cfg.idx_grid = prefs.getUChar("i_grid", 1);
   cfg.scale_grid = prefs.getFloat("s_grid", 0.1f);
   cfg.idx_load = prefs.getUChar("i_load", 11);
   cfg.scale_load = prefs.getFloat("s_load", 0.1f);
   cfg.idx_pv = prefs.getUChar("i_pv", 0);
   cfg.scale_pv = prefs.getFloat("s_pv", 0.1f);
-
   cfg.max_charge_a = prefs.getFloat("chg_a", 40.0f);
   cfg.max_discharge_a = prefs.getFloat("dis_a", 80.0f);
   cfg.sch1_start = prefs.getInt("s1_s", 7);
@@ -113,14 +129,12 @@ void saveConfig() {
   prefs.putUChar("mb_id", cfg.modbus_id);
   prefs.putUShort("sc_addr", cfg.scan_addr);
   prefs.putUChar("sc_cnt", cfg.scan_count);
-
   prefs.putUChar("i_grid", cfg.idx_grid);
   prefs.putFloat("s_grid", cfg.scale_grid);
   prefs.putUChar("i_load", cfg.idx_load);
   prefs.putFloat("s_load", cfg.scale_load);
   prefs.putUChar("i_pv", cfg.idx_pv);
   prefs.putFloat("s_pv", cfg.scale_pv);
-
   prefs.putFloat("chg_a", cfg.max_charge_a);
   prefs.putFloat("dis_a", cfg.max_discharge_a);
   prefs.putInt("s1_s", cfg.sch1_start);
@@ -132,7 +146,6 @@ void saveConfig() {
   prefs.end();
 }
 
-// ================= MODBUS RTU CRC16 & ĐỌC SENERGY =================
 uint16_t modbusCRC(const uint8_t* buf, size_t len) {
   uint16_t crc = 0xFFFF;
   for (size_t pos = 0; pos < len; pos++) {
@@ -198,11 +211,9 @@ void pollSenergy() {
   uint16_t buf[16] = {0};
   if (readModbusRegisters(cfg.modbus_id, 0x03, 0x1300, 16, buf)) {
     for (int i = 0; i < 16; i++) rawRegs[i] = buf[i];
-
     int16_t sGrid = (int16_t)rawRegs[cfg.idx_grid < 16 ? cfg.idx_grid : 1];
     uint16_t uLoad = rawRegs[cfg.idx_load < 16 ? cfg.idx_load : 11];
     uint16_t uPv   = rawRegs[cfg.idx_pv < 16 ? cfg.idx_pv : 0];
-
     invGridW = sGrid * cfg.scale_grid;
     invLoadW = uLoad * cfg.scale_load;
     invPvW   = uPv * cfg.scale_pv;
@@ -221,14 +232,13 @@ void runCustomScan() {
         found++;
       }
     }
-    if (found == 0) out += "Toàn bộ bằng 0";
+    if (found == 0) out += "Toan bo bang 0";
     scanResultText = out;
   } else {
-    scanResultText = "Lỗi không phản hồi từ biến tần (kiểm tra ID/RS485)";
+    scanResultText = "Loi khong phan hoi tu bien tan";
   }
 }
 
-// ================= ĐỌC JK-BMS UART (KHUNG 0x4E 0x57) =================
 void requestJkBms() {
   uint8_t cmd[21] = {
     0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
@@ -305,7 +315,6 @@ void parseJkBms() {
   if (millis() - lastBmsMs > 5000) bmsOk = false;
 }
 
-// ================= CAN BUS PYLONTECH 500KBPS =================
 void setupCan() {
   twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX, CAN_RX, TWAI_MODE_NORMAL);
   twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
@@ -318,19 +327,18 @@ void setupCan() {
   }
 }
 
+bool hourInRange(int hour, int startH, int endH) {
+  if (startH == endH) return false;
+  if (startH < endH) return (hour >= startH && hour < endH);
+  return (hour >= startH || hour < endH);
+}
+
 int getActiveDischargeLimitWatts() {
   struct tm timeinfo;
   if (!getLocalTime(&timeinfo, 10)) return cfg.sch2_watts;
   int h = timeinfo.tm_hour;
-
-  auto inRange = [](int hour, int startH, int endH) {
-    if (startH == endH) return false;
-    if (startH < endH) return (hour >= startH && hour < endH);
-    return (hour >= startH || hour < endH);
-  };
-
-  if (inRange(h, cfg.sch1_start, cfg.sch1_end)) return cfg.sch1_watts;
-  if (inRange(h, cfg.sch2_start, cfg.sch2_end)) return cfg.sch2_watts;
+  if (hourInRange(h, cfg.sch1_start, cfg.sch1_end)) return cfg.sch1_watts;
+  if (hourInRange(h, cfg.sch2_start, cfg.sch2_end)) return cfg.sch2_watts;
   return cfg.sch2_watts;
 }
 
@@ -390,344 +398,189 @@ void sendPylonCanFrames() {
   }
 }
 
-// ================= GIAO DIỆN WEB 3D ISOMETRIC =================
-const char INDEX_HTML[] PROGMEM = R"HTMLPAGE(
-<!DOCTYPE html>
-<html lang="vi">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>Senergy 4k - Giám sát năng lượng</title>
-<style>
-  :root{--bg:#0b111e;--card:#131c2e;--border:#1f2d47;--text:#eef3fb;--muted:#8a9bb8;--green:#10b981;--amber:#f59e0b;--blue:#38bdf8;}
-  *{box-sizing:border-box;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-  body{background:var(--bg);color:var(--text);padding:12px 12px 76px;max-width:520px;margin:0 auto}
-  .topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
-  .pill{background:#162238;border:1px solid var(--border);padding:7px 13px;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px;color:var(--text)}
-  .pill.brand{color:#38bdf8;border-color:#26466d;background:linear-gradient(135deg,#15253d,#101b2e);letter-spacing:.3px}
-  .dot{width:8px;height:8px;border-radius:50%;background:var(--green)}
-  .card{background:var(--card);border:1px solid var(--border);border-radius:20px;padding:16px;margin-bottom:12px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
-  .hero{text-align:center;position:relative;overflow:hidden}
-  .pv-val{font-size:36px;font-weight:800;line-height:1.1}
-  .pv-lbl{color:var(--amber);font-size:13px;font-weight:700;letter-spacing:.8px;margin-top:4px}
-  .mid-row{display:flex;align-items:center;justify-content:space-between;margin:6px 0}
-  .side-box{width:27%;text-align:center;z-index:2}
-  .side-val{font-size:22px;font-weight:800}
-  .side-lbl{font-size:12px;font-weight:700;margin-top:3px;color:var(--muted)}
-  .house-wrap{width:46%;display:flex;justify-content:center;align-items:center}
-  .house-svg{width:100%;max-width:235px;height:auto;overflow:visible;filter:drop-shadow(0 8px 18px rgba(16,185,129,.14))}
-  .bat-val{font-size:34px;font-weight:800;margin-top:2px}
-  .bat-lbl{font-size:13px;font-weight:700;color:var(--green);margin-top:2px}
-  .badges{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px}
-  .badge{background:#18243b;border:1px solid var(--border);padding:5px 12px;border-radius:999px;font-size:12px;font-weight:600;color:#cbd5e1}
-  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-  .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-  .mini-title{font-size:13px;color:var(--muted);font-weight:600;margin-bottom:6px;display:flex;align-items:center;gap:6px}
-  .big-num{font-size:26px;font-weight:800}
-  .unit{font-size:14px;font-weight:600;color:var(--muted)}
-  .sub-txt{font-size:12px;color:var(--muted);margin-top:6px}
-  .bars{display:flex;gap:4px;margin:10px 0 6px}
-  .bar{height:12px;flex:1;border-radius:4px;background:#24324d}
-  .bar.on{background:var(--green)}
-  .stat-box{background:#0f1726;border:1px solid var(--border);border-radius:14px;padding:10px}
-  .stat-box .k{font-size:12px;color:var(--muted);margin-bottom:4px}
-  .stat-box .v{font-size:18px;font-weight:800}
-  .cell-box{background:#0f1726;border:1px solid var(--border);border-radius:12px;padding:8px;text-align:center}
-  .cell-box .cn{font-size:11px;color:var(--muted)}
-  .cell-box .cv{font-size:14px;font-weight:700;color:var(--blue);margin-top:2px}
-  .diag-box{background:#0b1220;border:1px dashed #2a3c5e;border-radius:12px;padding:10px;font-family:monospace;font-size:12px;color:#cbd5e1;margin-bottom:8px;word-break:break-all;line-height:1.45}
-  .form-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
-  label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
-  input{width:100%;background:#0b1220;border:1px solid var(--border);color:var(--text);padding:9px 10px;border-radius:10px;font-size:14px;font-weight:600}
-  .btn{width:100%;background:var(--green);color:#04130d;border:none;padding:12px;border-radius:12px;font-size:14px;font-weight:800;cursor:pointer;margin-top:4px}
-  .btn.sec{background:#1e293b;color:var(--text);border:1px solid var(--border)}
-  .nav{position:fixed;bottom:0;left:0;right:0;background:#0e1626;border-top:1px solid var(--border);display:flex;justify-content:space-around;padding:10px 0;max-width:520px;margin:0 auto;z-index:20}
-  .nav a{color:var(--muted);text-decoration:none;font-size:13px;font-weight:700}
-  .nav a.act{color:var(--blue)}
-  @keyframes flow{to{stroke-dashoffset:-24}}
-  .flow-line{stroke-dasharray:4 4;animation:flow 1.2s linear infinite}
-</style>
-</head>
-<body>
+String buildHtmlPage() {
+  String h = "";
+  h += "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>";
+  h += "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>";
+  h += "<title>Senergy 4k</title><style>";
+  h += ":root{--bg:#0b111e;--card:#131c2e;--border:#1f2d47;--text:#eef3fb;--muted:#8a9bb8;--green:#10b981;--amber:#f59e0b;--blue:#38bdf8}";
+  h += "*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}";
+  h += "body{background:var(--bg);color:var(--text);padding:12px 12px 76px;max-width:520px;margin:0 auto}";
+  h += ".topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}";
+  h += ".pill{background:#162238;border:1px solid var(--border);padding:7px 13px;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}";
+  h += ".pill.brand{color:#38bdf8;border-color:#26466d;background:#15253d}";
+  h += ".dot{width:8px;height:8px;border-radius:50%;background:var(--green)}";
+  h += ".card{background:var(--card);border:1px solid var(--border);border-radius:20px;padding:16px;margin-bottom:12px}";
+  h += ".hero{text-align:center}";
+  h += ".pv-val{font-size:36px;font-weight:800}";
+  h += ".pv-lbl{color:var(--amber);font-size:13px;font-weight:700;margin-top:4px}";
+  h += ".mid-row{display:flex;align-items:center;justify-content:space-between;margin:6px 0}";
+  h += ".side-box{width:27%;text-align:center}";
+  h += ".side-val{font-size:22px;font-weight:800}";
+  h += ".side-lbl{font-size:12px;font-weight:700;margin-top:3px;color:var(--muted)}";
+  h += ".house-wrap{width:46%;display:flex;justify-content:center;align-items:center}";
+  h += ".house-svg{width:100%;max-width:235px;height:auto}";
+  h += ".bat-val{font-size:34px;font-weight:800;margin-top:2px}";
+  h += ".bat-lbl{font-size:13px;font-weight:700;color:var(--green);margin-top:2px}";
+  h += ".badges{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px}";
+  h += ".badge{background:#18243b;border:1px solid var(--border);padding:5px 12px;border-radius:999px;font-size:12px;font-weight:600}";
+  h += ".grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}";
+  h += ".grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}";
+  h += ".grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}";
+  h += ".mini-title{font-size:13px;color:var(--muted);font-weight:600;margin-bottom:6px}";
+  h += ".big-num{font-size:26px;font-weight:800}";
+  h += ".unit{font-size:14px;font-weight:600;color:var(--muted)}";
+  h += ".sub-txt{font-size:12px;color:var(--muted);margin-top:6px}";
+  h += ".bars{display:flex;gap:4px;margin:10px 0 6px}";
+  h += ".bar{height:12px;flex:1;border-radius:4px;background:#24324d}";
+  h += ".bar.on{background:var(--green)}";
+  h += ".stat-box{background:#0f1726;border:1px solid var(--border);border-radius:14px;padding:10px}";
+  h += ".stat-box .k{font-size:12px;color:var(--muted);margin-bottom:4px}";
+  h += ".stat-box .v{font-size:18px;font-weight:800}";
+  h += ".cell-box{background:#0f1726;border:1px solid var(--border);border-radius:12px;padding:8px;text-align:center}";
+  h += ".cell-box .cn{font-size:11px;color:var(--muted)}";
+  h += ".cell-box .cv{font-size:14px;font-weight:700;color:var(--blue);margin-top:2px}";
+  h += ".diag-box{background:#0b1220;border:1px dashed #2a3c5e;border-radius:12px;padding:10px;font-family:monospace;font-size:12px;margin-bottom:8px;word-break:break-all}";
+  h += ".form-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}";
+  h += "label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}";
+  h += "input{width:100%;background:#0b1220;border:1px solid var(--border);color:var(--text);padding:9px 10px;border-radius:10px;font-size:14px;font-weight:600}";
+  h += ".btn{width:100%;background:var(--green);color:#04130d;border:none;padding:12px;border-radius:12px;font-size:14px;font-weight:800;margin-top:4px}";
+  h += ".btn.sec{background:#1e293b;color:var(--text);border:1px solid var(--border)}";
+  h += ".nav{position:fixed;bottom:0;left:0;right:0;background:#0e1626;border-top:1px solid var(--border);display:flex;justify-content:space-around;padding:10px 0;max-width:520px;margin:0 auto}";
+  h += ".nav a{color:var(--muted);text-decoration:none;font-size:13px;font-weight:700}";
+  h += "</style></head><body>";
 
-<div class="topbar">
-  <div class="pill brand">⚡ Senergy 4k</div>
-  <div class="pill" id="ntpBadge">🕒 NTP OK</div>
-  <div class="pill"><span class="dot"></span><span id="clock">--:--:--</span></div>
-</div>
+  h += "<div class='topbar'>";
+  h += "<div class='pill brand'>Senergy 4k</div>";
+  h += "<div class='pill' id='ntpBadge'>NTP OK</div>";
+  h += "<div class='pill'><span class='dot'></span><span id='clock'>--:--:--</span></div>";
+  h += "</div>";
 
-<div class="card hero" id="sec-overview">
-  <div class="pv-val" id="pvW">0 W</div>
-  <div class="pv-lbl">MẶT TRỜI (PV)</div>
+  h += "<div class='card hero' id='sec-overview'>";
+  h += "<div class='pv-val' id='pvW'>0 W</div>";
+  h += "<div class='pv-lbl'>MẶT TRỜI (PV)</div>";
+  h += "<div class='mid-row'>";
+  h += "<div class='side-box'><div class='side-val' id='gridW'>0 W</div><div class='side-lbl' id='gridLbl'>LƯỚI · 0 W</div></div>";
+  h += "<div class='house-wrap'>";
+  h += "<svg class='house-svg' viewBox='0 0 240 190' xmlns='http://www.w3.org/2000/svg'>";
+  h += "<polygon points='120,174 22,126 120,78 218,126' fill='#0e192d' stroke='#243a63' stroke-width='1.5'/>";
+  h += "<line x1='34' y1='118' x2='34' y2='34' stroke='#64748b' stroke-width='2.5'/>";
+  h += "<line x1='22' y1='46' x2='46' y2='46' stroke='#64748b' stroke-width='2'/>";
+  h += "<line x1='25' y1='58' x2='43' y2='58' stroke='#64748b' stroke-width='2'/>";
+  h += "<path d='M34,88 L88,114' stroke='#38bdf8' stroke-width='2' fill='none'/>";
+  h += "<polygon points='62,122 120,150 120,94 62,66' fill='#162642' stroke='#335082' stroke-width='1.5'/>";
+  h += "<polygon points='120,150 182,120 182,66 120,94' fill='#1b2f52' stroke='#3b5c94' stroke-width='1.5'/>";
+  h += "<polygon points='75,96 92,104 92,120 75,112' fill='#f59e0b' opacity='0.85'/>";
+  h += "<polygon points='148,104 166,95 166,112 148,121' fill='#f59e0b' opacity='0.85'/>";
+  h += "<polygon points='50,66 120,24 194,64 122,102' fill='#0f294a' stroke='#38bdf8' stroke-width='2'/>";
+  h += "<polygon points='64,63 120,30 180,62 122,94' fill='#1d4ed8' stroke='#7dd3fc' stroke-width='1.6'/>";
+  h += "<line x1='83' y1='52' x2='141' y2='83' stroke='#93c5fd' stroke-width='1.1'/>";
+  h += "<line x1='102' y1='41' x2='161' y2='72' stroke='#93c5fd' stroke-width='1.1'/>";
+  h += "<line x1='120' y1='30' x2='93' y2='78' stroke='#93c5fd' stroke-width='1.1'/>";
+  h += "<line x1='150' y1='46' x2='122' y2='94' stroke='#93c5fd' stroke-width='1.1'/>";
+  h += "<rect x='97' y='106' width='16' height='22' rx='3' fill='#10b981' stroke='#ecfdf5' stroke-width='1.2'/>";
+  h += "<path d='M120,76 L105,106' stroke='#f59e0b' stroke-width='2.2' fill='none'/>";
+  h += "<polygon points='166,136 196,121 196,92 166,107' fill='#0f2922' stroke='#10b981' stroke-width='1.8'/>";
+  h += "<polygon points='154,130 166,136 166,107 154,101' fill='#0b1f1a' stroke='#10b981' stroke-width='1.5'/>";
+  h += "<path d='M113,120 L154,122' stroke='#10b981' stroke-width='2.2' fill='none'/>";
+  h += "</svg></div>";
+  h += "<div class='side-box'><div class='side-val' id='loadW'>0 W</div><div class='side-lbl'>TẢI</div></div>";
+  h += "</div>";
+  h += "<div class='bat-val' id='batSoc'>70%</div>";
+  h += "<div class='bat-lbl' id='batState'>PIN · CHỜ 0 W</div>";
+  h += "<div class='badges'>";
+  h += "<span class='badge' id='bRs485'>RS485 OK</span>";
+  h += "<span class='badge' id='bCan'>CAN 500K: OK</span>";
+  h += "<span class='badge' id='bTemp'>Inv: 35.0C</span>";
+  h += "<span class='badge' id='bSched'>Xa lich: 1.80 kW</span>";
+  h += "</div></div>";
 
-  <div class="mid-row">
-    <div class="side-box">
-      <div class="side-val" id="gridW">0 W</div>
-      <div class="side-lbl" id="gridLbl">LƯỚI · 0 W</div>
-    </div>
+  h += "<div class='grid2'>";
+  h += "<div class='card'><div class='mini-title'>Mặt trời hôm nay</div><div class='big-num'><span id='kwhPv'>0.0</span> <span class='unit'>kWh</span></div><div class='sub-txt'>Công suất: <b id='pvSub'>0 W</b></div></div>";
+  h += "<div class='card'><div class='mini-title'>Pin (8S 280Ah)</div><div class='big-num' id='batWCard'>0 W</div><div class='bars' id='socBars'></div><div class='sub-txt' id='batSub'>70% · 26.6 V · 0.0 A</div></div>";
+  h += "</div>";
 
-    <div class="house-wrap">
-      <svg class="house-svg" viewBox="0 0 240 190" xmlns="http://www.w3.org/2000/svg">
-        <polygon points="120,174 22,126 120,78 218,126" fill="#0e192d" stroke="#243a63" stroke-width="1.5"/>
-        <line x1="34" y1="118" x2="34" y2="34" stroke="#64748b" stroke-width="2.5"/>
-        <line x1="22" y1="46" x2="46" y2="46" stroke="#64748b" stroke-width="2"/>
-        <line x1="25" y1="58" x2="43" y2="58" stroke="#64748b" stroke-width="2"/>
-        <path d="M34,88 L88,114" stroke="#38bdf8" stroke-width="2" fill="none" class="flow-line"/>
+  h += "<div class='card' id='sec-stats'>";
+  h += "<div style='display:flex;justify-content:space-between;margin-bottom:10px'><b>Năng lượng hôm nay</b><span style='font-size:12px;color:var(--muted)' id='deltaCell'>Lệch 0 mV</span></div>";
+  h += "<div class='grid3'>";
+  h += "<div class='stat-box'><div class='k'>Mặt trời</div><div class='v' id='stPv'>0.0 <span class='unit'>kWh</span></div></div>";
+  h += "<div class='stat-box'><div class='k'>Sạc pin</div><div class='v' id='stChg'>0.0 <span class='unit'>kWh</span></div></div>";
+  h += "<div class='stat-box'><div class='k'>Xả pin</div><div class='v' id='stDis'>0.0 <span class='unit'>kWh</span></div></div>";
+  h += "<div class='stat-box'><div class='k'>Mua lưới</div><div class='v' id='stBuy'>0.0 <span class='unit'>kWh</span></div></div>";
+  h += "<div class='stat-box'><div class='k'>Bán lưới</div><div class='v' id='stSell'>0.0 <span class='unit'>kWh</span></div></div>";
+  h += "<div class='stat-box'><div class='k'>Tải dùng</div><div class='v' id='stLoad'>0.0 <span class='unit'>kWh</span></div></div>";
+  h += "</div></div>";
 
-        <polygon points="62,122 120,150 120,94 62,66" fill="#162642" stroke="#335082" stroke-width="1.5"/>
-        <polygon points="120,150 182,120 182,66 120,94" fill="#1b2f52" stroke="#3b5c94" stroke-width="1.5"/>
-        <polygon points="75,96 92,104 92,120 75,112" fill="#f59e0b" opacity="0.85"/>
-        <polygon points="148,104 166,95 166,112 148,121" fill="#f59e0b" opacity="0.85"/>
+  h += "<div class='card'><div style='display:flex;justify-content:space-between;margin-bottom:10px'><b>Chi tiết 8 Cell JK-BMS</b><span style='font-size:12px;color:var(--green)' id='bmsStatus'>UART OK</span></div><div class='grid4' id='cellsGrid'></div></div>";
 
-        <polygon points="50,66 120,24 194,64 122,102" fill="#0f294a" stroke="#38bdf8" stroke-width="2"/>
-        <polygon points="64,63 120,30 180,62 122,94" fill="#1d4ed8" stroke="#7dd3fc" stroke-width="1.6"/>
-        <line x1="83" y1="52" x2="141" y2="83" stroke="#93c5fd" stroke-width="1.1"/>
-        <line x1="102" y1="41" x2="161" y2="72" stroke="#93c5fd" stroke-width="1.1"/>
-        <line x1="92" y1="46" x2="64" y2="63" stroke="#93c5fd" stroke-width="0.9"/>
-        <line x1="120" y1="30" x2="93" y2="78" stroke="#93c5fd" stroke-width="1.1"/>
-        <line x1="150" y1="46" x2="122" y2="94" stroke="#93c5fd" stroke-width="1.1"/>
+  h += "<div class='card' id='sec-diag'><b style='display:block;margin-bottom:10px'>Chẩn đoán & Dò thanh ghi PV (0x1300)</b>";
+  h += "<div class='diag-box' id='diagRs485'>RS485: --</div>";
+  h += "<div class='diag-box' id='diagCan'>CAN Pylon: --</div>";
+  h += "<div class='diag-box' id='diagRaw'>Raw 0x1300: --</div>";
+  h += "<div class='diag-box' id='diagScan'>Kết quả dò: --</div>";
+  h += "<div class='form-row'><div><label>Địa chỉ dò (Hex)</label><input id='inScanAddr' value='0x1300'></div><div><label>Số thanh ghi (8..64)</label><input id='inScanCnt' type='number' value='32'></div></div>";
+  h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi</button></div>";
 
-        <rect x="97" y="106" width="16" height="22" rx="3" fill="#10b981" stroke="#ecfdf5" stroke-width="1.2"/>
-        <path d="M120,76 L105,106" stroke="#f59e0b" stroke-width="2.2" fill="none" class="flow-line"/>
+  h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Ánh xạ & 2 Lịch xả</b>";
+  h += "<div class='form-row'><div><label>Chỉ số Lưới</label><input id='iGrid' type='number' value='1'></div><div><label>Hệ số Lưới</label><input id='sGrid' type='number' step='0.01' value='0.1'></div></div>";
+  h += "<div class='form-row'><div><label>Chỉ số Tải</label><input id='iLoad' type='number' value='11'></div><div><label>Hệ số Tải</label><input id='sLoad' type='number' step='0.01' value='0.1'></div></div>";
+  h += "<div class='form-row'><div><label>Chỉ số PV</label><input id='iPv' type='number' value='0'></div><div><label>Hệ số PV</label><input id='sPv' type='number' step='0.01' value='0.1'></div></div>";
+  h += "<div class='form-row'><div><label>Sạc tối đa (A)</label><input id='maxChg' type='number' value='40'></div><div><label>Xả tối đa (A)</label><input id='maxDis' type='number' value='80'></div></div>";
+  h += "<div class='form-row'><div><label>Lịch 1 (giờ bắt đầu - kết thúc)</label><input id='s1Range' value='7-16'></div><div><label>Lịch 1 Xả (W)</label><input id='s1W' type='number' value='5'></div></div>";
+  h += "<div class='form-row'><div><label>Lịch 2 (giờ bắt đầu - kết thúc)</label><input id='s2Range' value='16-7'></div><div><label>Lịch 2 Xả (W)</label><input id='s2W' type='number' value='1800'></div></div>";
+  h += "<button class='btn' onclick='saveSettings()'>Lưu & Gửi xuống thiết bị</button></div>";
 
-        <polygon points="166,136 196,121 196,92 166,107" fill="#0f2922" stroke="#10b981" stroke-width="1.8"/>
-        <polygon points="154,130 166,136 166,107 154,101" fill="#0b1f1a" stroke="#10b981" stroke-width="1.5"/>
-        <path d="M113,120 L154,122" stroke="#10b981" stroke-width="2.2" fill="none" class="flow-line"/>
-      </svg>
-    </div>
+  h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-cfg'>Thiết lập</a></div>";
 
-    <div class="side-box">
-      <div class="side-val" id="loadW">0 W</div>
-      <div class="side-lbl">TẢI</div>
-    </div>
-  </div>
-
-  <div class="bat-val" id="batSoc">70%</div>
-  <div class="bat-lbl" id="batState">PIN · CHỜ 0 W</div>
-
-  <div class="badges">
-    <span class="badge" id="bRs485">RS485 OK</span>
-    <span class="badge" id="bCan">CAN 500K: OK</span>
-    <span class="badge" id="bTemp">Inv: 35.0°C</span>
-    <span class="badge" id="bSched">Xả lịch: 1.80 kW</span>
-  </div>
-</div>
-
-<div class="grid2">
-  <div class="card">
-    <div class="mini-title">🟠 Mặt trời hôm nay</div>
-    <div class="big-num"><span id="kwhPv">0.0</span> <span class="unit">kWh</span></div>
-    <div class="sub-txt">Công suất: <b id="pvSub">0 W</b></div>
-  </div>
-  <div class="card">
-    <div class="mini-title">🟢 Pin (8S 280Ah)</div>
-    <div class="big-num" id="batWCard">0 W</div>
-    <div class="bars" id="socBars"></div>
-    <div class="sub-txt" id="batSub">70% · 26.6 V · 0.0 A</div>
-  </div>
-</div>
-
-<div class="card" id="sec-stats">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-    <b style="font-size:16px">Năng lượng hôm nay</b>
-    <span style="font-size:12px;color:var(--muted)" id="deltaCell">Lệch 0 mV</span>
-  </div>
-  <div class="grid3">
-    <div class="stat-box"><div class="k">☀️ Mặt trời</div><div class="v" id="stPv">0.0 <span class="unit">kWh</span></div></div>
-    <div class="stat-box"><div class="k">🔋 Sạc pin</div><div class="v" id="stChg">0.0 <span class="unit">kWh</span></div></div>
-    <div class="stat-box"><div class="k">🔋 Xả pin</div><div class="v" id="stDis">0.0 <span class="unit">kWh</span></div></div>
-    <div class="stat-box"><div class="k">⬇️ Mua lưới</div><div class="v" id="stBuy">0.0 <span class="unit">kWh</span></div></div>
-    <div class="stat-box"><div class="k">⬆️ Bán lưới</div><div class="v" id="stSell">0.0 <span class="unit">kWh</span></div></div>
-    <div class="stat-box"><div class="k">🏠 Tải dùng</div><div class="v" id="stLoad">0.0 <span class="unit">kWh</span></div></div>
-  </div>
-</div>
-
-<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-    <b style="font-size:15px">Chi tiết 8 Cell JK-BMS</b>
-    <span style="font-size:12px;font-weight:700;color:var(--green)" id="bmsStatus">UART OK</span>
-  </div>
-  <div class="grid4" id="cellsGrid"></div>
-</div>
-
-<div class="card" id="sec-diag">
-  <b style="font-size:15px;display:block;margin-bottom:10px">Chẩn đoán RS485, CAN & Dò thanh ghi (0x1300)</b>
-  <div class="diag-box" id="diagRs485">RS485: --</div>
-  <div class="diag-box" id="diagCan">CAN Pylon: --</div>
-  <div class="diag-box" id="diagRaw">Raw 0x1300: --</div>
-  <div class="diag-box" id="diagScan">Kết quả dò: --</div>
-
-  <div class="form-row">
-    <div><label>Địa chỉ dò (Hex)</label><input id="inScanAddr" value="0x1300"></div>
-    <div><label>Số thanh ghi (8..64)</label><input id="inScanCnt" type="number" value="32"></div>
-  </div>
-  <button class="btn sec" onclick="triggerScan()">Dò dải thanh ghi & Test RX thô</button>
-</div>
-
-<div class="card" id="sec-cfg">
-  <b style="font-size:15px;display:block;margin-bottom:10px">Thiết lập Ánh xạ Thanh ghi & 2 Lịch xả</b>
-  <div class="form-row">
-    <div><label>Chỉ số Lưới (0..15)</label><input id="iGrid" type="number" value="1"></div>
-    <div><label>Hệ số Lưới</label><input id="sGrid" type="number" step="0.01" value="0.1"></div>
-  </div>
-  <div class="form-row">
-    <div><label>Chỉ số Tải (0..15)</label><input id="iLoad" type="number" value="11"></div>
-    <div><label>Hệ số Tải</label><input id="sLoad" type="number" step="0.01" value="0.1"></div>
-  </div>
-  <div class="form-row">
-    <div><label>Chỉ số PV (0..15)</label><input id="iPv" type="number" value="0"></div>
-    <div><label>Hệ số PV</label><input id="sPv" type="number" step="0.01" value="0.1"></div>
-  </div>
-  <div class="form-row">
-    <div><label>Dòng sạc tối đa (A)</label><input id="maxChg" type="number" value="40"></div>
-    <div><label>Dòng xả tối đa (A)</label><input id="maxDis" type="number" value="80"></div>
-  </div>
-  <div class="form-row">
-    <div><label>Lịch 1 (Giờ bắt đầu - kết thúc)</label><input id="s1Range" value="7-16"></div>
-    <div><label>Lịch 1 Công suất xả (W)</label><input id="s1W" type="number" value="5"></div>
-  </div>
-  <div class="form-row">
-    <div><label>Lịch 2 (Giờ bắt đầu - kết thúc)</label><input id="s2Range" value="16-7"></div>
-    <div><label>Lịch 2 Công suất xả (W)</label><input id="s2W" type="number" value="1800"></div>
-  </div>
-  <button class="btn" onclick="saveSettings()">Lưu & Gửi xuống thiết bị</button>
-</div>
-
-<div class="nav">
-  <a href="#sec-overview" class="act">🏠 Tổng quan</a>
-  <a href="#sec-stats">📊 Thống kê</a>
-  <a href="#sec-cfg">⚙️ Thiết lập</a>
-</div>
-
-<script>
-let cfgLoaded = false;
-
-function renderBars(soc) {
-  const filled = Math.round((soc / 100) * 10);
-  let html = '';
-  for (let i = 0; i < 10; i++) html += `<div class="bar ${i < filled ? 'on' : ''}"></div>`;
-  document.getElementById('socBars').innerHTML = html;
+  h += "<script>";
+  h += "var cfgLoaded=false;";
+  h += "function renderBars(soc){var n=Math.round(soc/10),s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
+  h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
+  h += "document.getElementById('clock').innerText=d.time;";
+  h += "document.getElementById('ntpBadge').innerText=d.ntp?'NTP OK':'Cho NTP';";
+  h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
+  h += "document.getElementById('pvSub').innerText=Math.round(d.pvW)+' W';";
+  h += "document.getElementById('gridW').innerText=Math.round(Math.abs(d.gridW))+' W';";
+  h += "document.getElementById('gridLbl').innerText=d.gridW>5?'LƯỚI · MUA':(d.gridW<-5?'LƯỚI · BÁN':'LƯỚI · 0 W');";
+  h += "document.getElementById('loadW').innerText=Math.round(d.loadW)+' W';";
+  h += "document.getElementById('batSoc').innerText=Math.round(d.soc)+'%';";
+  h += "var bw=Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
+  h += "if(d.batA<-0.2){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · '+Math.abs(d.batA).toFixed(1)+' A xa';}";
+  h += "else if(d.batA>0.2){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · '+d.batA.toFixed(1)+' A sac';}";
+  h += "else{document.getElementById('batState').innerText='PIN · CHỜ 0 W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(1)+' V · 0.0 A';}";
+  h += "renderBars(d.soc);";
+  h += "document.getElementById('bRs485').innerText=d.rs485Ok?'RS485 OK':'RS485 LOI';";
+  h += "document.getElementById('bCan').innerText=d.canOk?'CAN 500K: OK':'CAN LOI';";
+  h += "document.getElementById('bTemp').innerText='Inv: '+d.invTemp.toFixed(1)+'C';";
+  h += "document.getElementById('bSched').innerText='Xa lich: '+(d.activeSchedW/1000).toFixed(2)+' kW';";
+  h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
+  h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
+  h += "document.getElementById('stChg').innerHTML=d.kwhChg.toFixed(1)+' <span class=\"unit\">kWh</span>';";
+  h += "document.getElementById('stDis').innerHTML=d.kwhDis.toFixed(1)+' <span class=\"unit\">kWh</span>';";
+  h += "document.getElementById('stBuy').innerHTML=d.kwhBuy.toFixed(1)+' <span class=\"unit\">kWh</span>';";
+  h += "document.getElementById('stSell').innerHTML=d.kwhSell.toFixed(1)+' <span class=\"unit\">kWh</span>';";
+  h += "document.getElementById('stLoad').innerHTML=d.kwhLoad.toFixed(1)+' <span class=\"unit\">kWh</span>';";
+  h += "var ch='',mn=99,mx=0;for(var i=0;i<d.cells.length;i++){var v=d.cells[i];if(v<mn)mn=v;if(v>mx)mx=v;ch+='<div class=\"cell-box\"><div class=\"cn\">C'+(i+1)+'</div><div class=\"cv\">'+v.toFixed(3)+'V</div></div>';}";
+  h += "document.getElementById('cellsGrid').innerHTML=ch;";
+  h += "document.getElementById('deltaCell').innerText='Lech '+Math.round((mx-mn)*1000)+' mV';";
+  h += "document.getElementById('bmsStatus').innerText=d.bmsOk?'UART OK':'MAT UART';";
+  h += "document.getElementById('diagRs485').innerText='RS485 (9600bps, ID='+d.mbId+', GPIO 26/27): Gui '+d.rsTx+' | OK '+d.rsOk;";
+  h += "document.getElementById('diagCan').innerText='CAN Pylon (500kbps): TX '+d.canTx+' | ERR '+d.canErr;";
+  h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300: '+rw.join(' | ');";
+  h += "document.getElementById('diagScan').innerText='Ket qua do: '+d.scanRes;";
+  h += "if(!cfgLoaded){document.getElementById('iGrid').value=d.cfg.iGrid;document.getElementById('sGrid').value=d.cfg.sGrid;document.getElementById('iLoad').value=d.cfg.iLoad;document.getElementById('sLoad').value=d.cfg.sLoad;document.getElementById('iPv').value=d.cfg.iPv;document.getElementById('sPv').value=d.cfg.sPv;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('maxDis').value=d.cfg.maxDis;document.getElementById('s1Range').value=d.cfg.s1s+'-'+d.cfg.s1e;document.getElementById('s1W').value=d.cfg.s1w;document.getElementById('s2Range').value=d.cfg.s2s+'-'+d.cfg.s2e;document.getElementById('s2W').value=d.cfg.s2w;cfgLoaded=true;}";
+  h += "}};x.open('GET','/api/status',true);x.send();}";
+  h += "function triggerScan(){var a=encodeURIComponent(document.getElementById('inScanAddr').value);var c=document.getElementById('inScanCnt').value;var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/scan?addr='+a+'&cnt='+c,true);x.send();}";
+  h += "function saveSettings(){var p1=document.getElementById('s1Range').value.split('-');var p2=document.getElementById('s2Range').value.split('-');";
+  h += "var u='/api/save?iGrid='+document.getElementById('iGrid').value+'&sGrid='+document.getElementById('sGrid').value+'&iLoad='+document.getElementById('iLoad').value+'&sLoad='+document.getElementById('sLoad').value+'&iPv='+document.getElementById('iPv').value+'&sPv='+document.getElementById('sPv').value+'&maxChg='+document.getElementById('maxChg').value+'&maxDis='+document.getElementById('maxDis').value+'&s1s='+(p1[0]||7)+'&s1e='+(p1[1]||16)+'&s1w='+document.getElementById('s1W').value+'&s2s='+(p2[0]||16)+'&s2e='+(p2[1]||7)+'&s2w='+document.getElementById('s2W').value;";
+  h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');fetchData();};x.open('GET',u,true);x.send();}";
+  h += "setInterval(fetchData,2000);fetchData();";
+  h += "</script></body></html>";
+  return h;
 }
 
-async function fetchData() {
-  try {
-    const r = await fetch('/api/status');
-    const d = await r.json();
-
-    document.getElementById('clock').innerText = d.time;
-    document.getElementById('ntpBadge').innerText = d.ntp ? '🕒 NTP OK' : '🕒 Chờ NTP';
-
-    document.getElementById('pvW').innerText = Math.round(d.pvW) + ' W';
-    document.getElementById('pvSub').innerText = Math.round(d.pvW) + ' W';
-
-    const gAbs = Math.round(Math.abs(d.gridW));
-    document.getElementById('gridW').innerText = gAbs + ' W';
-    if (d.gridW > 5) document.getElementById('gridLbl').innerText = 'LƯỚI · MUA';
-    else if (d.gridW < -5) document.getElementById('gridLbl').innerText = 'LƯỚI · BÁN';
-    else document.getElementById('gridLbl').innerText = 'LƯỚI · 0 W';
-
-    document.getElementById('loadW').innerText = Math.round(d.loadW) + ' W';
-
-    document.getElementById('batSoc').innerText = Math.round(d.soc) + '%';
-    const bW = Math.round(Math.abs(d.batW));
-    document.getElementById('batWCard').innerText = bW + ' W';
-    if (d.batA < -0.2) {
-      document.getElementById('batState').innerText = `PIN · XẢ ${bW} W`;
-      document.getElementById('batSub').innerText = `${Math.round(d.soc)}% · ${d.batV.toFixed(1)} V · ${Math.abs(d.batA).toFixed(1)} A xả`;
-    } else if (d.batA > 0.2) {
-      document.getElementById('batState').innerText = `PIN · SẠC ${bW} W`;
-      document.getElementById('batSub').innerText = `${Math.round(d.soc)}% · ${d.batV.toFixed(1)} V · ${d.batA.toFixed(1)} A sạc`;
-    } else {
-      document.getElementById('batState').innerText = 'PIN · CHỜ 0 W';
-      document.getElementById('batSub').innerText = `${Math.round(d.soc)}% · ${d.batV.toFixed(1)} V · 0.0 A`;
-    }
-    renderBars(d.soc);
-
-    document.getElementById('bRs485').innerText = d.rs485Ok ? 'RS485 OK' : 'RS485 LỖI';
-    document.getElementById('bCan').innerText = d.canOk ? 'CAN 500K: OK' : 'CAN LỖI';
-    document.getElementById('bTemp').innerText = `Inv: ${d.invTemp.toFixed(1)}°C`;
-    document.getElementById('bSched').innerText = `Xả lịch: ${(d.activeSchedW / 1000).toFixed(2)} kW`;
-
-    document.getElementById('kwhPv').innerText = d.kwhPv.toFixed(1);
-    document.getElementById('stPv').innerHTML = `${d.kwhPv.toFixed(1)} <span class="unit">kWh</span>`;
-    document.getElementById('stChg').innerHTML = `${d.kwhChg.toFixed(1)} <span class="unit">kWh</span>`;
-    document.getElementById('stDis').innerHTML = `${d.kwhDis.toFixed(1)} <span class="unit">kWh</span>`;
-    document.getElementById('stBuy').innerHTML = `${d.kwhBuy.toFixed(1)} <span class="unit">kWh</span>`;
-    document.getElementById('stSell').innerHTML = `${d.kwhSell.toFixed(1)} <span class="unit">kWh</span>`;
-    document.getElementById('stLoad').innerHTML = `${d.kwhLoad.toFixed(1)} <span class="unit">kWh</span>`;
-
-    let cHtml = '';
-    let minV = 99, maxV = 0;
-    d.cells.forEach((v, i) => {
-      if (v < minV) minV = v;
-      if (v > maxV) maxV = v;
-      cHtml += `<div class="cell-box"><div class="cn">C${i+1}</div><div class="cv">${v.toFixed(3)}V</div></div>`;
-    });
-    document.getElementById('cellsGrid').innerHTML = cHtml;
-    document.getElementById('deltaCell').innerText = `Lệch ${Math.round((maxV - minV) * 1000)} mV`;
-    document.getElementById('bmsStatus').innerText = d.bmsOk ? 'UART OK' : 'MẤT UART';
-
-    document.getElementById('diagRs485').innerText = `RS485 (9600bps, ID=${d.mbId}, GPIO 26/27): ${d.rs485Ok ? 'OK' : 'CHỜ'} | Gửi: ${d.rsTx} | OK: ${d.rsOk}`;
-    document.getElementById('diagCan').innerText = `CAN Pylon (500kbps): ĐANG PHÁT | TX: ${d.canTx} | ERR: ${d.canErr}`;
-    document.getElementById('diagRaw').innerText = 'Raw 0x1300 (R0..R15): ' + d.raw.map((v,i)=>`R${i}=${v}`).join(' | ');
-    document.getElementById('diagScan').innerText = 'Kết quả dò: ' + d.scanRes;
-
-    if (!cfgLoaded) {
-      document.getElementById('iGrid').value = d.cfg.iGrid;
-      document.getElementById('sGrid').value = d.cfg.sGrid;
-      document.getElementById('iLoad').value = d.cfg.iLoad;
-      document.getElementById('sLoad').value = d.cfg.sLoad;
-      document.getElementById('iPv').value = d.cfg.iPv;
-      document.getElementById('sPv').value = d.cfg.sPv;
-      document.getElementById('maxChg').value = d.cfg.maxChg;
-      document.getElementById('maxDis').value = d.cfg.maxDis;
-      document.getElementById('s1Range').value = `${d.cfg.s1s}-${d.cfg.s1e}`;
-      document.getElementById('s1W').value = d.cfg.s1w;
-      document.getElementById('s2Range').value = `${d.cfg.s2s}-${d.cfg.s2e}`;
-      document.getElementById('s2W').value = d.cfg.s2w;
-      cfgLoaded = true;
-    }
-  } catch (e) {}
-}
-
-async function triggerScan() {
-  const addr = document.getElementById('inScanAddr').value;
-  const cnt = document.getElementById('inScanCnt').value;
-  await fetch(`/api/scan?addr=${encodeURIComponent(addr)}&cnt=${cnt}`);
-  fetchData();
-}
-
-async function saveSettings() {
-  const s1 = document.getElementById('s1Range').value.split('-');
-  const s2 = document.getElementById('s2Range').value.split('-');
-  const q = new URLSearchParams({
-    iGrid: document.getElementById('iGrid').value,
-    sGrid: document.getElementById('sGrid').value,
-    iLoad: document.getElementById('iLoad').value,
-    sLoad: document.getElementById('sLoad').value,
-    iPv: document.getElementById('iPv').value,
-    sPv: document.getElementById('sPv').value,
-    maxChg: document.getElementById('maxChg').value,
-    maxDis: document.getElementById('maxDis').value,
-    s1s: s1[0] || 7, s1e: s1[1] || 16, s1w: document.getElementById('s1W').value,
-    s2s: s2[0] || 16, s2e: s2[1] || 7, s2w: document.getElementById('s2W').value
-  });
-  await fetch('/api/save?' + q.toString());
-  alert('Đã lưu cấu hình vào Flash!');
-  fetchData();
-}
-
-setInterval(fetchData, 2000);
-fetchData();
-</script>
-</body>
-</html>
-)HTMLPAGE";
-
-// ================= API HTTP HANDLERS =================
 void handleRoot() {
-  server.send_P(200, "text/html", INDEX_HTML);
+  server.send(200, "text/html", buildHtmlPage());
 }
 
 void handleStatus() {
@@ -769,15 +622,11 @@ void handleStatus() {
   json += "\"kwhLoad\":" + String(kwhLoad, 2) + ",";
 
   json += "\"cells\":[";
-  for (int i = 0; i < 8; i++) {
-    json += String(cellV[i], 3) + (i < 7 ? "," : "");
-  }
+  for (int i = 0; i < 8; i++) json += String(cellV[i], 3) + (i < 7 ? "," : "");
   json += "],";
 
   json += "\"raw\":[";
-  for (int i = 0; i < 16; i++) {
-    json += String(rawRegs[i]) + (i < 15 ? "," : "");
-  }
+  for (int i = 0; i < 16; i++) json += String(rawRegs[i]) + (i < 15 ? "," : "");
   json += "],";
 
   String safeScan = scanResultText;
@@ -823,12 +672,10 @@ void handleSave() {
   if (server.hasArg("s2s")) cfg.sch2_start = server.arg("s2s").toInt();
   if (server.hasArg("s2e")) cfg.sch2_end = server.arg("s2e").toInt();
   if (server.hasArg("s2w")) cfg.sch2_watts = server.arg("s2w").toInt();
-
   saveConfig();
   server.send(200, "text/plain", "SAVED");
 }
 
-// ================= SETUP & LOOP =================
 void setup() {
   Serial.begin(115200);
   loadConfig();
@@ -837,7 +684,6 @@ void setup() {
   SerialBMS.begin(115200, SERIAL_8N1, BMS_RX, BMS_TX);
   setupCan();
 
-  // IP động (DHCP)
   WiFi.mode(WIFI_STA);
   WiFi.begin(cfg.wifi_ssid.c_str(), cfg.wifi_pass.c_str());
 
@@ -847,7 +693,6 @@ void setup() {
   }
 
   configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
-
   ArduinoOTA.setHostname("Senergy-4K-ESP32");
   ArduinoOTA.begin();
 
