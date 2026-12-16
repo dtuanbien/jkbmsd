@@ -8,10 +8,9 @@
 #include <time.h>
 
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "76767676";
-const char* DEFAULT_SSID = "Senergy_4K";
-const char* DEFAULT_PASS = "12345678";
-
+const char* DEFAULT_PASS = "";
+const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
+const char* DEFAULT_AP_PASS = "12345678";
 
 #define RS485_RX 27
 #define RS485_TX 26
@@ -30,6 +29,8 @@ Preferences prefs;
 struct SystemConfig {
   String wifi_ssid;
   String wifi_pass;
+  String ap_ssid;
+  String ap_pass;
   uint8_t modbus_id;
   uint16_t scan_addr;
   uint8_t scan_count;
@@ -85,6 +86,8 @@ int lastDay = -1;
 void initDefaultConfig() {
   cfg.wifi_ssid = DEFAULT_SSID;
   cfg.wifi_pass = DEFAULT_PASS;
+  cfg.ap_ssid = DEFAULT_AP_SSID;
+  cfg.ap_pass = DEFAULT_AP_PASS;
   cfg.modbus_id = 1;
   cfg.scan_addr = 0x1300;
   cfg.scan_count = 32;
@@ -110,6 +113,8 @@ void loadConfig() {
   prefs.begin("senergy_cfg", true);
   cfg.wifi_ssid = prefs.getString("ssid", DEFAULT_SSID);
   cfg.wifi_pass = prefs.getString("pass", DEFAULT_PASS);
+  cfg.ap_ssid = prefs.getString("ap_ssid", DEFAULT_AP_SSID);
+  cfg.ap_pass = prefs.getString("ap_pass", DEFAULT_AP_PASS);
   cfg.modbus_id = prefs.getUChar("mb_id", 1);
   cfg.scan_addr = prefs.getUShort("sc_addr", 0x1300);
   cfg.scan_count = prefs.getUChar("sc_cnt", 32);
@@ -135,6 +140,8 @@ void saveConfig() {
   prefs.begin("senergy_cfg", false);
   prefs.putString("ssid", cfg.wifi_ssid);
   prefs.putString("pass", cfg.wifi_pass);
+  prefs.putString("ap_ssid", cfg.ap_ssid);
+  prefs.putString("ap_pass", cfg.ap_pass);
   prefs.putUChar("mb_id", cfg.modbus_id);
   prefs.putUShort("sc_addr", cfg.scan_addr);
   prefs.putUChar("sc_cnt", cfg.scan_count);
@@ -156,14 +163,30 @@ void saveConfig() {
   prefs.end();
 }
 
-void connectStationWiFi() {
-  WiFi.mode(WIFI_STA);
+void startSoftApIfConfigured() {
+  String apName = cfg.ap_ssid;
+  apName.trim();
+  if (apName.length() == 0) apName = DEFAULT_AP_SSID;
+
+  String apKey = cfg.ap_pass;
+  if (apKey.length() >= 8) {
+    WiFi.softAP(apName.c_str(), apKey.c_str());
+  } else {
+    WiFi.softAP(apName.c_str());
+  }
+}
+
+void connectWiFiModes() {
+  WiFi.mode(WIFI_AP_STA);
   WiFi.disconnect();
   delay(100);
-  WiFi.begin(cfg.wifi_ssid.c_str(), cfg.wifi_pass.c_str());
-  unsigned long tStart = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - tStart < 12000) {
-    delay(300);
+  startSoftApIfConfigured();
+  if (cfg.wifi_ssid.length() > 0) {
+    WiFi.begin(cfg.wifi_ssid.c_str(), cfg.wifi_pass.c_str());
+    unsigned long tStart = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - tStart < 12000) {
+      delay(300);
+    }
   }
   configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
 }
@@ -513,56 +536,56 @@ String buildHtmlPage() {
   h += "<title>Senergy 4k</title><style>";
   h += ":root{--bg:#0b111e;--card:#131c2e;--border:#1f2d47;--text:#eef3fb;--muted:#8a9bb8;--green:#10b981;--amber:#f59e0b;--blue:#38bdf8}";
   h += "*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}";
-  h += "body{background:var(--bg);color:var(--text);padding:12px 12px 76px;max-width:520px;margin:0 auto}";
-  h += ".topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}";
-  h += ".pill{background:#162238;border:1px solid var(--border);padding:7px 13px;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}";
+  h += "body{background:var(--bg);color:var(--text);padding:12px 12px 78px;max-width:540px;margin:0 auto}";
+  h += ".topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:14px}";
+  h += ".pill{background:#162238;border:1px solid var(--border);padding:8px 14px;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}";
   h += ".pill.brand{color:#38bdf8;border-color:#26466d;background:#15253d}";
   h += ".dot{width:8px;height:8px;border-radius:50%;background:var(--green)}";
-  h += ".card{background:var(--card);border:1px solid var(--border);border-radius:20px;padding:16px;margin-bottom:12px}";
+  h += ".card{background:var(--card);border:1px solid var(--border);border-radius:22px;padding:18px 14px;margin-bottom:14px}";
   h += ".hero{text-align:center}";
-  h += ".pv-val{font-size:36px;font-weight:800}";
-  h += ".pv-lbl{color:var(--amber);font-size:13px;font-weight:700;margin-top:4px}";
-  h += ".mid-row{display:flex;align-items:center;justify-content:space-between;margin:6px 0}";
-  h += ".side-box{width:27%;text-align:center}";
-  h += ".side-val{font-size:22px;font-weight:800}";
-  h += ".side-lbl{font-size:12px;font-weight:700;margin-top:3px;color:var(--muted)}";
-  h += ".house-wrap{width:46%;display:flex;justify-content:center;align-items:center}";
-  h += ".house-svg{width:100%;max-width:235px;height:auto}";
-  h += ".bat-val{font-size:34px;font-weight:800;margin-top:2px}";
-  h += ".bat-lbl{font-size:13px;font-weight:700;color:var(--green);margin-top:2px}";
-  h += ".badges{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px}";
-  h += ".badge{background:#18243b;border:1px solid var(--border);padding:5px 12px;border-radius:999px;font-size:12px;font-weight:600}";
-  h += ".grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}";
-  h += ".grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}";
+  h += ".pv-val{font-size:40px;font-weight:800;letter-spacing:-0.5px}";
+  h += ".pv-lbl{color:var(--amber);font-size:13px;font-weight:700;margin-top:4px;letter-spacing:0.6px}";
+  h += ".mid-row{display:flex;align-items:center;justify-content:space-between;margin:10px 0 6px}";
+  h += ".side-box{width:23%;text-align:center}";
+  h += ".side-val{font-size:24px;font-weight:800}";
+  h += ".side-lbl{font-size:11px;font-weight:700;margin-top:4px;color:var(--muted);letter-spacing:0.4px}";
+  h += ".house-wrap{width:54%;display:flex;justify-content:center;align-items:center}";
+  h += ".house-svg{width:100%;max-width:310px;height:auto;display:block}";
+  h += ".bat-val{font-size:38px;font-weight:800;margin-top:6px}";
+  h += ".bat-lbl{font-size:13px;font-weight:700;color:var(--green);margin-top:3px;letter-spacing:0.5px}";
+  h += ".badges{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:16px}";
+  h += ".badge{background:#18243b;border:1px solid var(--border);padding:6px 13px;border-radius:999px;font-size:12px;font-weight:600}";
+  h += ".grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}";
+  h += ".grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}";
   h += ".grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}";
-  h += ".mini-title{font-size:13px;color:var(--muted);font-weight:600;margin-bottom:6px}";
-  h += ".big-num{font-size:26px;font-weight:800}";
+  h += ".mini-title{font-size:13px;color:var(--muted);font-weight:600;margin-bottom:8px}";
+  h += ".big-num{font-size:28px;font-weight:800}";
   h += ".unit{font-size:14px;font-weight:600;color:var(--muted)}";
-  h += ".sub-txt{font-size:12px;color:var(--muted);margin-top:6px}";
-  h += ".bars{display:flex;gap:4px;margin:10px 0 6px}";
-  h += ".bar{height:12px;flex:1;border-radius:4px;background:#24324d}";
+  h += ".sub-txt{font-size:12px;color:var(--muted);margin-top:8px}";
+  h += ".bars{display:flex;gap:5px;margin:12px 0 6px}";
+  h += ".bar{height:12px;flex:1;border-radius:5px;background:#24324d}";
   h += ".bar.on{background:var(--green)}";
-  h += ".stat-box{background:#0f1726;border:1px solid var(--border);border-radius:14px;padding:10px}";
-  h += ".stat-box .k{font-size:12px;color:var(--muted);margin-bottom:4px}";
-  h += ".stat-box .v{font-size:18px;font-weight:800}";
+  h += ".stat-box{background:#0f1726;border:1px solid var(--border);border-radius:16px;padding:12px}";
+  h += ".stat-box .k{font-size:12px;color:var(--muted);margin-bottom:6px}";
+  h += ".stat-box .v{font-size:20px;font-weight:800}";
   h += ".cell-box{background:#0f1726;border:1px solid var(--border);border-radius:12px;padding:8px;text-align:center}";
   h += ".cell-box .cn{font-size:11px;color:var(--muted)}";
   h += ".cell-box .cv{font-size:14px;font-weight:700;color:var(--blue);margin-top:2px}";
   h += ".diag-box{background:#0b1220;border:1px dashed #2a3c5e;border-radius:12px;padding:10px;font-family:monospace;font-size:12px;margin-bottom:8px;word-break:break-all}";
-  h += ".wifi-strip{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#0f1726;border:1px solid var(--border);border-radius:12px;padding:9px 12px;margin-bottom:10px;font-size:12px}";
+  h += ".wifi-strip{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#0f1726;border:1px solid var(--border);border-radius:12px;padding:9px 12px;margin-bottom:10px;font-size:12px;flex-wrap:wrap}";
   h += ".wifi-strip b{color:var(--blue)}";
   h += ".form-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}";
   h += "label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}";
   h += "input{width:100%;background:#0b1220;border:1px solid var(--border);color:var(--text);padding:9px 10px;border-radius:10px;font-size:14px;font-weight:600}";
   h += ".btn{width:100%;background:var(--green);color:#04130d;border:none;padding:12px;border-radius:12px;font-size:14px;font-weight:800;margin-top:4px}";
   h += ".btn.sec{background:#1e293b;color:var(--text);border:1px solid var(--border)}";
-  h += ".nav{position:fixed;bottom:0;left:0;right:0;background:#0e1626;border-top:1px solid var(--border);display:flex;justify-content:space-around;padding:10px 0;max-width:520px;margin:0 auto}";
-  h += ".nav a{color:var(--muted);text-decoration:none;font-size:13px;font-weight:700}";
+  h += ".nav{position:fixed;bottom:0;left:0;right:0;background:#0e1626;border-top:1px solid var(--border);display:flex;justify-content:space-around;padding:12px 0;max-width:540px;margin:0 auto}";
+  h += ".nav a{color:var(--muted);text-decoration:none;font-size:14px;font-weight:700}";
   h += "</style></head><body>";
 
   h += "<div class='topbar'>";
   h += "<div class='pill brand'>Senergy 4k</div>";
-  h += "<div class='pill' id='ntpBadge'>NTP OK</div>";
+  h += "<div class='pill' id='ntpBadge'>IP: --</div>";
   h += "<div class='pill'><span class='dot'></span><span id='clock'>--:--:--</span></div>";
   h += "</div>";
 
@@ -572,27 +595,27 @@ String buildHtmlPage() {
   h += "<div class='mid-row'>";
   h += "<div class='side-box'><div class='side-val' id='gridW'>0 W</div><div class='side-lbl' id='gridLbl'>LƯỚI · 0 W</div></div>";
   h += "<div class='house-wrap'>";
-  h += "<svg class='house-svg' viewBox='0 0 240 190' xmlns='http://www.w3.org/2000/svg'>";
-  h += "<polygon points='120,174 22,126 120,78 218,126' fill='#0e192d' stroke='#243a63' stroke-width='1.5'/>";
-  h += "<line x1='34' y1='118' x2='34' y2='34' stroke='#64748b' stroke-width='2.5'/>";
-  h += "<line x1='22' y1='46' x2='46' y2='46' stroke='#64748b' stroke-width='2'/>";
-  h += "<line x1='25' y1='58' x2='43' y2='58' stroke='#64748b' stroke-width='2'/>";
-  h += "<path d='M34,88 L88,114' stroke='#38bdf8' stroke-width='2' fill='none'/>";
-  h += "<polygon points='62,122 120,150 120,94 62,66' fill='#162642' stroke='#335082' stroke-width='1.5'/>";
-  h += "<polygon points='120,150 182,120 182,66 120,94' fill='#1b2f52' stroke='#3b5c94' stroke-width='1.5'/>";
-  h += "<polygon points='75,96 92,104 92,120 75,112' fill='#f59e0b' opacity='0.85'/>";
-  h += "<polygon points='148,104 166,95 166,112 148,121' fill='#f59e0b' opacity='0.85'/>";
-  h += "<polygon points='50,66 120,24 194,64 122,102' fill='#0f294a' stroke='#38bdf8' stroke-width='2'/>";
-  h += "<polygon points='64,63 120,30 180,62 122,94' fill='#1d4ed8' stroke='#7dd3fc' stroke-width='1.6'/>";
-  h += "<line x1='83' y1='52' x2='141' y2='83' stroke='#93c5fd' stroke-width='1.1'/>";
-  h += "<line x1='102' y1='41' x2='161' y2='72' stroke='#93c5fd' stroke-width='1.1'/>";
-  h += "<line x1='120' y1='30' x2='93' y2='78' stroke='#93c5fd' stroke-width='1.1'/>";
-  h += "<line x1='150' y1='46' x2='122' y2='94' stroke='#93c5fd' stroke-width='1.1'/>";
-  h += "<rect x='97' y='106' width='16' height='22' rx='3' fill='#10b981' stroke='#ecfdf5' stroke-width='1.2'/>";
-  h += "<path d='M120,76 L105,106' stroke='#f59e0b' stroke-width='2.2' fill='none'/>";
-  h += "<polygon points='166,136 196,121 196,92 166,107' fill='#0f2922' stroke='#10b981' stroke-width='1.8'/>";
-  h += "<polygon points='154,130 166,136 166,107 154,101' fill='#0b1f1a' stroke='#10b981' stroke-width='1.5'/>";
-  h += "<path d='M113,120 L154,122' stroke='#10b981' stroke-width='2.2' fill='none'/>";
+  h += "<svg class='house-svg' viewBox='0 0 320 245' xmlns='http://www.w3.org/2000/svg'>";
+  h += "<polygon points='160,224 28,162 160,98 292,162' fill='#0e192d' stroke='#243a63' stroke-width='1.8'/>";
+  h += "<line x1='44' y1='150' x2='44' y2='42' stroke='#64748b' stroke-width='3'/>";
+  h += "<line x1='28' y1='58' x2='60' y2='58' stroke='#64748b' stroke-width='2.4'/>";
+  h += "<line x1='32' y1='74' x2='56' y2='74' stroke='#64748b' stroke-width='2.4'/>";
+  h += "<path d='M44,110 L118,144' stroke='#38bdf8' stroke-width='2.5' fill='none'/>";
+  h += "<polygon points='82,156 160,194 160,118 82,80' fill='#162642' stroke='#335082' stroke-width='1.8'/>";
+  h += "<polygon points='160,194 242,154 242,80 160,118' fill='#1b2f52' stroke='#3b5c94' stroke-width='1.8'/>";
+  h += "<polygon points='98,120 122,132 122,154 98,142' fill='#f59e0b' opacity='0.88'/>";
+  h += "<polygon points='196,132 220,120 220,142 196,154' fill='#f59e0b' opacity='0.88'/>";
+  h += "<polygon points='64,82 160,28 258,80 162,130' fill='#0f294a' stroke='#38bdf8' stroke-width='2.4'/>";
+  h += "<polygon points='84,78 160,36 240,78 162,120' fill='#1d4ed8' stroke='#7dd3fc' stroke-width='2'/>";
+  h += "<line x1='110' y1='64' x2='188' y2='106' stroke='#93c5fd' stroke-width='1.3'/>";
+  h += "<line x1='135' y1='50' x2='214' y2='92' stroke='#93c5fd' stroke-width='1.3'/>";
+  h += "<line x1='160' y1='36' x2='123' y2='99' stroke='#93c5fd' stroke-width='1.3'/>";
+  h += "<line x1='200' y1='57' x2='162' y2='120' stroke='#93c5fd' stroke-width='1.3'/>";
+  h += "<rect x='128' y='136' width='22' height='28' rx='4' fill='#10b981' stroke='#ecfdf5' stroke-width='1.5'/>";
+  h += "<path d='M160,96 L139,136' stroke='#f59e0b' stroke-width='2.8' fill='none'/>";
+  h += "<polygon points='220,176 260,156 260,116 220,136' fill='#0f2922' stroke='#10b981' stroke-width='2.2'/>";
+  h += "<polygon points='204,168 220,176 220,136 204,128' fill='#0b1f1a' stroke='#10b981' stroke-width='1.8'/>";
+  h += "<path d='M150,154 L204,156' stroke='#10b981' stroke-width='2.8' fill='none'/>";
   h += "</svg></div>";
   h += "<div class='side-box'><div class='side-val' id='loadW'>0 W</div><div class='side-lbl'>TẢI</div></div>";
   h += "</div>";
@@ -602,7 +625,7 @@ String buildHtmlPage() {
   h += "<span class='badge' id='bRs485'>RS485 OK</span>";
   h += "<span class='badge' id='bCan'>CAN 500K: OK</span>";
   h += "<span class='badge' id='bTemp'>Inv: 35.0C</span>";
-  h += "<span class='badge' id='bSched'>Day luoi: 1.70 kW</span>";
+  h += "<span class='badge' id='bSched'>Xa lich: 1.80 kW</span>";
   h += "</div></div>";
 
   h += "<div class='grid2'>";
@@ -611,13 +634,13 @@ String buildHtmlPage() {
   h += "</div>";
 
   h += "<div class='card' id='sec-stats'>";
-  h += "<div style='display:flex;justify-content:space-between;margin-bottom:10px'><b>Năng lượng hôm nay</b><span style='font-size:12px;color:var(--muted)' id='deltaCell'>Lệch 0 mV</span></div>";
+  h += "<div style='display:flex;justify-content:space-between;margin-bottom:12px'><b>Năng lượng hôm nay</b><span style='font-size:12px;color:var(--muted)' id='deltaCell'>Lech 9 mV</span></div>";
   h += "<div class='grid3'>";
   h += "<div class='stat-box'><div class='k'>Mặt trời</div><div class='v' id='stPv'>0.0 <span class='unit'>kWh</span></div></div>";
   h += "<div class='stat-box'><div class='k'>Sạc pin</div><div class='v' id='stChg'>0.0 <span class='unit'>kWh</span></div></div>";
   h += "<div class='stat-box'><div class='k'>Xả pin</div><div class='v' id='stDis'>0.0 <span class='unit'>kWh</span></div></div>";
   h += "<div class='stat-box'><div class='k'>Mua lưới</div><div class='v' id='stBuy'>0.0 <span class='unit'>kWh</span></div></div>";
-  h += "<div class='stat-box'><div class='k'>Đẩy lưới</div><div class='v' id='stSell'>0.0 <span class='unit'>kWh</span></div></div>";
+  h += "<div class='stat-box'><div class='k'>Bán lưới</div><div class='v' id='stSell'>0.0 <span class='unit'>kWh</span></div></div>";
   h += "<div class='stat-box'><div class='k'>Tải dùng</div><div class='v' id='stLoad'>0.0 <span class='unit'>kWh</span></div></div>";
   h += "</div></div>";
 
@@ -633,8 +656,10 @@ String buildHtmlPage() {
   h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi</button></div>";
 
   h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi ESP32, Đẩy lưới & 2 Lịch xả</b>";
-  h += "<div class='wifi-strip'><span>Wi-Fi ESP32: <b id='curWifiName'>TUAN BIEN</b></span><span id='curWifiIp'>IP: --</span></div>";
-  h += "<div class='form-row'><div><label>Wi-Fi ESP32 (SSID)</label><input id='wfSsid' type='text' value='TUAN BIEN'></div><div><label>Mật khẩu Wi-Fi</label><input id='wfPass' type='text' value=''></div></div>";
+  h += "<div class='wifi-strip'><span>AP ESP32: <b id='curApName'>Senergy-4K-ESP32</b></span><span>AP IP: <b id='curApIp'>192.168.4.1</b></span></div>";
+  h += "<div class='wifi-strip'><span>Wi-Fi nhà: <b id='curWifiName'>TUAN BIEN</b></span><span id='curWifiIp'>IP: --</span></div>";
+  h += "<div class='form-row'><div><label>Tên Wi-Fi phát (AP SSID)</label><input id='apSsid' type='text' value='Senergy-4K-ESP32'></div><div><label>Mật khẩu phát (8+ ký tự)</label><input id='apPass' type='text' value='12345678'></div></div>";
+  h += "<div class='form-row'><div><label>Wi-Fi nhà (STA SSID)</label><input id='wfSsid' type='text' value='TUAN BIEN'></div><div><label>Mật khẩu Wi-Fi nhà</label><input id='wfPass' type='text' value=''></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số Lưới</label><input id='iGrid' type='number' value='1'></div><div><label>Hệ số Lưới</label><input id='sGrid' type='number' step='0.01' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số Tải</label><input id='iLoad' type='number' value='11'></div><div><label>Hệ số Tải</label><input id='sLoad' type='number' step='0.01' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số PV</label><input id='iPv' type='number' value='0'></div><div><label>Hệ số PV</label><input id='sPv' type='number' step='0.01' value='0.1'></div></div>";
@@ -651,7 +676,9 @@ String buildHtmlPage() {
   h += "function renderBars(soc){var n=Math.round(soc/10),s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
   h += "document.getElementById('clock').innerText=d.time;";
-  h += "document.getElementById('ntpBadge').innerText=d.ntp?'NTP OK':'Cho NTP';";
+  h += "document.getElementById('ntpBadge').innerText='IP: '+d.wifiIp;";
+  h += "document.getElementById('curApName').innerText=d.apSsid;";
+  h += "document.getElementById('curApIp').innerText=d.apIp;";
   h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' ('+d.wifiRssi+'dBm)';";
   h += "document.getElementById('curWifiIp').innerText='IP: '+d.wifiIp;";
   h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
@@ -668,7 +695,7 @@ String buildHtmlPage() {
   h += "document.getElementById('bRs485').innerText=d.rs485Ok?'RS485 OK':'RS485 LOI';";
   h += "document.getElementById('bCan').innerText=d.canOk?'CAN 500K: OK':'CAN LOI';";
   h += "document.getElementById('bTemp').innerText='Inv: '+d.invTemp.toFixed(1)+'C';";
-  h += "document.getElementById('bSched').innerText='Day luoi: '+(d.activeExportW/1000).toFixed(2)+' kW';";
+  h += "document.getElementById('bSched').innerText='Xa lich: '+(d.activeExportW/1000).toFixed(2)+' kW';";
   h += "document.getElementById('curLimitW').value=d.activeExportW+' W';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
@@ -686,11 +713,11 @@ String buildHtmlPage() {
   h += "document.getElementById('diagBms').innerText='BMS UART (GPIO 16/17): Frame '+d.bmsFrames+' | NguonDong: '+(d.bmsUartA?'UART':'CanBang');";
   h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300: '+rw.join(' | ');";
   h += "document.getElementById('diagScan').innerText='Ket qua do: '+d.scanRes;";
-  h += "if(!cfgLoaded){document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('iGrid').value=d.cfg.iGrid;document.getElementById('sGrid').value=d.cfg.sGrid;document.getElementById('iLoad').value=d.cfg.iLoad;document.getElementById('sLoad').value=d.cfg.sLoad;document.getElementById('iPv').value=d.cfg.iPv;document.getElementById('sPv').value=d.cfg.sPv;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('maxDis').value=d.cfg.maxDis;document.getElementById('s1Range').value=d.cfg.s1s+'-'+d.cfg.s1e;document.getElementById('s1W').value=d.cfg.s1w;document.getElementById('s2Range').value=d.cfg.s2s+'-'+d.cfg.s2e;document.getElementById('s2W').value=d.cfg.s2w;cfgLoaded=true;}";
+  h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('iGrid').value=d.cfg.iGrid;document.getElementById('sGrid').value=d.cfg.sGrid;document.getElementById('iLoad').value=d.cfg.iLoad;document.getElementById('sLoad').value=d.cfg.sLoad;document.getElementById('iPv').value=d.cfg.iPv;document.getElementById('sPv').value=d.cfg.sPv;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('maxDis').value=d.cfg.maxDis;document.getElementById('s1Range').value=d.cfg.s1s+'-'+d.cfg.s1e;document.getElementById('s1W').value=d.cfg.s1w;document.getElementById('s2Range').value=d.cfg.s2s+'-'+d.cfg.s2e;document.getElementById('s2W').value=d.cfg.s2w;cfgLoaded=true;}";
   h += "}};x.open('GET','/api/status',true);x.send();}";
   h += "function triggerScan(){var a=encodeURIComponent(document.getElementById('inScanAddr').value);var c=document.getElementById('inScanCnt').value;var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/scan?addr='+a+'&cnt='+c,true);x.send();}";
   h += "function saveSettings(){var p1=document.getElementById('s1Range').value.split('-');var p2=document.getElementById('s2Range').value.split('-');";
-  h += "var u='/api/save?ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&iGrid='+document.getElementById('iGrid').value+'&sGrid='+document.getElementById('sGrid').value+'&iLoad='+document.getElementById('iLoad').value+'&sLoad='+document.getElementById('sLoad').value+'&iPv='+document.getElementById('iPv').value+'&sPv='+document.getElementById('sPv').value+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+document.getElementById('maxChg').value+'&maxDis='+document.getElementById('maxDis').value+'&s1s='+(p1[0]||7)+'&s1e='+(p1[1]||16)+'&s1w='+document.getElementById('s1W').value+'&s2s='+(p2[0]||16)+'&s2e='+(p2[1]||7)+'&s2w='+document.getElementById('s2W').value;";
+  h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&iGrid='+document.getElementById('iGrid').value+'&sGrid='+document.getElementById('sGrid').value+'&iLoad='+document.getElementById('iLoad').value+'&sLoad='+document.getElementById('sLoad').value+'&iPv='+document.getElementById('iPv').value+'&sPv='+document.getElementById('sPv').value+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+document.getElementById('maxChg').value+'&maxDis='+document.getElementById('maxDis').value+'&s1s='+(p1[0]||7)+'&s1e='+(p1[1]||16)+'&s1w='+document.getElementById('s1W').value+'&s2s='+(p2[0]||16)+'&s2e='+(p2[1]||7)+'&s2w='+document.getElementById('s2W').value;";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');fetchData();};x.open('GET',u,true);x.send();}";
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
@@ -758,10 +785,14 @@ void handleStatus() {
 
   String safeSsid = cfg.wifi_ssid; safeSsid.replace("\"", "'");
   String safePass = cfg.wifi_pass; safePass.replace("\"", "'");
+  String safeApSsid = cfg.ap_ssid; safeApSsid.replace("\"", "'");
+  String safeApPass = cfg.ap_pass; safeApPass.replace("\"", "'");
 
   String json = "{";
   json += "\"time\":\"" + String(timeStr) + "\",";
   json += "\"ntp\":" + String(ntpOk ? "true" : "false") + ",";
+  json += "\"apSsid\":\"" + safeApSsid + "\",";
+  json += "\"apIp\":\"" + WiFi.softAPIP().toString() + "\",";
   json += "\"wifiSsid\":\"" + safeSsid + "\",";
   json += "\"wifiIp\":\"" + WiFi.localIP().toString() + "\",";
   json += "\"wifiRssi\":" + String(WiFi.RSSI()) + ",";
@@ -804,6 +835,7 @@ void handleStatus() {
   json += "\"scanRes\":\"" + safeScan + "\",";
 
   json += "\"cfg\":{";
+  json += "\"apSsid\":\"" + safeApSsid + "\",\"apPass\":\"" + safeApPass + "\",";
   json += "\"ssid\":\"" + safeSsid + "\",\"pass\":\"" + safePass + "\",";
   json += "\"iGrid\":" + String(cfg.idx_grid) + ",\"sGrid\":" + String(cfg.scale_grid, 3) + ",";
   json += "\"iLoad\":" + String(cfg.idx_load) + ",\"sLoad\":" + String(cfg.scale_load, 3) + ",";
@@ -831,6 +863,14 @@ void handleScan() {
 
 void handleSave() {
   bool wifiChanged = false;
+  if (server.hasArg("apSsid") && server.arg("apSsid") != cfg.ap_ssid) {
+    cfg.ap_ssid = server.arg("apSsid");
+    wifiChanged = true;
+  }
+  if (server.hasArg("apPass") && server.arg("apPass") != cfg.ap_pass) {
+    cfg.ap_pass = server.arg("apPass");
+    wifiChanged = true;
+  }
   if (server.hasArg("ssid") && server.arg("ssid") != cfg.wifi_ssid) {
     cfg.wifi_ssid = server.arg("ssid");
     wifiChanged = true;
@@ -858,7 +898,7 @@ void handleSave() {
   server.send(200, "text/plain", "SAVED");
   if (wifiChanged) {
     delay(300);
-    connectStationWiFi();
+    connectWiFiModes();
   }
 }
 
@@ -870,7 +910,7 @@ void setup() {
   SerialBMS.begin(115200, SERIAL_8N1, BMS_RX, BMS_TX);
   setupCan();
 
-  connectStationWiFi();
+  connectWiFiModes();
   ArduinoOTA.setHostname("Senergy-4K-ESP32");
   ArduinoOTA.begin();
 
