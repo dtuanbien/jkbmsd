@@ -60,6 +60,7 @@ uint32_t rs485TxCount = 0;
 uint32_t rs485OkCount = 0;
 bool rs485Ok = false;
 String scanResultText = "Chua do";
+String writeResultText = "Chua ghi thanh ghi";
 
 float cellV[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 float batVoltage = 0.0f;
@@ -86,7 +87,6 @@ unsigned long lastEnergyMs = 0;
 int lastDay = -1;
 
 float sanitizeBmsCurrent(float rawA) {
-  // Chi giu dong thuc khi >= 1.50A de tranh bao sac/xa ao khi pin dung im
   if (fabs(rawA) < 1.50f) return 0.0f;
   return rawA;
 }
@@ -277,6 +277,93 @@ bool readModbusRegisters(uint8_t id, uint8_t func, uint16_t startAddr, uint16_t 
       for (uint16_t i = 0; i < count && (3 + i * 2 + 1) < rxLen - 2; i++) {
         dest[i] = (rxBuf[3 + i * 2] << 8) | rxBuf[3 + i * 2 + 1];
       }
+      return true;
+    }
+  }
+  return false;
+}
+
+bool writeSingleRegister06(uint8_t id, uint16_t regAddr, uint16_t regVal) {
+  while (SerialInv.available()) SerialInv.read();
+
+  uint8_t frame[8];
+  frame[0] = id;
+  frame[1] = 0x06;
+  frame[2] = (regAddr >> 8) & 0xFF;
+  frame[3] = regAddr & 0xFF;
+  frame[4] = (regVal >> 8) & 0xFF;
+  frame[5] = regVal & 0xFF;
+  uint16_t crc = modbusCRC(frame, 6);
+  frame[6] = crc & 0xFF;
+  frame[7] = (crc >> 8) & 0xFF;
+
+  rs485TxCount++;
+  SerialInv.write(frame, 8);
+  SerialInv.flush();
+
+  uint8_t rxBuf[32];
+  size_t rxLen = 0;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 250) {
+    while (SerialInv.available() && rxLen < sizeof(rxBuf)) {
+      rxBuf[rxLen++] = SerialInv.read();
+    }
+    if (rxLen >= 8) break;
+    delay(2);
+  }
+
+  if (rxLen >= 8 && rxBuf[0] == id && rxBuf[1] == 0x06) {
+    uint16_t rxCrc = rxBuf[6] | (rxBuf[7] << 8);
+    if (rxCrc == modbusCRC(rxBuf, 6)) {
+      rs485OkCount++;
+      rs485Ok = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool writeMultiRegisters10(uint8_t id, uint16_t startAddr, const uint16_t* vals, uint16_t count) {
+  if (count == 0 || count > 8) return false;
+  while (SerialInv.available()) SerialInv.read();
+
+  size_t len = 7 + count * 2;
+  uint8_t frame[40];
+  frame[0] = id;
+  frame[1] = 0x10;
+  frame[2] = (startAddr >> 8) & 0xFF;
+  frame[3] = startAddr & 0xFF;
+  frame[4] = (count >> 8) & 0xFF;
+  frame[5] = count & 0xFF;
+  frame[6] = (uint8_t)(count * 2);
+  for (uint16_t i = 0; i < count; i++) {
+    frame[7 + i * 2] = (vals[i] >> 8) & 0xFF;
+    frame[8 + i * 2] = vals[i] & 0xFF;
+  }
+  uint16_t crc = modbusCRC(frame, len);
+  frame[len] = crc & 0xFF;
+  frame[len + 1] = (crc >> 8) & 0xFF;
+
+  rs485TxCount++;
+  SerialInv.write(frame, len + 2);
+  SerialInv.flush();
+
+  uint8_t rxBuf[32];
+  size_t rxLen = 0;
+  unsigned long t0 = millis();
+  while (millis() - t0 < 250) {
+    while (SerialInv.available() && rxLen < sizeof(rxBuf)) {
+      rxBuf[rxLen++] = SerialInv.read();
+    }
+    if (rxLen >= 8) break;
+    delay(2);
+  }
+
+  if (rxLen >= 8 && rxBuf[0] == id && rxBuf[1] == 0x10) {
+    uint16_t rxCrc = rxBuf[6] | (rxBuf[7] << 8);
+    if (rxCrc == modbusCRC(rxBuf, 6)) {
+      rs485OkCount++;
+      rs485Ok = true;
       return true;
     }
   }
@@ -607,6 +694,7 @@ String buildHtmlPage() {
   h += "input,select{width:100%;background:#0b1220;border:1px solid var(--border);color:var(--text);padding:9px 10px;border-radius:10px;font-size:14px;font-weight:600}";
   h += ".btn{width:100%;background:var(--green);color:#04130d;border:none;padding:12px;border-radius:12px;font-size:14px;font-weight:800;margin-top:4px}";
   h += ".btn.sec{background:#1e293b;color:var(--text);border:1px solid var(--border)}";
+  h += ".btn.wrn{background:#2563eb;color:#ffffff}";
   h += ".nav{position:fixed;bottom:0;left:0;right:0;background:#0e1626;border-top:1px solid var(--border);display:flex;justify-content:space-around;padding:12px 6px;max-width:540px;margin:0 auto;z-index:99}";
   h += ".nav a{color:var(--text);text-decoration:none;font-size:13px;font-weight:700;padding:4px 8px;border-radius:8px;background:#162238}";
   h += ".nav a.ota-link{color:#38bdf8;border:1px solid #26466d}";
@@ -696,15 +784,19 @@ String buildHtmlPage() {
 
   h += "<div class='card'><div style='display:flex;justify-content:space-between;margin-bottom:10px'><b>Chi tiết 8 Cell JK-BMS</b><span style='font-size:12px;color:var(--red)' id='bmsStatus'>MẤT UART</span></div><div class='grid4' id='cellsGrid'></div></div>";
 
-  h += "<div class='card' id='sec-diag'><b style='display:block;margin-bottom:10px'>Chẩn đoán & Dò thanh ghi PV (0x1300)</b>";
+  h += "<div class='card' id='sec-diag'><b style='display:block;margin-bottom:10px'>Chẩn đoán, Dò & Ghi thanh ghi Senergy</b>";
   h += "<div class='diag-box' id='diagRs485'>RS485: --</div>";
   h += "<div class='diag-box' id='diagCan'>CAN Pylon: --</div>";
   h += "<div class='diag-box' id='diagBms'>BMS UART: --</div>";
   h += "<div class='diag-box' id='diagRaw'>Raw 0x1300: --</div>";
   h += "<div class='diag-box' id='diagScan'>Kết quả dò: --</div>";
+  h += "<div class='diag-box' id='diagWrite'>Kết quả ghi: --</div>";
   h += "<div class='form-row'><div><label>Địa chỉ dò (Hex)</label><input id='inScanAddr' value='0x1300'></div><div><label>Số thanh ghi (8..64)</label><input id='inScanCnt' type='number' value='32'></div></div>";
   h += "<div class='form-row'><div><label>Thanh ghi PV (Hex)</label><input id='inPvReg' value='0x1300'></div><div><label>Hệ số PV</label><input id='inPvScaleDiag' type='number' step='0.01' value='0.1'></div></div>";
-  h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi</button></div>";
+  h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi</button>";
+  h += "<div class='form-row' style='margin-top:12px'><div><label>Địa chỉ ghi (Hex)</label><input id='inWrAddr' value='0x2000'></div><div><label>Giá trị ghi (nhiều số cách dấu phẩy cho 0x10)</label><input id='inWrVal' value='0'></div></div>";
+  h += "<div class='form-row'><div><label>Kiểu lệnh ghi</label><select id='inWrFunc'><option value='06'>0x06 - Ghi 1 thanh ghi</option><option value='10'>0x10 - Ghi nhiều thanh ghi</option></select></div><div><label>Trạng thái ghi</label><input id='inWrHint' value='Sẵn sàng ghi RS485' readonly></div></div>";
+  h += "<button class='btn wrn' onclick='triggerWrite()'>Ghi thanh ghi Senergy</button></div>";
 
   h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi & Cài xả BMS/CAN</b>";
   h += "<div class='wifi-strip'><span>AP ESP32: <b id='curApName'>Senergy-4K-ESP32</b></span><span>AP IP: <b id='curApIp'>192.168.4.1</b></span></div>";
@@ -782,9 +874,11 @@ String buildHtmlPage() {
   h += "document.getElementById('diagBms').innerText='BMS UART (GPIO 16/17): Frame '+d.bmsFrames+' | TrangThai: '+(d.bmsOk?'That (UART)':'Mat ket noi');";
   h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300: '+rw.join(' | ');";
   h += "document.getElementById('diagScan').innerText='Ket qua do: '+d.scanRes+' | PV Reg: '+d.cfg.pvRegHex+' (Idx '+d.cfg.iPv+')';";
+  h += "document.getElementById('diagWrite').innerText='Ket qua ghi: '+d.writeRes;";
   h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('iGrid').value=d.cfg.iGrid;document.getElementById('sGrid').value=d.cfg.sGrid;document.getElementById('iLoad').value=d.cfg.iLoad;document.getElementById('sLoad').value=d.cfg.sLoad;document.getElementById('iPv').value=d.cfg.iPv;document.getElementById('sPv').value=d.cfg.sPv;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('maxDis').value=d.cfg.maxDis;cfgLoaded=true;}";
   h += "}};x.open('GET','/api/status',true);x.send();}";
   h += "function triggerScan(){var a=encodeURIComponent(document.getElementById('inScanAddr').value);var c=document.getElementById('inScanCnt').value;var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/scan?addr='+a+'&cnt='+c,true);x.send();}";
+  h += "function triggerWrite(){var a=encodeURIComponent(document.getElementById('inWrAddr').value);var v=encodeURIComponent(document.getElementById('inWrVal').value);var f=encodeURIComponent(document.getElementById('inWrFunc').value);var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/write?addr='+a+'&val='+v+'&func='+f,true);x.send();}";
   h += "function saveSettings(){var pvRegVal=document.getElementById('inPvReg').value;var pvScDiag=document.getElementById('inPvScaleDiag').value;if(pvScDiag)document.getElementById('sPv').value=pvScDiag;";
   h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&iGrid='+document.getElementById('iGrid').value+'&sGrid='+document.getElementById('sGrid').value+'&iLoad='+document.getElementById('iLoad').value+'&sLoad='+document.getElementById('sLoad').value+'&iPv='+document.getElementById('iPv').value+'&sPv='+document.getElementById('sPv').value+'&pvReg='+encodeURIComponent(pvRegVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+document.getElementById('maxChg').value+'&maxDis='+document.getElementById('maxDis').value;";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');fetchData();};x.open('GET',u,true);x.send();}";
@@ -939,6 +1033,10 @@ void handleStatus() {
   safeScan.replace("\"", "'");
   json += "\"scanRes\":\"" + safeScan + "\",";
 
+  String safeWrite = writeResultText;
+  safeWrite.replace("\"", "'");
+  json += "\"writeRes\":\"" + safeWrite + "\",";
+
   String pvRegHex = "0x" + String(cfg.pv_reg_addr, HEX);
   json += "\"cfg\":{";
   json += "\"apSsid\":\"" + safeApSsid + "\",\"apPass\":\"" + safeApPass + "\",";
@@ -963,6 +1061,49 @@ void handleScan() {
     cfg.scan_count = constrain(server.arg("cnt").toInt(), 8, 64);
   }
   runCustomScan();
+  server.send(200, "text/plain", "OK");
+}
+
+void handleWrite() {
+  uint16_t regAddr = 0x2000;
+  if (server.hasArg("addr")) {
+    String a = server.arg("addr");
+    a.trim();
+    regAddr = (uint16_t)strtol(a.c_str(), NULL, 0);
+  }
+  String fn = server.hasArg("func") ? server.arg("func") : "06";
+  String valStr = server.hasArg("val") ? server.arg("val") : "0";
+  valStr.trim();
+
+  if (fn == "10") {
+    uint16_t vals[8] = {0};
+    int cnt = 0;
+    int startIdx = 0;
+    while (startIdx <= (int)valStr.length() && cnt < 8) {
+      int commaIdx = valStr.indexOf(',', startIdx);
+      String part = (commaIdx >= 0) ? valStr.substring(startIdx, commaIdx) : valStr.substring(startIdx);
+      part.trim();
+      if (part.length() > 0) {
+        vals[cnt++] = (uint16_t)strtol(part.c_str(), NULL, 0);
+      }
+      if (commaIdx < 0) break;
+      startIdx = commaIdx + 1;
+    }
+    if (cnt <= 0) {
+      writeResultText = "Loi: chua nhap gia tri ghi";
+    } else if (writeMultiRegisters10(cfg.modbus_id, regAddr, vals, (uint16_t)cnt)) {
+      writeResultText = "Ghi OK (0x10) tai 0x" + String(regAddr, HEX) + " (" + String(cnt) + " thanh ghi)";
+    } else {
+      writeResultText = "Loi ghi (0x10) tai 0x" + String(regAddr, HEX);
+    }
+  } else {
+    uint16_t regVal = (uint16_t)strtol(valStr.c_str(), NULL, 0);
+    if (writeSingleRegister06(cfg.modbus_id, regAddr, regVal)) {
+      writeResultText = "Ghi OK (0x06) tai 0x" + String(regAddr, HEX) + " = " + String(regVal);
+    } else {
+      writeResultText = "Loi ghi (0x06) tai 0x" + String(regAddr, HEX);
+    }
+  }
   server.send(200, "text/plain", "OK");
 }
 
@@ -1033,6 +1174,7 @@ void setup() {
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
   server.on("/api/scan", handleScan);
+  server.on("/api/write", handleWrite);
   server.on("/api/save", handleSave);
   server.on("/update", HTTP_GET, handleUpdateGet);
   server.on("/update", HTTP_POST, []() {
