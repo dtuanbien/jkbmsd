@@ -22,6 +22,7 @@
 #define CAN_RX_PIN        4
 
 #define MAX_TIME_SLOTS    4
+#define PV_HIST_LEN       36
 
 // =====================================================================
 // 2. CAU TRUC DU LIEU & CAU HINH
@@ -45,6 +46,7 @@ struct SystemConfig {
   int   pvIdx;
   float pvScale;
 
+  int   batteryCapacityAh;
   int   maxChargeV10;
   int   maxChargeA;
   int   minDischargeV10;
@@ -81,6 +83,9 @@ struct TelemetryData {
   float    gridW;
   float    pvTodayKwh;
   int      currentTargetW;
+
+  float    pvHist[PV_HIST_LEN];
+  uint8_t  pvHistCount;
 };
 
 SystemConfig cfg = {
@@ -93,6 +98,7 @@ SystemConfig cfg = {
   11, 0.1f,
   0, 0.1f,
 
+  280,
   284,
   80,
   240,
@@ -115,6 +121,7 @@ uint32_t lastModbusPollMs = 0;
 uint32_t lastBmsPollMs    = 0;
 uint32_t lastCanSendMs    = 0;
 uint32_t lastEnergyAccMs  = 0;
+uint32_t lastPvHistMs     = 0;
 
 // =====================================================================
 // 3. TIEN ICH MODBUS CRC16 & THOI GIAN
@@ -163,6 +170,17 @@ int getTargetDischargeW() {
     }
   }
   return cfg.defaultDischargeW;
+}
+
+void pushPvHistory(float val) {
+  if (state.pvHistCount < PV_HIST_LEN) {
+    state.pvHist[state.pvHistCount++] = val;
+  } else {
+    for (uint8_t i = 0; i < PV_HIST_LEN - 1; i++) {
+      state.pvHist[i] = state.pvHist[i + 1];
+    }
+    state.pvHist[PV_HIST_LEN - 1] = val;
+  }
 }
 
 // =====================================================================
@@ -348,10 +366,10 @@ void sendPylonFrames() {
   if (disAmps > 90.0f) disAmps = 90.0f;
   state.activeCanDisA = disAmps;
 
-  uint16_t chgV10   = (uint16_t)cfg.maxChargeV10;
-  uint16_t chgA10   = (uint16_t)(cfg.maxChargeA * 10);
-  uint16_t disA10   = (uint16_t)(disAmps * 10.0f);
-  uint16_t minV10   = (uint16_t)cfg.minDischargeV10;
+  uint16_t chgV10 = (uint16_t)cfg.maxChargeV10;
+  uint16_t chgA10 = (uint16_t)(cfg.maxChargeA * 10);
+  uint16_t disA10 = (uint16_t)(disAmps * 10.0f);
+  uint16_t minV10 = (uint16_t)cfg.minDischargeV10;
 
   uint8_t frame351[8] = {
     (uint8_t)(chgV10 & 0xFF), (uint8_t)(chgV10 >> 8),
@@ -380,6 +398,13 @@ void sendPylonFrames() {
     0, 0
   };
   transmitCanFrame(0x356, frame356, 8);
+
+  uint16_t capAh = (uint16_t)constrain(cfg.batteryCapacityAh, 10, 2000);
+  uint8_t frame35f[8] = {
+    (uint8_t)(capAh & 0xFF), (uint8_t)(capAh >> 8),
+    0, 0, 0, 0, 0, 0
+  };
+  transmitCanFrame(0x35F, frame35f, 8);
 }
 
 // =====================================================================
@@ -395,6 +420,7 @@ void loadConfigFromFlash() {
   cfg.loadScale         = prefs.getFloat("loadScale", cfg.loadScale);
   cfg.pvIdx             = prefs.getInt("pvIdx", cfg.pvIdx);
   cfg.pvScale           = prefs.getFloat("pvScale", cfg.pvScale);
+  cfg.batteryCapacityAh = prefs.getInt("batAh", cfg.batteryCapacityAh);
   cfg.maxChargeV10      = prefs.getInt("chgV10", cfg.maxChargeV10);
   cfg.maxChargeA        = prefs.getInt("chgA", cfg.maxChargeA);
   cfg.minDischargeV10   = prefs.getInt("minV10", cfg.minDischargeV10);
@@ -423,6 +449,7 @@ void saveConfigToFlash() {
   prefs.putFloat("loadScale", cfg.loadScale);
   prefs.putInt("pvIdx", cfg.pvIdx);
   prefs.putFloat("pvScale", cfg.pvScale);
+  prefs.putInt("batAh", cfg.batteryCapacityAh);
   prefs.putInt("chgV10", cfg.maxChargeV10);
   prefs.putInt("chgA", cfg.maxChargeA);
   prefs.putInt("minV10", cfg.minDischargeV10);
@@ -442,7 +469,7 @@ void saveConfigToFlash() {
 }
 
 // =====================================================================
-// 8. GIAO DIEN WEB CO SO DO NHA 3D (ISOMETRIC SVG)
+// 8. GIAO DIEN WEB 3D (NHA + LUOI + PV + TU PIN + BIEU DO + OTA)
 // =====================================================================
 const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
@@ -450,255 +477,341 @@ const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Senergy 4K 3D</title>
+<title>Senergy SE 4K</title>
 <style>
   *{box-sizing:border-box}
-  body{margin:0;padding:12px;background:#0b1120;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif}
-  .wrap{max-width:640px;margin:0 auto}
-  .topbar{display:flex;gap:8px;margin-bottom:12px}
-  .tab-btn{flex:1;padding:10px;border:none;border-radius:10px;background:#1e293b;color:#cbd5e1;font-weight:600;font-size:14px;cursor:pointer}
-  .tab-btn.active{background:#0284c7;color:#ffffff}
-  .card{background:#1e293b;border:1px solid #334155;border-radius:14px;padding:14px;margin-bottom:12px}
-  .head-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
-  .title{margin:0;font-size:17px;color:#38bdf8}
-  .sub{font-size:12px;color:#94a3b8}
-  .scene-3d{background:radial-gradient(circle at 50% 30%,#172554,#090d16 75%);border:1px solid #1e3a8a;border-radius:12px;padding:8px;margin-bottom:10px}
-  .scene-3d svg{width:100%;height:auto;display:block}
-  .flow-line{stroke-dasharray:6 6;animation:flowDash 1.1s linear infinite}
-  @keyframes flowDash{to{stroke-dashoffset:-12}}
-  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  .metric{background:#0f172a;border-radius:10px;padding:10px;text-align:center}
-  .m-lbl{font-size:12px;color:#94a3b8}
-  .m-val{font-size:22px;font-weight:700;margin-top:2px}
-  .m-sub{font-size:12px;color:#94a3b8;margin-top:2px}
-  .status-bar{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:10px}
-  .pill{padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600}
-  .pill.ok{background:#064e3b;color:#6ee7b7}
-  .pill.bad{background:#7f1d1d;color:#fca5a5}
-  .sec-title{margin:14px 0 6px;font-size:14px;font-weight:700;color:#7dd3fc}
+  body{margin:0;padding:10px 10px 76px;background:#050811;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif}
+  .wrap{max-width:560px;margin:0 auto}
+  .hero{background:linear-gradient(180deg,#0c1324 0%,#060a14 100%);border:1px solid #1e293b;border-radius:18px;padding:14px;margin-bottom:12px}
+  .site-name{font-size:20px;font-weight:800;margin:0}
+  .site-sub{font-size:13px;font-weight:600;color:#22c55e;margin-top:2px}
+  .meta-strip{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;margin-top:8px;font-size:11px;color:#94a3b8}
+  .stage{position:relative;margin:8px 0 6px}
+  .stage svg{width:100%;height:auto;display:block}
+  .floater{position:absolute;line-height:1.15}
+  .f-pv{top:4px;left:50%;transform:translateX(-50%);text-align:center}
+  .f-grid{top:68px;left:6px;text-align:left}
+  .f-load{top:72px;right:6px;text-align:right}
+  .f-bat{bottom:8px;left:50%;transform:translateX(-50%);text-align:center}
+  .big-w{font-size:22px;font-weight:800;letter-spacing:-0.5px}
+  .tag-lbl{font-size:11px;font-weight:700;letter-spacing:0.6px;margin-top:2px}
+  .dots{stroke-dasharray:4 6;animation:dashMove 1s linear infinite}
+  @keyframes dashMove{to{stroke-dashoffset:-10}}
+  .bottom-cards{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .sub-card{background:#0e1526;border:1px solid #1e293b;border-radius:16px;padding:12px;min-height:112px;display:flex;flex-direction:column;justify-content:space-between}
+  .sc-head{font-size:12px;font-weight:700;display:flex;align-items:center;gap:6px}
+  .sc-val{font-size:24px;font-weight:800;margin:4px 0 2px}
+  .sc-foot{font-size:12px;color:#94a3b8}
+  .cell-bars{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin:6px 0}
+  .cell-bar{height:7px;border-radius:4px;background:#1e293b}
+  .cell-bar.on{background:#22c55e}
+  .status-mini{display:flex;justify-content:center;gap:6px;flex-wrap:wrap;margin-top:10px;font-size:11px}
+  .st-chip{padding:3px 8px;border-radius:999px;background:#111827;border:1px solid #1f2937;color:#94a3b8}
+  .st-chip.ok{color:#4ade80;border-color:#14532d}
+  .dock{position:fixed;left:0;right:0;bottom:0;background:#0b1120;border-top:1px solid #1e293b;display:grid;grid-template-columns:repeat(4,1fr);padding:6px 4px;z-index:20}
+  .dock button{background:none;border:none;color:#94a3b8;font-size:12px;font-weight:700;padding:6px 2px;cursor:pointer;border-radius:8px}
+  .dock button.active{color:#38bdf8;background:#0f172a}
+  .panel{background:#0e1526;border:1px solid #1e293b;border-radius:16px;padding:14px;margin-bottom:12px}
+  .sec{font-size:13px;font-weight:700;color:#38bdf8;margin:12px 0 6px}
   .hint{font-size:12px;color:#94a3b8;margin-bottom:8px}
   label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 3px}
-  input{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;font-size:14px}
-  .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:6px}
-  .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px}
-  .save-btn{width:100%;padding:12px;border:none;border-radius:10px;background:#10b981;color:#fff;font-size:15px;font-weight:700;margin-top:12px;cursor:pointer}
-  .ota-btn{width:100%;padding:12px;border:none;border-radius:10px;background:#0284c7;color:#fff;font-size:15px;font-weight:700;margin-top:12px;cursor:pointer}
+  input{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#060a14;color:#f8fafc;font-size:14px}
+  .r3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:6px}
+  .r2{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:6px}
+  .btn-save{width:100%;padding:12px;border:none;border-radius:10px;background:#10b981;color:#fff;font-size:15px;font-weight:700;margin-top:12px;cursor:pointer}
+  .btn-ota{width:100%;padding:12px;border:none;border-radius:10px;background:#0284c7;color:#fff;font-size:15px;font-weight:700;margin-top:12px;cursor:pointer}
+  .stat-row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #1e293b;font-size:13px}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <div class="topbar">
-    <button id="tDash" class="tab-btn active" onclick="openTab('dash')">Tổng quan 3D</button>
-    <button id="tSet" class="tab-btn" onclick="openTab('set')">Thiết lập</button>
-    <button id="tOta" class="tab-btn" onclick="openTab('ota')">OTA</button>
-  </div>
-
-  <div id="dash">
-    <div class="card">
-      <div class="head-row">
-        <h2 class="title">Senergy 4K Hybrid</h2>
-        <span id="clockIp" class="sub">--:--:-- • IP: --</span>
+  <div id="tab-overview">
+    <div class="hero">
+      <div class="site-name">Tuấn Biên</div>
+      <div class="site-sub">Bình thường</div>
+      <div class="meta-strip">
+        <span id="clockTxt">--:--:--</span>
+        <span id="ipTxt">IP: --</span>
+        <span id="schedTxt">Lịch: -- W</span>
       </div>
 
-      <div class="scene-3d">
-        <svg viewBox="0 0 460 230" xmlns="http://www.w3.org/2000/svg">
-          <!-- Nen san 3D -->
-          <polygon points="230,36 410,122 230,208 50,122" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+      <div class="stage">
+        <div class="floater f-pv">
+          <div id="pvBig" class="big-w" style="color:#f8fafc">0 <span style="font-size:13px;font-weight:600">W</span></div>
+          <div class="tag-lbl" style="color:#facc15">MẶT TRỜI</div>
+        </div>
 
-          <!-- Cot dien Luoi (ben trai) -->
-          <line x1="95" y1="62" x2="95" y2="128" stroke="#94a3b8" stroke-width="4"/>
-          <line x1="80" y1="76" x2="110" y2="76" stroke="#94a3b8" stroke-width="3"/>
-          <line x1="84" y1="90" x2="106" y2="90" stroke="#94a3b8" stroke-width="2.5"/>
-          <text x="95" y="144" fill="#cbd5e1" font-size="11" text-anchor="middle">LƯỚI</text>
-          <text id="svgGrid" x="95" y="158" fill="#f8fafc" font-size="12" font-weight="700" text-anchor="middle">0 W</text>
+        <div class="floater f-grid">
+          <div id="gridBig" class="big-w" style="color:#f8fafc">0 <span style="font-size:13px;font-weight:600">W</span></div>
+          <div id="gridLbl" class="tag-lbl" style="color:#60a5fa">LƯỚI</div>
+        </div>
+
+        <div class="floater f-load">
+          <div id="loadBig" class="big-w" style="color:#f8fafc">0 <span style="font-size:13px;font-weight:600">W</span></div>
+          <div class="tag-lbl" style="color:#38bdf8">TẢI</div>
+        </div>
+
+        <svg viewBox="0 0 420 265" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="roofGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#1e3a8a"/>
+              <stop offset="100%" stop-color="#0f172a"/>
+            </linearGradient>
+            <pattern id="gridPat" width="14" height="14" patternUnits="userSpaceOnUse">
+              <path d="M 14 0 L 0 0 0 14" fill="none" stroke="#1e293b" stroke-width="0.7"/>
+            </pattern>
+          </defs>
+
+          <!-- Nen luoi 3D -->
+          <polygon points="210,72 365,146 210,220 55,146" fill="#090f1d" stroke="#1e3a8a" stroke-width="1.2"/>
+          <polygon points="210,72 365,146 210,220 55,146" fill="url(#gridPat)" opacity="0.55"/>
+
+          <!-- Cot dien luoi ben trai -->
+          <line x1="92" y1="78" x2="92" y2="152" stroke="#64748b" stroke-width="3.5"/>
+          <line x1="76" y1="92" x2="108" y2="92" stroke="#64748b" stroke-width="2.5"/>
+          <line x1="80" y1="106" x2="104" y2="106" stroke="#64748b" stroke-width="2"/>
+          <circle cx="92" cy="152" r="3" fill="#60a5fa"/>
 
           <!-- Ngoi nha 3D -->
-          <polygon points="175,112 230,86 285,112 230,138" fill="#334155"/>
-          <polygon points="175,112 230,138 230,182 175,156" fill="#1e293b"/>
-          <polygon points="230,138 285,112 285,156 230,182" fill="#0f172a"/>
-          <!-- Cua so sang -->
-          <polygon points="242,144 256,137 256,151 242,158" fill="#fde047" opacity="0.85"/>
-          <polygon points="262,134 274,128 274,142 262,148" fill="#fde047" opacity="0.85"/>
-          <text x="230" y="198" fill="#38bdf8" font-size="11" font-weight="700" text-anchor="middle">TẢI: <tspan id="svgLoad">0 W</tspan></text>
+          <polygon points="155,118 225,84 295,118 225,152" fill="#1e293b" stroke="#334155"/>
+          <!-- Mai pin mat troi tren noc -->
+          <polygon points="164,114 225,85 274,108 213,137" fill="url(#roofGrad)" stroke="#3b82f6" stroke-width="1.2"/>
+          <line x1="185" y1="104" x2="234" y2="127" stroke="#60a5fa" stroke-width="0.8" opacity="0.7"/>
+          <line x1="205" y1="94" x2="254" y2="117" stroke="#60a5fa" stroke-width="0.8" opacity="0.7"/>
+          <line x1="188" y1="125" x2="249" y2="96" stroke="#60a5fa" stroke-width="0.8" opacity="0.7"/>
 
-          <!-- Gian pin 3D (ben phai) -->
-          <polygon points="325,118 355,104 385,118 355,132" fill="#10b981"/>
-          <polygon points="325,118 355,132 355,164 325,150" fill="#065f46"/>
-          <polygon points="355,132 385,118 385,150 355,164" fill="#064e3b"/>
-          <text x="355" y="178" fill="#4ade80" font-size="11" font-weight="700" text-anchor="middle">PIN <tspan id="svgSoc">0%</tspan></text>
-          <text id="svgBatW" x="355" y="192" fill="#a7f3d0" font-size="11" text-anchor="middle">0 W</text>
+          <!-- Tuong nha & cua so sang -->
+          <polygon points="155,118 225,152 225,196 155,162" fill="#111827"/>
+          <polygon points="225,152 295,118 295,162 225,196" fill="#0b101d"/>
+          <polygon points="168,136 184,144 184,158 168,150" fill="#f59e0b" opacity="0.9"/>
+          <polygon points="256,148 274,139 274,153 256,162" fill="#f59e0b" opacity="0.9"/>
 
-          <!-- Dan pin mat troi 3D (phia tren) -->
-          <g transform="translate(185,22)">
-            <polygon points="0,24 45,4 90,24 45,44" fill="#1d4ed8" stroke="#60a5fa" stroke-width="1.5"/>
-            <line x1="22" y1="14" x2="67" y2="34" stroke="#93c5fd" stroke-width="1"/>
-            <line x1="45" y1="4" x2="45" y2="44" stroke="#93c5fd" stroke-width="1"/>
-          </g>
-          <text x="230" y="16" fill="#facc15" font-size="12" font-weight="700" text-anchor="middle">PV: <tspan id="svgPv">0 W</tspan></text>
+          <!-- Bien tan nho gan tuong -->
+          <rect x="206" y="144" width="18" height="22" rx="3" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
+          <rect x="210" y="148" width="10" height="5" fill="#22c55e"/>
 
-          <!-- Duong luong nang luong dong -->
-          <line id="linePv" x1="230" y1="66" x2="230" y2="108" stroke="#facc15" stroke-width="2.5" class="flow-line"/>
-          <line id="lineGrid" x1="108" y1="115" x2="180" y2="132" stroke="#94a3b8" stroke-width="2.5" class="flow-line"/>
-          <line id="lineBat" x1="325" y1="138" x2="282" y2="146" stroke="#4ade80" stroke-width="2.5" class="flow-line"/>
+          <!-- Tu pin dung ben phai -->
+          <polygon points="282,136 306,124 330,136 306,148" fill="#1e293b" stroke="#22c55e" stroke-width="1"/>
+          <polygon points="282,136 306,148 306,192 282,180" fill="#0f172a" stroke="#334155"/>
+          <polygon points="306,148 330,136 330,180 306,192" fill="#090e1a" stroke="#1e293b"/>
+          <line x1="288" y1="146" x2="300" y2="152" stroke="#22c55e" stroke-width="1.5"/>
+          <line x1="288" y1="151" x2="300" y2="157" stroke="#22c55e" stroke-width="1.5"/>
+          <line x1="288" y1="156" x2="300" y2="162" stroke="#22c55e" stroke-width="1.5"/>
+          <circle cx="318" cy="162" r="4" fill="#22c55e" opacity="0.85"/>
+
+          <!-- Day cham luong nang luong -->
+          <path id="pathPv" d="M 218,112 L 218,144" fill="none" stroke="#facc15" stroke-width="2.5" class="dots"/>
+          <path id="pathGrid" d="M 92,152 L 155,182 L 206,156" fill="none" stroke="#60a5fa" stroke-width="2.5" class="dots"/>
+          <path id="pathBat" d="M 282,162 L 224,156" fill="none" stroke="#22c55e" stroke-width="2.5" class="dots"/>
         </svg>
-      </div>
 
-      <div class="grid2">
-        <div class="metric">
-          <div class="m-lbl">MẶT TRỜI (PV)</div>
-          <div id="pvW" class="m-val" style="color:#facc15">0 W</div>
-          <div id="pvKwh" class="m-sub">Hôm nay: 0.00 kWh</div>
-        </div>
-        <div class="metric">
-          <div class="m-lbl">TẢI</div>
-          <div id="loadW" class="m-val" style="color:#38bdf8">0 W</div>
-          <div class="m-sub">Tiêu thụ tức thời</div>
-        </div>
-        <div class="metric">
-          <div class="m-lbl">LƯỚI</div>
-          <div id="gridW" class="m-val">0 W</div>
-          <div id="gridDir" class="m-sub">Cân bằng</div>
-        </div>
-        <div class="metric">
-          <div class="m-lbl">PIN (8S 280Ah)</div>
-          <div id="batSoc" class="m-val" style="color:#4ade80">0%</div>
-          <div id="batInfo" class="m-sub">0.00 V • 0 W • 0.0°C</div>
+        <div class="floater f-bat">
+          <div id="socBig" class="big-w" style="color:#f8fafc">0<span style="font-size:14px;font-weight:600">%</span></div>
+          <div id="batSubLbl" class="tag-lbl" style="color:#22c55e">PIN</div>
         </div>
       </div>
 
-      <div class="status-bar">
-        <span id="pRs" class="pill bad">RS485</span>
-        <span id="pCan" class="pill bad">CAN 500K</span>
-        <span id="pBms" class="pill bad">BMS UART</span>
+      <div class="status-mini">
+        <span id="cRs" class="st-chip">RS485</span>
+        <span id="cCan" class="st-chip">CAN 500K</span>
+        <span id="cBms" class="st-chip">BMS UART</span>
       </div>
-      <div id="schedBox" class="m-sub" style="text-align:center;margin-top:10px">
-        Lịch xả theo giờ: -- W (CAN: -- A)
+    </div>
+
+    <div class="bottom-cards">
+      <div class="sub-card">
+        <div class="sc-head"><span style="color:#facc15">●</span><span>Mặt trời hôm nay</span></div>
+        <div id="kwhTxt" class="sc-val">0.0<span style="font-size:13px;font-weight:600"> kWh</span></div>
+        <svg viewBox="0 0 180 34" style="width:100%;height:30px;display:block">
+          <polyline id="pvSpark" points="2,30 178,30" fill="none" stroke="#f59e0b" stroke-width="2"/>
+        </svg>
+        <div id="pvNowTxt" class="sc-foot">Công suất: 0 W</div>
+      </div>
+
+      <div class="sub-card">
+        <div class="sc-head"><span style="color:#22c55e">●</span><span>Pin (8S <span id="ahTxt">280</span>Ah)</span></div>
+        <div id="socCardTxt" class="sc-val">0<span style="font-size:14px;font-weight:600">%</span></div>
+        <div id="cellBars" class="cell-bars"></div>
+        <div id="batDetailTxt" class="sc-foot">0.0 V · 0.0 A · 0°C</div>
       </div>
     </div>
   </div>
 
-  <div id="set" style="display:none">
-    <form class="card" method="POST" action="/save">
-      <h2 class="title">Thiết lập hệ thống</h2>
+  <div id="tab-stats" style="display:none">
+    <div class="panel">
+      <div class="sec" style="margin-top:0">Thông số chi tiết</div>
+      <div class="stat-row"><span>Điện áp pin (BMS)</span><strong id="stV">0.00 V</strong></div>
+      <div class="stat-row"><span>Dòng / Công suất pin</span><strong id="stI">0.0 A / 0 W</strong></div>
+      <div class="stat-row"><span>Nhiệt độ pin</span><strong id="stT">0.0 °C</strong></div>
+      <div class="stat-row"><span>Mục tiêu xả theo giờ</span><strong id="stTarget">0 W</strong></div>
+      <div class="stat-row"><span>Dòng xả gửi CAN</span><strong id="stCanA">0.0 A</strong></div>
+      <div class="stat-row" style="border-bottom:none"><span>Gói CAN đã gửi</span><strong id="stCanCnt">0</strong></div>
+    </div>
+  </div>
 
-      <div class="sec-title">Wi-Fi nhà (DHCP IP động)</div>
-      <div class="row2">
+  <div id="tab-setup" style="display:none">
+    <form class="panel" method="POST" action="/save">
+      <div class="sec" style="margin-top:0">Wi-Fi nhà (DHCP IP động)</div>
+      <div class="r2">
         <div><label>Tên Wi-Fi (SSID)</label><input name="staSsid" id="staSsid"></div>
         <div><label>Mật khẩu</label><input name="staPass" id="staPass" type="password"></div>
       </div>
 
-      <div class="sec-title">Lịch xả theo giờ (0..24)</div>
-      <div class="hint">Đặt Từ giờ = -1 để tắt khung giờ. Ví dụ: 7 đến 16 xả 5 W; 16 đến 24 xả 1700 W.</div>
-      <div class="row3">
+      <div class="sec">Lịch xả theo giờ (0..24)</div>
+      <div class="hint">Đặt Từ giờ = -1 để tắt khung giờ. VD: 7 đến 16 xả 5 W; 16 đến 24 xả 1700 W.</div>
+      <div class="r3">
         <div><label>K1: Từ giờ</label><input type="number" name="s0" id="s0" min="-1" max="23"></div>
         <div><label>Đến giờ</label><input type="number" name="e0" id="e0" min="0" max="24"></div>
         <div><label>Xả (W)</label><input type="number" name="w0" id="w0"></div>
       </div>
-      <div class="row3">
+      <div class="r3">
         <div><label>K2: Từ giờ</label><input type="number" name="s1" id="s1" min="-1" max="23"></div>
         <div><label>Đến giờ</label><input type="number" name="e1" id="e1" min="0" max="24"></div>
         <div><label>Xả (W)</label><input type="number" name="w1" id="w1"></div>
       </div>
-      <div class="row3">
+      <div class="r3">
         <div><label>K3: Từ giờ</label><input type="number" name="s2" id="s2" min="-1" max="23"></div>
         <div><label>Đến giờ</label><input type="number" name="e2" id="e2" min="0" max="24"></div>
         <div><label>Xả (W)</label><input type="number" name="w2" id="w2"></div>
       </div>
-      <div class="row3">
+      <div class="r3">
         <div><label>K4: Từ giờ</label><input type="number" name="s3" id="s3" min="-1" max="23"></div>
         <div><label>Đến giờ</label><input type="number" name="e3" id="e3" min="0" max="24"></div>
         <div><label>Xả (W)</label><input type="number" name="w3" id="w3"></div>
       </div>
 
-      <div class="row2">
-        <div><label>Mức xả ngoài khung (W)</label><input type="number" name="defDisW" id="defDisW"></div>
+      <div class="r2">
+        <div><label>Xả ngoài khung (W)</label><input type="number" name="defDisW" id="defDisW"></div>
         <div><label>Lọc xả/sạc nhỏ BMS (W)</label><input type="number" step="1" name="deadW" id="deadW"></div>
       </div>
 
-      <div class="sec-title">Sạc / Xả tối thiểu pin</div>
-      <div class="row3">
-        <div><label>Sạc tối đa (0.1V)</label><input type="number" name="chgV10" id="chgV10"></div>
+      <div class="sec">Dung lượng & Sạc / Xả tối thiểu pin</div>
+      <div class="r2">
+        <div><label>Dung lượng CAN (Ah)</label><input type="number" name="batAh" id="batAh"></div>
         <div><label>Dòng sạc tối đa (A)</label><input type="number" name="chgA" id="chgA"></div>
+      </div>
+      <div class="r2">
+        <div><label>Sạc tối đa (0.1V)</label><input type="number" name="chgV10" id="chgV10"></div>
         <div><label>Áp xả thấp nhất (0.1V)</label><input type="number" name="minV10" id="minV10"></div>
       </div>
 
-      <div class="sec-title">Chỉ số thanh ghi Modbus (0x1300..+32)</div>
-      <div class="row2">
+      <div class="sec">Chỉ số thanh ghi Modbus (0x1300..+32)</div>
+      <div class="r2">
         <div><label>Chỉ số Lưới</label><input type="number" name="gridIdx" id="gridIdx"></div>
         <div><label>Hệ số Lưới</label><input type="number" step="0.01" name="gridScale" id="gridScale"></div>
       </div>
-      <div class="row2">
+      <div class="r2">
         <div><label>Chỉ số Tải</label><input type="number" name="loadIdx" id="loadIdx"></div>
         <div><label>Hệ số Tải</label><input type="number" step="0.01" name="loadScale" id="loadScale"></div>
       </div>
-      <div class="row2">
+      <div class="r2">
         <div><label>Chỉ số PV (0 = tắt)</label><input type="number" name="pvIdx" id="pvIdx"></div>
         <div><label>Hệ số PV</label><input type="number" step="0.01" name="pvScale" id="pvScale"></div>
       </div>
 
-      <button type="submit" class="save-btn">Lưu & Áp dụng</button>
+      <button type="submit" class="btn-save">Lưu & Áp dụng</button>
     </form>
   </div>
 
-  <div id="ota" style="display:none">
-    <form class="card" method="POST" action="/update" enctype="multipart/form-data">
-      <h2 class="title">Cập nhật Firmware (.bin)</h2>
+  <div id="tab-ota" style="display:none">
+    <form class="panel" method="POST" action="/update" enctype="multipart/form-data">
+      <div class="sec" style="margin-top:0">Cập nhật Firmware (.bin)</div>
       <div class="hint">Chọn file .bin đã biên dịch rồi bấm Nạp firmware.</div>
       <input type="file" name="update" accept=".bin" required>
-      <button type="submit" class="ota-btn">Nạp firmware</button>
+      <button type="submit" class="btn-ota">Nạp firmware</button>
     </form>
   </div>
 </div>
 
+<div class="dock">
+  <button id="b-overview" class="active" onclick="showTab('overview')">Tổng quan</button>
+  <button id="b-stats" onclick="showTab('stats')">Thống kê</button>
+  <button id="b-setup" onclick="showTab('setup')">Thiết lập</button>
+  <button id="b-ota" onclick="showTab('ota')">OTA (.bin)</button>
+</div>
+
 <script>
-function openTab(name){
-  ['dash','set','ota'].forEach(id=>{
-    document.getElementById(id).style.display=(id===name?'block':'none');
+(function initBars(){
+  let box = document.getElementById('cellBars');
+  for(let i=0;i<8;i++){
+    let d = document.createElement('div');
+    d.className = 'cell-bar';
+    d.id = 'cb'+i;
+    box.appendChild(d);
+  }
+})();
+
+function showTab(t){
+  ['overview','stats','setup','ota'].forEach(k=>{
+    document.getElementById('tab-'+k).style.display = (k===t?'block':'none');
+    document.getElementById('b-'+k).className = (k===t?'active':'');
   });
-  document.getElementById('tDash').className='tab-btn'+(name==='dash'?' active':'');
-  document.getElementById('tSet').className='tab-btn'+(name==='set'?' active':'');
-  document.getElementById('tOta').className='tab-btn'+(name==='ota'?' active':'');
 }
 
-function refreshTelemetry(){
+function drawSpark(arr){
+  if(!arr || !arr.length) return;
+  let maxV = Math.max(100, ...arr);
+  let pts = arr.map((v, idx)=>{
+    let x = 2 + (idx / Math.max(1, arr.length - 1)) * 176;
+    let y = 30 - Math.min(26, (Math.max(0, v) / maxV) * 26);
+    return x.toFixed(1)+','+y.toFixed(1);
+  }).join(' ');
+  document.getElementById('pvSpark').setAttribute('points', pts);
+}
+
+function poll(){
   fetch('/api').then(r=>r.json()).then(d=>{
     let pv = Math.round(d.pv);
     let ld = Math.round(d.load);
     let gr = Math.round(d.grid);
     let bw = Math.round(d.batW);
 
-    document.getElementById('clockIp').textContent=d.time+' • IP: '+d.ip;
-    document.getElementById('pvW').textContent=pv+' W';
-    document.getElementById('svgPv').textContent=pv+' W';
-    document.getElementById('pvKwh').textContent='Hôm nay: '+d.pvKwh.toFixed(2)+' kWh';
+    document.getElementById('clockTxt').textContent = d.time;
+    document.getElementById('ipTxt').textContent = 'IP: '+d.ip;
+    document.getElementById('schedTxt').textContent = 'Lịch: '+d.targetW+' W ('+d.canA.toFixed(1)+'A)';
+    document.getElementById('ahTxt').textContent = d.batAh;
 
-    document.getElementById('loadW').textContent=ld+' W';
-    document.getElementById('svgLoad').textContent=ld+' W';
+    document.getElementById('pvBig').innerHTML = pv+' <span style="font-size:13px;font-weight:600">W</span>';
+    document.getElementById('gridBig').innerHTML = Math.abs(gr)+' <span style="font-size:13px;font-weight:600">W</span>';
+    document.getElementById('gridLbl').textContent = gr>5?'LƯỚI · MUA':(gr<-5?'LƯỚI · PHÁT':'LƯỚI');
+    document.getElementById('loadBig').innerHTML = ld+' <span style="font-size:13px;font-weight:600">W</span>';
 
-    document.getElementById('gridW').textContent=Math.abs(gr)+' W';
-    document.getElementById('svgGrid').textContent=Math.abs(gr)+' W';
-    document.getElementById('gridDir').textContent=gr>5?'Đang mua lưới':(gr<-5?'Đang phát lưới':'Không trao đổi lưới');
+    document.getElementById('socBig').innerHTML = d.soc+'<span style="font-size:14px;font-weight:600">%</span>';
+    document.getElementById('batSubLbl').textContent = bw>5?'PIN · SẠC':(bw<-5?'PIN · XẢ':'PIN');
 
-    document.getElementById('batSoc').textContent=d.soc+'%';
-    document.getElementById('svgSoc').textContent=d.soc+'%';
-    let modeTxt = bw>0?'Sạc ':bw<0?'Xả ':'';
-    document.getElementById('svgBatW').textContent=(modeTxt?modeTxt: '')+Math.abs(bw)+' W';
-    document.getElementById('batInfo').textContent=
-      d.batV.toFixed(2)+' V • '+modeTxt+Math.abs(bw)+' W • '+d.temp.toFixed(1)+'°C';
+    document.getElementById('pathPv').setAttribute('stroke', pv>5?'#facc15':'#1e293b');
+    document.getElementById('pathGrid').setAttribute('stroke', Math.abs(gr)>5?'#60a5fa':'#1e293b');
+    document.getElementById('pathBat').setAttribute('stroke', bw>5?'#22c55e':(bw<-5?'#fb923c':'#1e293b'));
 
-    document.getElementById('linePv').setAttribute('stroke', pv>5?'#facc15':'#334155');
-    document.getElementById('lineGrid').setAttribute('stroke', Math.abs(gr)>5?'#38bdf8':'#334155');
-    document.getElementById('lineBat').setAttribute('stroke', bw>5?'#4ade80':(bw<-5?'#fb923c':'#334155'));
+    document.getElementById('kwhTxt').innerHTML = d.pvKwh.toFixed(1)+'<span style="font-size:13px;font-weight:600"> kWh</span>';
+    document.getElementById('pvNowTxt').textContent = 'Công suất: '+pv+' W';
+    drawSpark(d.hist);
 
-    document.getElementById('pRs').className='pill '+(d.rsOk?'ok':'bad');
-    document.getElementById('pCan').className='pill '+(d.canOk?'ok':'bad');
-    document.getElementById('pBms').className='pill '+(d.bmsOk?'ok':'bad');
-    document.getElementById('schedBox').textContent=
-      'Lịch xả theo giờ: '+d.targetW+' W (CAN: '+d.canA.toFixed(1)+' A)';
+    document.getElementById('socCardTxt').innerHTML = d.soc+'<span style="font-size:14px;font-weight:600">%</span>';
+    let lit = Math.round((d.soc / 100) * 8);
+    for(let i=0;i<8;i++){
+      document.getElementById('cb'+i).className = 'cell-bar'+(i<lit?' on':'');
+    }
+    document.getElementById('batDetailTxt').textContent =
+      d.batV.toFixed(1)+' V · '+Math.abs(d.batA).toFixed(1)+' A · '+Math.round(d.temp)+'°C';
+
+    document.getElementById('cRs').className = 'st-chip'+(d.rsOk?' ok':'');
+    document.getElementById('cRs').textContent = d.rsOk?'RS485 OK':'RS485 --';
+    document.getElementById('cCan').className = 'st-chip'+(d.canOk?' ok':'');
+    document.getElementById('cCan').textContent = d.canOk?'CAN 500K OK':'CAN --';
+    document.getElementById('cBms').className = 'st-chip'+(d.bmsOk?' ok':'');
+    document.getElementById('cBms').textContent = d.bmsOk?'BMS OK':'BMS --';
+
+    document.getElementById('stV').textContent = d.batV.toFixed(2)+' V';
+    document.getElementById('stI').textContent = d.batA.toFixed(1)+' A / '+bw+' W';
+    document.getElementById('stT').textContent = d.temp.toFixed(1)+' °C';
+    document.getElementById('stTarget').textContent = d.targetW+' W';
+    document.getElementById('stCanA').textContent = d.canA.toFixed(1)+' A';
+    document.getElementById('stCanCnt').textContent = d.canTx;
   }).catch(()=>{});
 }
 
-function refreshConfig(){
+function loadCfg(){
   fetch('/cfg').then(r=>r.json()).then(c=>{
     Object.keys(c).forEach(k=>{
       let el = document.getElementById(k);
@@ -707,9 +820,9 @@ function refreshConfig(){
   }).catch(()=>{});
 }
 
-refreshConfig();
-refreshTelemetry();
-setInterval(refreshTelemetry, 2000);
+loadCfg();
+poll();
+setInterval(poll, 2000);
 </script>
 </body>
 </html>
@@ -720,6 +833,13 @@ setInterval(refreshTelemetry, 2000);
 // =====================================================================
 void handleApiJson() {
   String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  String histJson = "[";
+  for (uint8_t i = 0; i < state.pvHistCount; i++) {
+    if (i > 0) histJson += ",";
+    histJson += String(state.pvHist[i], 0);
+  }
+  histJson += "]";
+
   String json = "{";
   json += "\"time\":\"" + getClockString() + "\",";
   json += "\"ip\":\"" + ipStr + "\",";
@@ -728,14 +848,18 @@ void handleApiJson() {
   json += "\"load\":" + String(state.loadW, 1) + ",";
   json += "\"grid\":" + String(state.gridW, 1) + ",";
   json += "\"soc\":" + String(state.bmsSoc) + ",";
+  json += "\"batAh\":" + String(cfg.batteryCapacityAh) + ",";
   json += "\"batV\":" + String(state.bmsVoltage, 2) + ",";
+  json += "\"batA\":" + String(state.bmsCurrent, 1) + ",";
   json += "\"batW\":" + String(state.bmsPowerW, 1) + ",";
   json += "\"temp\":" + String(state.bmsTemp, 1) + ",";
   json += "\"rsOk\":" + String(state.rs485Ok ? "true" : "false") + ",";
   json += "\"canOk\":" + String(state.canOk ? "true" : "false") + ",";
   json += "\"bmsOk\":" + String(state.bmsOk ? "true" : "false") + ",";
   json += "\"targetW\":" + String(state.currentTargetW) + ",";
-  json += "\"canA\":" + String(state.activeCanDisA, 1);
+  json += "\"canA\":" + String(state.activeCanDisA, 1) + ",";
+  json += "\"canTx\":" + String(state.canTxCount) + ",";
+  json += "\"hist\":" + histJson;
   json += "}";
   server.send(200, "application/json", json);
 }
@@ -751,6 +875,7 @@ void handleCfgJson() {
   }
   json += "\"defDisW\":" + String(cfg.defaultDischargeW) + ",";
   json += "\"deadW\":" + String(cfg.bmsDeadbandW, 0) + ",";
+  json += "\"batAh\":" + String(cfg.batteryCapacityAh) + ",";
   json += "\"chgV10\":" + String(cfg.maxChargeV10) + ",";
   json += "\"chgA\":" + String(cfg.maxChargeA) + ",";
   json += "\"minV10\":" + String(cfg.minDischargeV10) + ",";
@@ -779,6 +904,7 @@ void handleSaveForm() {
 
   if (server.hasArg("defDisW"))   cfg.defaultDischargeW = server.arg("defDisW").toInt();
   if (server.hasArg("deadW"))     cfg.bmsDeadbandW    = server.arg("deadW").toFloat();
+  if (server.hasArg("batAh"))     cfg.batteryCapacityAh = server.arg("batAh").toInt();
   if (server.hasArg("chgV10"))    cfg.maxChargeV10    = server.arg("chgV10").toInt();
   if (server.hasArg("chgA"))      cfg.maxChargeA      = server.arg("chgA").toInt();
   if (server.hasArg("minV10"))    cfg.minDischargeV10 = server.arg("minV10").toInt();
@@ -841,6 +967,7 @@ void setup() {
   setupHttpServer();
 
   lastEnergyAccMs = millis();
+  lastPvHistMs    = millis();
 }
 
 void loop() {
@@ -854,6 +981,11 @@ void loop() {
     if (state.pvW > 0.0f) {
       state.pvTodayKwh += (state.pvW * dtHours) / 1000.0f;
     }
+  }
+
+  if (now - lastPvHistMs >= 10000) {
+    lastPvHistMs = now;
+    pushPvHistory(state.pvW);
   }
 
   if (now - lastModbusPollMs >= 2000) {
