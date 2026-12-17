@@ -664,7 +664,7 @@ void sendPylonCanFrames() {
   uint16_t chgV = (uint16_t)(28.4f * 10);
   uint16_t chgA = (uint16_t)(chgLimitA * 10);
   uint16_t disA = (uint16_t)(disLimitA * 10);
-  uint16_t disV = (uint16_t)(23.2f * 10);
+  uint16_t disV = (uint16_t)(24.8f * 10);
 
   twai_message_t msg351 = {};
   msg351.identifier = 0x351;
