@@ -92,6 +92,12 @@ float kwhPv = 0.0f, kwhChg = 0.0f, kwhDis = 0.0f, kwhBuy = 0.0f, kwhSell = 0.0f,
 unsigned long lastEnergyMs = 0;
 int lastDay = -1;
 
+float sanitizeBmsCurrent(float rawA) {
+  // Loc nhieu nho duoi 0.80A khi pin ngat luu tru de tranh bao xa ao
+  if (fabs(rawA) < 0.80f) return 0.0f;
+  return rawA;
+}
+
 void initDefaultConfig() {
   cfg.wifi_ssid = DEFAULT_SSID;
   cfg.wifi_pass = DEFAULT_PASS;
@@ -107,7 +113,7 @@ void initDefaultConfig() {
   cfg.scale_load = 0.1f;
   cfg.idx_pv = 0;
   cfg.scale_pv = 0.1f;
-  cfg.discharge_mode = 0; // Mac dinh de bien tan tu chay theo lich cai tren bien tan
+  cfg.discharge_mode = 0;
   cfg.max_charge_a = 40.0f;
   cfg.max_discharge_a = 100.0f;
   cfg.grid_export_w = 0;
@@ -332,7 +338,6 @@ int getActiveDischargeScheduleWatts() {
 }
 
 float getEffectiveDischargeAmps() {
-  // Khi discharge_mode == 0 (Theo bien tan): khong ep lich CAN, giao cho bien tan tu dieu khien theo lich cai tren bien tan
   if (cfg.discharge_mode == 0) {
     float setA = (cfg.max_discharge_a > 0.0f) ? cfg.max_discharge_a : 100.0f;
     return (setA > 150.0f) ? 150.0f : setA;
@@ -414,7 +419,7 @@ void decodeJkNewFrame(const uint8_t* f, size_t len) {
   if (len >= 134) {
     int32_t iMa = (int32_t)((uint32_t)f[118] | ((uint32_t)f[119] << 8) | ((uint32_t)f[120] << 16) | ((uint32_t)f[121] << 24));
     if (abs(iMa) < 300000) {
-      batCurrent = iMa / 1000.0f;
+      batCurrent = sanitizeBmsCurrent(iMa / 1000.0f);
       bmsCurrentFromUart = true;
     }
     uint8_t socVal = f[129];
@@ -483,7 +488,7 @@ void parseJkBms() {
             uint16_t iRaw = ((uint16_t)bmsBuf[p] << 8) | bmsBuf[p + 1];
             float amp = (iRaw & 0x7FFF) * 0.01f;
             bool isCharging = (iRaw & 0x8000) != 0;
-            batCurrent = isCharging ? amp : -amp;
+            batCurrent = sanitizeBmsCurrent(isCharging ? amp : -amp);
             bmsCurrentFromUart = true;
             p += 2;
           } else if (tag == 0x85) {
@@ -564,7 +569,7 @@ void sendPylonCanFrames() {
   msg351.data[6] = disV & 0xFF; msg351.data[7] = (disV >> 8) & 0xFF;
 
   float vSend = (bmsOk && batVoltage > 15.0f) ? batVoltage : 26.4f;
-  float iSend = bmsOk ? batCurrent : 0.0f;
+  float iSend = bmsOk ? sanitizeBmsCurrent(batCurrent) : 0.0f;
   float tSend = bmsOk ? batTemp : 30.0f;
   int socSend = bmsOk ? constrain((int)batSoc, 0, 100) : 50;
 
@@ -790,7 +795,7 @@ String buildHtmlPage() {
   h += "var lEl=document.getElementById('pathLoadFlow');";
   h += "pvEl.className.baseVal='flow-stream'+(d.pvW>5?' active':'');";
   h += "if(Math.abs(d.gridW)>5){gEl.className.baseVal='flow-stream active'+(d.gridW<-5?' rev':'');}else{gEl.className.baseVal='flow-stream';}";
-  h += "if(d.bmsOk&&Math.abs(d.batA)>0.15){bEl.className.baseVal='flow-stream active'+(d.batA<-0.15?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
+  h += "if(d.bmsOk&&Math.abs(d.batA)>=0.80){bEl.className.baseVal='flow-stream active'+(d.batA<=-0.80?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
@@ -808,9 +813,9 @@ String buildHtmlPage() {
   h += "document.getElementById('loadW').innerText=Math.round(d.loadW)+' W';";
   h += "if(d.bmsOk){";
   h += "document.getElementById('batSoc').innerText=Math.round(d.soc)+'%';";
-  h += "var bw=Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
-  h += "if(d.batA<-0.15){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+Math.abs(d.batA).toFixed(2)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
-  h += "else if(d.batA>0.15){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+d.batA.toFixed(2)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
+  h += "var bw=(Math.abs(d.batA)<0.80)?0:Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
+  h += "if(d.batA<=-0.80){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+Math.abs(d.batA).toFixed(2)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
+  h += "else if(d.batA>=0.80){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+d.batA.toFixed(2)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
   h += "else{document.getElementById('batState').innerText='PIN · CHỜ 0 W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · 0.00 A · '+d.batTemp.toFixed(1)+'°C';}";
   h += "}else{";
   h += "document.getElementById('batSoc').innerText='--%';";
@@ -940,7 +945,8 @@ void handleStatus() {
     strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &timeinfo);
   }
 
-  float batW = batVoltage * batCurrent;
+  float cleanA = bmsOk ? sanitizeBmsCurrent(batCurrent) : 0.0f;
+  float batW = batVoltage * cleanA;
   int activeExportW = getPvGridExportWatts();
   int activeSchW = getActiveDischargeScheduleWatts();
   float effDisA = getEffectiveDischargeAmps();
@@ -965,7 +971,7 @@ void handleStatus() {
   json += "\"loadW\":" + String(invLoadW, 1) + ",";
   json += "\"soc\":" + String(batSoc, 1) + ",";
   json += "\"batV\":" + String(batVoltage, 2) + ",";
-  json += "\"batA\":" + String(batCurrent, 2) + ",";
+  json += "\"batA\":" + String(cleanA, 2) + ",";
   json += "\"batW\":" + String(batW, 1) + ",";
   json += "\"batTemp\":" + String(batTemp, 1) + ",";
   json += "\"invTemp\":" + String(invTemp, 1) + ",";
@@ -1162,7 +1168,8 @@ void loop() {
     else if (invGridW < 0) kwhSell += (-invGridW / 1000.0f) * hours;
 
     if (bmsOk) {
-      float batW = batVoltage * batCurrent;
+      float cleanA = sanitizeBmsCurrent(batCurrent);
+      float batW = batVoltage * cleanA;
       if (batW > 0) kwhChg += (batW / 1000.0f) * hours;
       else if (batW < 0) kwhDis += (-batW / 1000.0f) * hours;
     }
