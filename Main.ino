@@ -10,7 +10,7 @@
 
 // Sua YOUR_PASS_TUAN_BIEN thanh mat khau that cua Wi-Fi TUAN BIEN
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "76767676";
+const char* DEFAULT_PASS = "YOUR_PASS_TUAN_BIEN";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
@@ -27,6 +27,7 @@ HardwareSerial SerialBMS(2);
 
 WebServer server(80);
 Preferences prefs;
+volatile bool otaUploading = false;
 
 struct SystemConfig {
   String wifi_ssid;
@@ -45,7 +46,7 @@ struct SystemConfig {
   uint8_t idx_pv;
   float scale_pv;
 
-  int discharge_mode; // 0 = Theo dong (A), 1 = Theo lich (W)
+  int discharge_mode; // 0 = Theo bien tan (khong ep lich CAN), 1 = Theo lich (W)
   float max_charge_a;
   float max_discharge_a;
   int grid_export_w;
@@ -67,7 +68,6 @@ uint32_t rs485OkCount = 0;
 bool rs485Ok = false;
 String scanResultText = "Chua do";
 
-// Khoi tao bang 0, chi cap nhat khi doc duoc du lieu that tu JK-BMS
 float cellV[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 float batVoltage = 0.0f;
 float batCurrent = 0.0f;
@@ -107,7 +107,7 @@ void initDefaultConfig() {
   cfg.scale_load = 0.1f;
   cfg.idx_pv = 0;
   cfg.scale_pv = 0.1f;
-  cfg.discharge_mode = 1;
+  cfg.discharge_mode = 0; // Mac dinh de bien tan tu chay theo lich cai tren bien tan
   cfg.max_charge_a = 40.0f;
   cfg.max_discharge_a = 100.0f;
   cfg.grid_export_w = 0;
@@ -116,7 +116,7 @@ void initDefaultConfig() {
   cfg.sch1_watts = 0;
   cfg.sch2_start = 16;
   cfg.sch2_end = 7;
-  cfg.sch2_watts = 1700;
+  cfg.sch2_watts = 1800;
 }
 
 void loadConfig() {
@@ -136,7 +136,7 @@ void loadConfig() {
   cfg.scale_load = prefs.getFloat("s_load", 0.1f);
   cfg.idx_pv = prefs.getUChar("i_pv", 0);
   cfg.scale_pv = prefs.getFloat("s_pv", 0.1f);
-  cfg.discharge_mode = prefs.getInt("dis_mode", 1);
+  cfg.discharge_mode = prefs.getInt("dis_mode", 0);
   cfg.max_charge_a = prefs.getFloat("chg_a", 40.0f);
   cfg.max_discharge_a = prefs.getFloat("dis_a", 100.0f);
   cfg.grid_export_w = prefs.getInt("g_exp_w", 0);
@@ -145,7 +145,7 @@ void loadConfig() {
   cfg.sch1_watts = prefs.getInt("s1_w", 0);
   cfg.sch2_start = prefs.getInt("s2_s", 16);
   cfg.sch2_end = prefs.getInt("s2_e", 7);
-  cfg.sch2_watts = prefs.getInt("s2_w", 1700);
+  cfg.sch2_watts = prefs.getInt("s2_w", 1800);
   prefs.end();
 }
 
@@ -332,8 +332,9 @@ int getActiveDischargeScheduleWatts() {
 }
 
 float getEffectiveDischargeAmps() {
+  // Khi discharge_mode == 0 (Theo bien tan): khong ep lich CAN, giao cho bien tan tu dieu khien theo lich cai tren bien tan
   if (cfg.discharge_mode == 0) {
-    float setA = (cfg.max_discharge_a > 0.0f) ? cfg.max_discharge_a : 0.0f;
+    float setA = (cfg.max_discharge_a > 0.0f) ? cfg.max_discharge_a : 100.0f;
     return (setA > 150.0f) ? 150.0f : setA;
   }
   int schedW = getActiveDischargeScheduleWatts();
@@ -730,7 +731,7 @@ String buildHtmlPage() {
   h += "<span class='badge' id='bCan'>CAN 500K: --</span>";
   h += "<span class='badge' id='bBms'>BMS: --</span>";
   h += "<span class='badge' id='bBatTemp'>Pin: --C</span>";
-  h += "<span class='badge' id='bSched'>Xa: 0.0A</span>";
+  h += "<span class='badge' id='bSched'>Lich: Bien tan</span>";
   h += "<span class='badge' id='bExport'>Hoa luoi PV: 0 W</span>";
   h += "</div></div>";
 
@@ -770,11 +771,11 @@ String buildHtmlPage() {
   h += "<div class='form-row'><div><label>Chỉ số Lưới</label><input id='iGrid' type='number' value='1'></div><div><label>Hệ số Lưới</label><input id='sGrid' type='number' step='0.01' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số Tải</label><input id='iLoad' type='number' value='11'></div><div><label>Hệ số Tải</label><input id='sLoad' type='number' step='0.01' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số PV</label><input id='iPv' type='number' value='0'></div><div><label>Hệ số PV</label><input id='sPv' type='number' step='0.01' value='0.1'></div></div>";
-  h += "<div class='form-row'><div><label>Chế độ xả pin</label><select id='disMode'><option value='0'>0 - Theo dòng (A)</option><option value='1'>1 - Theo lịch (W)</option></select></div><div><label>Xả lưu trữ tối đa (A)</label><input id='maxDis' type='number' step='0.5' value='100'></div></div>";
+  h += "<div class='form-row'><div><label>Chế độ xả pin</label><select id='disMode'><option value='0'>0 - Theo biến tần (khuyên dùng)</option><option value='1'>1 - Theo lịch ESP32 (W)</option></select></div><div><label>Trần xả tối đa CAN (A)</label><input id='maxDis' type='number' step='0.5' value='100'></div></div>";
   h += "<div class='form-row'><div><label>Sạc lưu trữ tối đa (A)</label><input id='maxChg' type='number' value='40'></div><div><label>CS hòa lưới PV (0 = tắt)</label><input id='gridExpW' type='number' value='0'></div></div>";
   h += "<div class='form-row'><div><label>Lịch xả 1 (giờ đầu - cuối)</label><input id='s1Range' value='7-16'></div><div><label>Lịch xả 1 (W)</label><input id='s1W' type='number' value='0'></div></div>";
-  h += "<div class='form-row'><div><label>Lịch xả 2 (giờ đầu - cuối)</label><input id='s2Range' value='16-7'></div><div><label>Lịch xả 2 (W)</label><input id='s2W' type='number' value='1700'></div></div>";
-  h += "<div class='form-row'><div><label>Lịch đang bật (W)</label><input id='curSchW' type='text' value='0 W' readonly></div><div><label>Dòng xả gửi CAN (A)</label><input id='curDisA' type='text' value='0.0 A' readonly></div></div>";
+  h += "<div class='form-row'><div><label>Lịch xả 2 (giờ đầu - cuối)</label><input id='s2Range' value='16-7'></div><div><label>Lịch xả 2 (W)</label><input id='s2W' type='number' value='1800'></div></div>";
+  h += "<div class='form-row'><div><label>Lịch đang bật (W)</label><input id='curSchW' type='text' value='Theo biến tần' readonly></div><div><label>Trần dòng xả CAN (A)</label><input id='curDisA' type='text' value='100.0 A' readonly></div></div>";
   h += "<button class='btn' onclick='saveSettings()'>Lưu & Gửi xuống thiết bị</button></div>";
 
   h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-cfg'>Thiết lập</a><a href='/update' class='ota-link'>OTA (.bin)</a></div>";
@@ -822,9 +823,9 @@ String buildHtmlPage() {
   h += "document.getElementById('bCan').innerText=d.canOk?'CAN 500K: OK':'CAN LỖI';";
   h += "document.getElementById('bBms').innerText=d.bmsOk?'BMS: OK':'BMS: MẤT';";
   h += "document.getElementById('bBatTemp').innerText=d.bmsOk?('Pin: '+d.batTemp.toFixed(1)+'C'):'Pin: --C';";
-  h += "document.getElementById('bSched').innerText=(d.cfg.disMode===0)?('Xa dong: '+d.effDisA.toFixed(1)+'A'):('Lich: '+d.activeSchW+'W ('+d.effDisA.toFixed(1)+'A)');";
+  h += "document.getElementById('bSched').innerText=(d.cfg.disMode===0)?('Lich: Bien tan ('+d.effDisA.toFixed(0)+'A)'):('Lich: '+d.activeSchW+'W ('+d.effDisA.toFixed(1)+'A)');";
   h += "document.getElementById('bExport').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
-  h += "document.getElementById('curSchW').value=d.activeSchW+' W';";
+  h += "document.getElementById('curSchW').value=(d.cfg.disMode===0)?'Theo biến tần':(d.activeSchW+' W');";
   h += "document.getElementById('curDisA').value=d.effDisA.toFixed(1)+' A';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
@@ -838,7 +839,7 @@ String buildHtmlPage() {
   h += "document.getElementById('deltaCell').innerText=(d.bmsOk&&mx>0)?('Lệch '+Math.round((mx-mn)*1000)+' mV'):'Lệch -- mV';";
   h += "var bs=document.getElementById('bmsStatus');bs.innerText=d.bmsOk?'UART OK':'MẤT UART';bs.style.color=d.bmsOk?'var(--green)':'var(--red)';";
   h += "document.getElementById('diagRs485').innerText='RS485 (9600bps, ID='+d.mbId+', GPIO 26/27): Gui '+d.rsTx+' | OK '+d.rsOk;";
-  h += "document.getElementById('diagCan').innerText='CAN Pylon (500kbps): TX '+d.canTx+' | ERR '+d.canErr+' | DisA '+d.effDisA.toFixed(1)+'A';";
+  h += "document.getElementById('diagCan').innerText='CAN Pylon (500kbps): TX '+d.canTx+' | ERR '+d.canErr+' | DisCap '+d.effDisA.toFixed(1)+'A';";
   h += "document.getElementById('diagBms').innerText='BMS UART (GPIO 16/17): Frame '+d.bmsFrames+' | TrangThai: '+(d.bmsOk?'That (UART)':'Mat ket noi');";
   h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300: '+rw.join(' | ');";
   h += "document.getElementById('diagScan').innerText='Ket qua do: '+d.scanRes+' | PV Reg: '+d.cfg.pvRegHex+' (Idx '+d.cfg.iPv+')';";
@@ -857,31 +858,38 @@ String buildUpdatePage() {
   String p = "";
   p += "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>";
   p += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
-  p += "<title>Cap nhat OTA (.bin)</title><style>";
-  p += "body{background:#0b111e;color:#eef3fb;font-family:sans-serif;padding:20px;max-width:480px;margin:0 auto}";
-  p += ".box{background:#131c2e;border:1px solid #1f2d47;border-radius:18px;padding:18px}";
-  p += "h2{margin-bottom:10px;color:#38bdf8}p{font-size:13px;color:#8a9bb8;margin-bottom:14px;line-height:1.4}";
-  p += "input[type=file]{width:100%;margin-bottom:14px;color:#eef3fb;background:#0b1220;padding:10px;border-radius:10px;border:1px solid #1f2d47}";
-  p += ".btn{width:100%;background:#10b981;color:#04130d;border:none;padding:12px;border-radius:12px;font-size:15px;font-weight:800}";
-  p += ".prog{width:100%;background:#0b1220;border:1px solid #1f2d47;border-radius:10px;height:18px;margin-top:14px;overflow:hidden;display:none}";
-  p += ".bar{height:100%;width:0%;background:#10b981;transition:width 0.2s}";
-  p += "#st{margin-top:10px;font-size:13px;font-weight:700;color:#fbbf24}";
-  p += "a{display:inline-block;margin-top:16px;color:#38bdf8;text-decoration:none;font-weight:700}";
+  p += "<title>Nạp Firmware OTA (.bin)</title><style>";
+  p += "*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}";
+  p += "body{background:#0b111e;color:#eef3fb;padding:20px;max-width:480px;margin:0 auto}";
+  p += ".box{background:#131c2e;border:1px solid #1f2d47;border-radius:20px;padding:22px 20px}";
+  p += "h2{margin-bottom:10px;color:#60a5fa;font-size:24px;font-weight:800}";
+  p += "p{font-size:14px;color:#94a3b8;margin-bottom:18px;line-height:1.45}";
+  p += ".file-wrap{background:#0b1220;border:1px solid #24334d;border-radius:14px;padding:12px;margin-bottom:18px}";
+  p += "input[type=file]{width:100%;color:#eef3fb;font-size:14px}";
+  p += ".btn{width:100%;background:#10b981;color:#04130d;border:none;padding:14px;border-radius:14px;font-size:16px;font-weight:800;cursor:pointer}";
+  p += ".prog{width:100%;background:#0b1220;border:1px solid #1f2d47;border-radius:999px;height:14px;margin-top:18px;overflow:hidden;display:none}";
+  p += ".bar{height:100%;width:0%;background:#22c55e;border-radius:999px;transition:width 0.18s}";
+  p += "#st{margin-top:12px;font-size:14px;font-weight:700;color:#fbbf24}";
+  p += "a{display:inline-flex;align-items:center;gap:6px;margin-top:18px;color:#60a5fa;text-decoration:none;font-size:15px;font-weight:700}";
   p += "</style></head><body><div class='box'>";
   p += "<h2>Nạp Firmware OTA (.bin)</h2>";
   p += "<p>Chọn file <b>.bin</b> tải từ GitHub Actions rồi bấm Nạp lên ESP32. Không tắt nguồn khi đang nạp.</p>";
-  p += "<input type='file' id='fwFile' accept='.bin'>";
-  p += "<button class='btn' onclick='uploadFw()'>Nạp .bin lên ESP32</button>";
+  p += "<div class='file-wrap'><input type='file' id='fwFile' accept='.bin'></div>";
+  p += "<button class='btn' id='btnUpload' onclick='uploadFw()'>Nạp .bin lên ESP32</button>";
   p += "<div class='prog' id='progBox'><div class='bar' id='progBar'></div></div>";
   p += "<div id='st'></div>";
   p += "<a href='/'>&larr; Quay lại trang chính</a></div>";
   p += "<script>";
   p += "function uploadFw(){var f=document.getElementById('fwFile').files[0];if(!f){alert('Hãy chọn file .bin trước!');return;}";
+  p += "var btn=document.getElementById('btnUpload');btn.disabled=true;btn.style.opacity='0.7';";
   p += "var fd=new FormData();fd.append('firmware',f,f.name);";
   p += "var x=new XMLHttpRequest();document.getElementById('progBox').style.display='block';";
+  p += "document.getElementById('progBar').style.width='0%';";
+  p += "document.getElementById('st').style.color='#fbbf24';";
+  p += "document.getElementById('st').innerText='Đang nạp: 0%';";
   p += "x.upload.onprogress=function(e){if(e.lengthComputable){var pct=Math.round((e.loaded/e.total)*100);document.getElementById('progBar').style.width=pct+'%';document.getElementById('st').innerText='Đang nạp: '+pct+'%';}};";
-  p += "x.onload=function(){if(x.status===200){document.getElementById('progBar').style.width='100%';document.getElementById('st').style.color='#10b981';document.getElementById('st').innerText='Nạp xong! ESP32 đang khởi động lại...';setTimeout(function(){location.href='/';},4000);}else{document.getElementById('st').style.color='#f87171';document.getElementById('st').innerText='Lỗi nạp OTA ('+x.status+')';}};";
-  p += "x.onerror=function(){document.getElementById('st').style.color='#f87171';document.getElementById('st').innerText='Mất kết nối khi đang nạp!';};";
+  p += "x.onload=function(){if(x.status===200){document.getElementById('progBar').style.width='100%';document.getElementById('st').style.color='#22c55e';document.getElementById('st').innerText='Đang nạp: 100% · Đang khởi động lại...';setTimeout(function(){location.href='/';},4500);}else{btn.disabled=false;btn.style.opacity='1';document.getElementById('st').style.color='#f87171';document.getElementById('st').innerText='Lỗi nạp OTA ('+x.status+')';}};";
+  p += "x.onerror=function(){btn.disabled=false;btn.style.opacity='1';document.getElementById('st').style.color='#f87171';document.getElementById('st').innerText='Mất kết nối khi đang nạp!';};";
   p += "x.open('POST','/update',true);x.send(fd);}";
   p += "</script></body></html>";
   return p;
@@ -898,21 +906,29 @@ void handleUpdateGet() {
 void handleUpdateUpload() {
   HTTPUpload& upload = server.upload();
   if (upload.status == UPLOAD_FILE_START) {
+    otaUploading = true;
+    Update.abort();
     if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
       Update.printError(Serial);
+      otaUploading = false;
     }
   } else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (Update.write(upload.buf, upload.currentSize) != upload.currentSize) {
-      Update.printError(Serial);
+    if (Update.isRunning()) {
+      Update.write(upload.buf, upload.currentSize);
     }
   } else if (upload.status == UPLOAD_FILE_END) {
-    if (Update.end(true)) {
+    if (Update.isRunning() && Update.end(true)) {
+      otaUploading = false;
       server.send(200, "text/plain", "OK");
       delay(500);
       ESP.restart();
     } else {
+      otaUploading = false;
       server.send(500, "text/plain", "FAIL");
     }
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    Update.abort();
+    otaUploading = false;
   }
 }
 
@@ -1098,7 +1114,9 @@ void setup() {
   server.on("/api/save", handleSave);
   server.on("/update", HTTP_GET, handleUpdateGet);
   server.on("/update", HTTP_POST, []() {
-    server.send(200, "text/plain", "OK");
+    if (!Update.hasError()) {
+      server.send(200, "text/plain", "OK");
+    }
   }, handleUpdateUpload);
   server.begin();
 
@@ -1107,24 +1125,26 @@ void setup() {
 
 void loop() {
   server.handleClient();
-  ArduinoOTA.handle();
-  parseJkBms();
+  if (!otaUploading) {
+    ArduinoOTA.handle();
+    parseJkBms();
+  }
 
   unsigned long now = millis();
   static unsigned long lastPoll = 0;
-  if (now - lastPoll >= 1500) {
+  if (!otaUploading && (now - lastPoll >= 1500)) {
     lastPoll = now;
     pollSenergy();
     requestJkBms();
     sendPylonCanFrames();
   }
 
-  if (now - lastWeatherMs >= 600000 || lastWeatherMs == 0) {
+  if (!otaUploading && (now - lastWeatherMs >= 600000 || lastWeatherMs == 0)) {
     lastWeatherMs = now;
     fetchWeatherTemp();
   }
 
-  if (now - lastEnergyMs >= 2000) {
+  if (!otaUploading && (now - lastEnergyMs >= 2000)) {
     float hours = (now - lastEnergyMs) / 3600000.0f;
     lastEnergyMs = now;
 
