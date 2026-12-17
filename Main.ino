@@ -20,12 +20,6 @@ const char* DEFAULT_WIFI_PASS = "76767676";
 const char* AP_SSID = "ESP32_SolarBMS";
 const char* AP_PASS = "12345678";
 
-IPAddress STATIC_LOCAL_IP(192, 168, 1, 200);
-IPAddress STATIC_GATEWAY(192, 168, 1, 1);
-IPAddress STATIC_SUBNET(255, 255, 255, 0);
-IPAddress STATIC_DNS1(192, 168, 1, 1);
-IPAddress STATIC_DNS2(8, 8, 8, 8);
-
 const long          NTP_GMT_OFFSET_SEC = 7L * 3600L;
 const int           NTP_DST_OFFSET_SEC = 0;
 const unsigned long POLL_MS            = 2500;
@@ -70,10 +64,6 @@ static inline float clampF(float v, float lo, float hi) { return maxF(lo, minF(h
 static inline void putLe16(uint8_t* p, int16_t v) {
   p[0] = (uint8_t)(v & 0xFF);
   p[1] = (uint8_t)((v >> 8) & 0xFF);
-}
-
-static inline int16_t getLe16(const uint8_t* p) {
-  return (int16_t)(((uint16_t)p[1] << 8) | (uint16_t)p[0]);
 }
 
 static inline uint16_t getLeU16(const uint8_t* p) {
@@ -186,13 +176,13 @@ struct SystemState {
   uint16_t probeRegBase = 0x1300;
   int      probeCount   = 32;
   String   scanHits     = "Chưa dò thanh ghi";
+  String   canScanLog   = "Chưa quét CAN (bấm Quét CAN để thu thập khung)";
   String   rawProbeHex  = "Chưa nhận được gói RX nào";
   uint32_t rs485TxCount = 0;
   uint32_t rs485OkCount = 0;
 
   String wifiSsid = "";
   String wifiPass = "";
-  bool   useStaticIp = true;
   bool   staConnected = false;
   bool   ntpSynced = false;
   String activeIp = "";
@@ -435,7 +425,7 @@ void parseJKPacket(const uint8_t* buf, size_t len) {
 }
 
 // ==========================================
-// 5. GIAO TIẾP CAN (TWAI) CHUẨN PYLON 500KBPS
+// 5. GIAO TIẾP CAN (TWAI) & QUÉT XOẮN CAN
 // ==========================================
 bool installTwaiWithBaud(int baudKbps) {
   twai_general_config_t g_cfg = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX_PIN, CAN_RX_PIN, TWAI_MODE_NORMAL);
@@ -486,10 +476,26 @@ void canSendPylonFrame(uint32_t id, const uint8_t* d, uint8_t len, bool* anyFail
   }
 }
 
-void processReceivedCanFrame(const twai_message_t& rx) {
+void processReceivedCanFrame(const twai_message_t& rx, String* scanSummary = nullptr) {
   if (rx.extd || rx.rtr || rx.data_length_code < 2) return;
   st.canRxCount++;
   st.canRxSeen = true;
+
+  if (scanSummary && scanSummary->length() < 420) {
+    char b[64];
+    if (rx.identifier == 0x355 && rx.data_length_code >= 2) {
+      snprintf(b, sizeof(b), "0x355(SOC:%u%%) ", (unsigned)getLeU16(&rx.data[0]));
+    } else if (rx.identifier == 0x356 && rx.data_length_code >= 4) {
+      float vv = (float)getLeU16(&rx.data[0]) * 0.01f;
+      float aa = (float)getLeU16(&rx.data[2]) * 0.1f;
+      snprintf(b, sizeof(b), "0x356(%.2fV,%.1fA) ", vv, aa);
+    } else {
+      snprintf(b, sizeof(b), "0x%03X[len:%u] ", (unsigned)rx.identifier, (unsigned)rx.data_length_code);
+    }
+    if (scanSummary->indexOf(b) < 0) {
+      *scanSummary += b;
+    }
+  }
 
   if (!st.useCanData) return;
 
@@ -502,12 +508,12 @@ void processReceivedCanFrame(const twai_message_t& rx) {
     }
   } else if (rx.identifier == 0x356 && rx.data_length_code >= 4) {
     float v = (float)getLeU16(&rx.data[0]) * 0.01f;
-    float a = (float)getLe16(&rx.data[2]) * 0.1f;
+    float a = (float)getLeU16(&rx.data[2]) * 0.1f;
     if (st.invertBatSign) a = -a;
     if (v > 10.0f && v < 120.0f) st.batV = v;
     if (std::fabs(a) <= 300.0f) st.batA = a;
     if (rx.data_length_code >= 6) {
-      float t = (float)getLe16(&rx.data[4]) * 0.1f;
+      float t = (float)getLeU16(&rx.data[4]) * 0.1f;
       if (t > -40.0f && t < 150.0f) st.packTempC = t;
     }
     syncFallbackPowersFromBms();
@@ -521,6 +527,37 @@ void processReceivedCanFrame(const twai_message_t& rx) {
   }
 }
 
+void scanCanBusTwist(uint16_t sweepBase = 0x350, int sweepSlots = 32) {
+  if (!st.canReady) {
+    st.canScanLog = "CAN chưa sẵn sàng";
+    return;
+  }
+
+  sweepSlots = clampI(sweepSlots, 8, 64);
+  String found = "";
+  twai_message_t rx;
+
+  for (int step = 0; step < sweepSlots; step++) {
+    server.handleClient();
+    uint32_t probeId = (uint32_t)(sweepBase + (step % 16));
+    uint8_t ping[2] = {(uint8_t)step, 0x00};
+    canSendPylonFrame(probeId, ping, 2, nullptr);
+
+    unsigned long t0 = millis();
+    while ((millis() - t0) < 25) {
+      if (twai_receive(&rx, pdMS_TO_TICKS(5)) == ESP_OK) {
+        processReceivedCanFrame(rx, &found);
+      }
+    }
+    delay(2);
+  }
+
+  char hdr[48];
+  snprintf(hdr, sizeof(hdr), "Quét xoắn CAN 0x%04X (%d nhịp): ", sweepBase, sweepSlots);
+  st.canScanLog = (found.length() > 0) ? (String(hdr) + found)
+                                       : (String(hdr) + "Chưa thấy khung phản hồi trên bus");
+}
+
 void sendCanFrames() {
   if (!st.canReady) {
     st.canTxOk = false;
@@ -531,7 +568,7 @@ void sendCanFrames() {
   twai_message_t rx;
   int drained = 0;
   while (drained++ < 16 && twai_receive(&rx, 0) == ESP_OK) {
-    processReceivedCanFrame(rx);
+    processReceivedCanFrame(rx, nullptr);
   }
 
   twai_status_info_t info;
@@ -799,6 +836,8 @@ void scanRegisterRange(uint16_t startReg, int totalRegs) {
   char hdr[32];
   snprintf(hdr, sizeof(hdr), "0x%04X..+%d: ", startReg, totalRegs);
   st.scanHits = (hitCount > 0) ? (String(hdr) + hits) : (String(hdr) + "Không có thanh ghi khác 0/FFFF");
+
+  scanCanBusTwist(0x350, totalRegs);
 }
 
 bool writeSingleReg(uint8_t id, uint16_t reg, uint16_t val) {
@@ -841,7 +880,6 @@ void loadChargeSettingsFromFlash() {
   st.invertBatSign  = prefs.getBool("inv_sign", true);
   st.invertSoc      = prefs.getBool("inv_soc", false);
   st.useCanData     = prefs.getBool("use_can", true);
-  st.useStaticIp    = prefs.getBool("use_sip", true);
   st.acChargeEnabled = prefs.getBool("ac_chg", false);
   st.pvKwhToday      = prefs.getFloat("pv_kwh", 0.0f);
   st.gridBuyKwhToday = prefs.getFloat("buy_kwh", 0.0f);
@@ -886,7 +924,6 @@ void saveChargeSettingsToFlash() {
   prefs.putBool("inv_sign", st.invertBatSign);
   prefs.putBool("inv_soc", st.invertSoc);
   prefs.putBool("use_can", st.useCanData);
-  prefs.putBool("use_sip", st.useStaticIp);
   prefs.putBool("ac_chg", st.acChargeEnabled);
   prefs.putFloat("kwh_vnd", st.kwhPriceVnd);
   prefs.putUShort("probe_reg", st.probeRegBase);
@@ -1177,7 +1214,7 @@ void pollJKBMS() {
 }
 
 // ==========================================
-// 8. LƯU, ĐỔI WIFI & ĐỒNG BỘ GIỜ NTP
+// 8. LƯU, ĐỔI WIFI (DHCP) & ĐỒNG BỘ GIỜ NTP
 // ==========================================
 void loadSavedWifi() {
   prefs.begin("solar_wifi", true);
@@ -1193,14 +1230,6 @@ void saveWifiToFlash(const String& ssid, const String& pass) {
   prefs.end();
 }
 
-void configureStaIpMode() {
-  if (st.useStaticIp) {
-    WiFi.config(STATIC_LOCAL_IP, STATIC_GATEWAY, STATIC_SUBNET, STATIC_DNS1, STATIC_DNS2);
-  } else {
-    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
-  }
-}
-
 void initWifiWithFallback() {
   loadSavedWifi();
   updateBatteryCapacityCalc();
@@ -1212,7 +1241,7 @@ void initWifiWithFallback() {
   WiFi.softAP(AP_SSID, AP_PASS);
   st.activeIp = WiFi.softAPIP().toString();
 
-  configureStaIpMode();
+  WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
   WiFi.begin(st.wifiSsid.c_str(), st.wifiPass.c_str());
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - t0) < 5000) {
@@ -1250,7 +1279,7 @@ void maintainWifiConnection(unsigned long now) {
   if (now - lastWifiRetry >= 15000) {
     lastWifiRetry = now;
     WiFi.disconnect();
-    configureStaIpMode();
+    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
     WiFi.begin(st.wifiSsid.c_str(), st.wifiPass.c_str());
   }
 }
@@ -1294,7 +1323,7 @@ void sendMainPageStream() {
 
   String ntpTxt = st.ntpSynced ? ("NTP GMT+7 OK (" + String(clockBuf) + ")") : "NTP GMT+7 CHỜ";
   String netInfo = st.staConnected
-    ? ("Wi-Fi: " + st.wifiSsid + " (" + st.activeIp + (st.useStaticIp ? " · IP .200" : " · DHCP") + ") · " + ntpTxt)
+    ? ("Wi-Fi: " + st.wifiSsid + " (" + st.activeIp + " · DHCP) · " + ntpTxt)
     : ("AP dự phòng: " + String(AP_SSID) + " (192.168.4.1) · " + ntpTxt);
   String bmsInfo = st.bmsConnected
     ? ("JK-BMS UART: MOS Sạc " + String(st.bmsMosChgOn ? "BẬT" : "TẮT") + " | Xả " + String(st.bmsMosDisOn ? "BẬT" : "TẮT") +
@@ -1331,7 +1360,7 @@ void sendMainPageStream() {
   int batFlow  = (st.batW > 15.0f) ? 1 : ((st.batW < -15.0f) ? -1 : 0);
 
   String html;
-  html.reserve(21500);
+  html.reserve(22000);
 
   html += "<!doctype html><html lang='vi'><head><meta charset='utf-8'>";
   html += "<meta name='viewport' content='width=device-width,initial-scale=1'>";
@@ -1401,6 +1430,7 @@ void sendMainPageStream() {
   html += "<div class='top'><div class='top-btns'>"
           "<form method='POST' action='/toggle-can' style='margin:0'><button class='inv-btn' type='submit'>" +
           String(st.useCanData ? "📡 Nguồn CAN: BẬT" : "📡 Nguồn CAN: TẮT") + "</button></form>"
+          "<form method='POST' action='/scan-can' style='margin:0'><button class='inv-btn' type='submit'>📡 Quét CAN</button></form>"
           "<form method='POST' action='/toggle-inv' style='margin:0'><button class='inv-btn' type='submit'>" +
           String(st.invertBatSign ? "↕ Đảo dòng: BẬT" : "↕ Đảo dòng: TẮT") + "</button></form>"
           "<form method='POST' action='/toggle-soc' style='margin:0'><button class='inv-btn' type='submit'>" +
@@ -1506,25 +1536,25 @@ void sendMainPageStream() {
           "<b>Chi tiết 8 Cell JK-BMS</b><span class='lbl'>" + String(st.bmsConnected ? "UART OK" : (st.useCanData && st.canRxSeen ? "CAN OK" : "Chờ UART")) + "</span></div>"
           "<div class='cells'>" + cells + "</div></div>";
 
-  html += "<div class='box'><div class='lbl'>Chẩn đoán RS485, CAN (" + String(CAN_BAUD_KBPS) + "kbps) & Dò thanh ghi (" + String(probeHex) + ")</div>"
+  html += "<div class='box'><div class='lbl'>Chẩn đoán RS485, CAN (" + String(CAN_BAUD_KBPS) + "kbps) & Quét xoắn (" + String(probeHex) + ")</div>"
           "<div class='diag-box'>" + rs485Line + "</div>"
           "<div class='can-pill'>" + canBadgeTxt + "</div>"
+          "<div class='raw-box'><b>Kết quả quét CAN:</b><br>" + st.canScanLog + "</div>"
           "<div class='raw-box'><b>Test khung TX/RX thô:</b><br>" + st.rawProbeHex + "</div>"
           "<div class='raw-box'><b>Raw " + String(probeHex) + " (R0..R15):</b><br>" + rawList + "</div>"
           "<div class='raw-box'><b>Kết quả dò thanh ghi:</b><br>" + st.scanHits + "</div>"
           "<form method='POST' action='/scan-regs' style='margin:0'>"
           "<div class='row' style='margin-top:8px'><span>Địa chỉ dò (Hex)</span><input type='text' name='scan_base' value='" + String(probeHex) + "'></div>"
           "<div class='row'><span>Số thanh ghi (8..64)</span><input type='number' min='8' max='64' step='8' name='scan_cnt' value='" + String(st.probeCount) + "'></div>"
-          "<button class='act scan' type='submit'>Dò dải thanh ghi & Test RX thô</button></form>"
+          "<button class='act scan' type='submit'>Quét xoắn CAN & Dò thanh ghi</button></form>"
           "<div class='sub' style='margin-top:7px'>" + bmsInfo + "</div>"
           "<div class='sub'>" + netInfo + "</div>"
           "<a class='btn sec' href='/wifi'>Cài lại Wi-Fi nhà (khi đổi Wi-Fi)</a></div>";
 
   html += "<form class='box' action='/save' method='POST'><b>Thiết lập Sạc Senergy 4kW, CAN, Ánh xạ & 2 lịch xả</b>"
           "<div class='sub'>Công suất xả đang áp dụng theo giờ: <b>" + String(activeDisW) + " W (" + activeDisTxt + ")</b></div>"
-          "<span class='sec-title'>Nguồn CAN, Mạng & Đảo chiều</span>"
+          "<span class='sec-title'>Nguồn CAN & Đảo chiều</span>"
           "<div class='row'><span>Lấy dữ liệu pin/SOC từ CAN</span><input type='checkbox' name='use_can' value='1' " + String(st.useCanData ? "checked" : "") + "></div>"
-          "<div class='row'><span>Dùng IP tĩnh 192.168.1.200</span><input type='checkbox' name='use_sip' value='1' " + String(st.useStaticIp ? "checked" : "") + "></div>"
           "<div class='row'><span>Đảo chiều dòng sạc/xả</span><input type='checkbox' name='inv_sign' value='1' " + String(st.invertBatSign ? "checked" : "") + "></div>"
           "<div class='row'><span>Đảo ngược SOC (100 - SOC)</span><input type='checkbox' name='inv_soc' value='1' " + String(st.invertSoc ? "checked" : "") + "></div>"
           "<span class='sec-title'>Ánh xạ thanh ghi 0x1300 (R0..R15, -1 = không ép)</span>"
@@ -1598,6 +1628,12 @@ void setupWeb() {
     server.send(303);
   });
 
+  server.on("/scan-can", HTTP_POST, []() {
+    scanCanBusTwist(0x350, st.probeCount);
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+
   server.on("/scan-regs", HTTP_POST, []() {
     uint16_t base = st.probeRegBase;
     int cnt = st.probeCount;
@@ -1656,7 +1692,6 @@ void setupWeb() {
     st.useCanData    = server.hasArg("use_can");
     st.invertBatSign = server.hasArg("inv_sign");
     st.invertSoc     = server.hasArg("inv_soc");
-    st.useStaticIp   = server.hasArg("use_sip");
 
     if (server.hasArg("pv_idx"))  st.pvRegIdx   = clampI(server.arg("pv_idx").toInt(), 0, 15);
     if (server.hasArg("pv_scl"))  st.pvScale    = clampF(server.arg("pv_scl").toFloat(), 0.01f, 10.0f);
