@@ -105,7 +105,7 @@ unsigned long lastEnergyMs = 0;
 int lastDay = -1;
 
 float sanitizeBmsCurrent(float rawA) {
-  if (fabs(rawA) < 0.50f) return 0.0f;
+  if (fabs(rawA) < 0.25f) return 0.0f;
   return rawA;
 }
 
@@ -417,11 +417,19 @@ float getEffectiveBatPowerW() {
 
 void computeVirtualPowers() {
   float batW = getEffectiveBatPowerW();
+  // PV_ao = Tai (loadW) + Sac/Xa pin (batW: sac +, xa -) + Luoi (gridW: mua +, ban -)
   float rawEst = invLoadW + batW + invGridW;
   if (rawEst < 0.0f) rawEst = 0.0f;
   if (rawEst > 4500.0f) rawEst = 4500.0f;
-  float eff = constrain(cfg.pv_eff_factor, 0.50f, 1.30f);
-  estPvW = rawEst * eff;
+  float eff = constrain(cfg.pv_eff_factor, 0.50f, 1.50f);
+  float targetEst = rawEst * eff;
+
+  // Lam muot nhe de CS PV len xuong tu nhien nhu Tai / Luoi
+  if (fabs(targetEst - estPvW) < 4.0f) {
+    estPvW = targetEst;
+  } else {
+    estPvW = estPvW * 0.35f + targetEst * 0.65f;
+  }
 
   if (invPvRawW > 2.0f) {
     invPvEffW = invPvRawW;
@@ -973,7 +981,7 @@ String buildHtmlPage() {
   h += "var lEl=document.getElementById('pathLoadFlow');";
   h += "pvEl.className.baseVal='flow-stream'+(d.pvW>5?' active':'');";
   h += "if(Math.abs(d.gridW)>5){gEl.className.baseVal='flow-stream active'+(d.gridW<-5?' rev':'');}else{gEl.className.baseVal='flow-stream';}";
-  h += "if(d.bmsOk&&Math.abs(d.batA)>=0.50){bEl.className.baseVal='flow-stream active'+(d.batA<=-0.50?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
+  h += "if(d.bmsOk&&Math.abs(d.batA)>=0.25){bEl.className.baseVal='flow-stream active'+(d.batA<=-0.25?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
@@ -991,9 +999,9 @@ String buildHtmlPage() {
   h += "document.getElementById('loadW').innerText=Math.round(d.loadW)+' W';";
   h += "if(d.bmsOk){";
   h += "document.getElementById('batSoc').innerText=Math.round(d.soc)+'%';";
-  h += "var bw=(Math.abs(d.batA)<0.50)?0:Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
-  h += "if(d.batA<=-0.50){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+Math.abs(d.batA).toFixed(2)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
-  h += "else if(d.batA>=0.50){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+d.batA.toFixed(2)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
+  h += "var bw=(Math.abs(d.batA)<0.25)?0:Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
+  h += "if(d.batA<=-0.25){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+Math.abs(d.batA).toFixed(2)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
+  h += "else if(d.batA>=0.25){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+d.batA.toFixed(2)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
   h += "else{document.getElementById('batState').innerText='PIN · CHỜ 0 W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · 0.00 A · '+d.batTemp.toFixed(1)+'°C';}";
   h += "}else{";
   h += "document.getElementById('batSoc').innerText='--%';";
@@ -1309,7 +1317,7 @@ void handleSave() {
   if (server.hasArg("pvEff")) {
     String s = server.arg("pvEff"); s.replace(',', '.');
     float ef = s.toFloat();
-    if (ef >= 0.50f && ef <= 1.30f) cfg.pv_eff_factor = ef;
+    if (ef >= 0.50f && ef <= 1.50f) cfg.pv_eff_factor = ef;
   }
   if (server.hasArg("iGrid")) cfg.idx_grid = server.arg("iGrid").toInt();
   if (server.hasArg("sGrid")) { String s = server.arg("sGrid"); s.replace(',', '.'); cfg.scale_grid = s.toFloat(); }
