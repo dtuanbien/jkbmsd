@@ -711,7 +711,7 @@ void sendPylonCanFrames() {
   twai_message_t msg359 = {};
   msg359.identifier = 0x359;
   msg359.data_length_code = 8;
-  msg359.data[6] = 0x06;
+  msg359.data[6] = 0x01;
   msg359.data[7] = 0x50;
 
   twai_message_t msg35C = {};
