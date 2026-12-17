@@ -87,7 +87,7 @@ unsigned long lastEnergyMs = 0;
 int lastDay = -1;
 
 float sanitizeBmsCurrent(float rawA) {
-  if (fabs(rawA) < 1.50f) return 0.0f;
+  if (fabs(rawA) < 0.50f) return 0.0f;
   return rawA;
 }
 
@@ -822,7 +822,7 @@ String buildHtmlPage() {
   h += "var lEl=document.getElementById('pathLoadFlow');";
   h += "pvEl.className.baseVal='flow-stream'+(d.pvW>5?' active':'');";
   h += "if(Math.abs(d.gridW)>5){gEl.className.baseVal='flow-stream active'+(d.gridW<-5?' rev':'');}else{gEl.className.baseVal='flow-stream';}";
-  h += "if(d.bmsOk&&Math.abs(d.batA)>=1.50){bEl.className.baseVal='flow-stream active'+(d.batA<=-1.50?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
+  h += "if(d.bmsOk&&Math.abs(d.batA)>=0.50){bEl.className.baseVal='flow-stream active'+(d.batA<=-0.50?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
@@ -840,9 +840,9 @@ String buildHtmlPage() {
   h += "document.getElementById('loadW').innerText=Math.round(d.loadW)+' W';";
   h += "if(d.bmsOk){";
   h += "document.getElementById('batSoc').innerText=Math.round(d.soc)+'%';";
-  h += "var bw=(Math.abs(d.batA)<1.50)?0:Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
-  h += "if(d.batA<=-1.50){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+Math.abs(d.batA).toFixed(2)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
-  h += "else if(d.batA>=1.50){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+d.batA.toFixed(2)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
+  h += "var bw=(Math.abs(d.batA)<0.50)?0:Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
+  h += "if(d.batA<=-0.50){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+Math.abs(d.batA).toFixed(2)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
+  h += "else if(d.batA>=0.50){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+d.batA.toFixed(2)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
   h += "else{document.getElementById('batState').innerText='PIN · CHỜ 0 W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · 0.00 A · '+d.batTemp.toFixed(1)+'°C';}";
   h += "}else{";
   h += "document.getElementById('batSoc').innerText='--%';";
