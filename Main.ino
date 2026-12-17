@@ -6,9 +6,6 @@
 #include <time.h>
 #include "driver/twai.h"
 
-// =====================================================================
-// 1. CAU HINH PHAN CUNG (PINOUT)
-// =====================================================================
 #define RS485_RX_PIN      27
 #define RS485_TX_PIN      26
 #define RS485_BAUD        9600
@@ -24,9 +21,6 @@
 #define MAX_TIME_SLOTS    4
 #define PV_HIST_LEN       24
 
-// =====================================================================
-// 2. CAU TRUC DU LIEU & CAU HINH
-// =====================================================================
 struct DischargeSlot {
   int startHour;
   int endHour;
@@ -60,10 +54,10 @@ struct TelemetryData {
   bool     rs485Ok;
   uint32_t rs485Frames;
   uint32_t lastRs485Ms;
+  int16_t  rawRegs[32];
 
   bool     canOk;
   uint32_t canTxCount;
-  uint32_t canErrCount;
   uint32_t lastCanMs;
   float    activeCanDisA;
 
@@ -96,7 +90,7 @@ SystemConfig cfg = {
 
   1, 0.1f,
   11, 0.1f,
-  0, 0.1f,
+  2, 0.1f,
 
   280,
   284,
@@ -123,9 +117,6 @@ uint32_t lastCanSendMs    = 0;
 uint32_t lastEnergyAccMs  = 0;
 uint32_t lastPvHistMs     = 0;
 
-// =====================================================================
-// 3. TIEN ICH MODBUS CRC16 & THOI GIAN
-// =====================================================================
 uint16_t calcModbusCRC16(const uint8_t *buf, size_t len) {
   uint16_t crc = 0xFFFF;
   for (size_t pos = 0; pos < len; pos++) {
@@ -183,9 +174,19 @@ void pushPvHistory(float val) {
   }
 }
 
-// =====================================================================
-// 4. GIAO TIEP MODBUS RS485 SENERGY
-// =====================================================================
+void calcPvPower() {
+  float regPv = 0.0f;
+  if (cfg.pvIdx >= 0 && cfg.pvIdx < 32) {
+    regPv = state.rawRegs[cfg.pvIdx] * cfg.pvScale;
+  }
+  if (regPv > 1.0f) {
+    state.pvW = regPv;
+  } else {
+    float balPv = state.loadW + state.gridW + state.bmsPowerW;
+    state.pvW = (balPv > 1.0f) ? balPv : 0.0f;
+  }
+}
+
 void readSenergyRegisters() {
   uint8_t req[8];
   req[0] = MODBUS_SLAVE_ID;
@@ -215,20 +216,17 @@ void readSenergyRegisters() {
     uint16_t rxCrc   = (uint16_t)resp[len - 2] | ((uint16_t)resp[len - 1] << 8);
     uint16_t calcCrc = calcModbusCRC16(resp, len - 2);
     if (rxCrc == calcCrc) {
-      auto readRegS16 = [&](int idx) -> int16_t {
-        if (idx < 0 || idx >= 32) return 0;
-        return (int16_t)(((uint16_t)resp[3 + idx * 2] << 8) | resp[4 + idx * 2]);
-      };
-
-      state.gridW = readRegS16(cfg.gridIdx) * cfg.gridScale;
-      state.loadW = fabsf(readRegS16(cfg.loadIdx) * cfg.loadScale);
-
-      if (cfg.pvIdx > 0 && cfg.pvIdx < 32) {
-        float rawPv = readRegS16(cfg.pvIdx) * cfg.pvScale;
-        state.pvW = (rawPv > 0.0f) ? rawPv : 0.0f;
-      } else {
-        state.pvW = 0.0f;
+      for (int idx = 0; idx < 32; idx++) {
+        state.rawRegs[idx] = (int16_t)(((uint16_t)resp[3 + idx * 2] << 8) | resp[4 + idx * 2]);
       }
+
+      if (cfg.gridIdx >= 0 && cfg.gridIdx < 32) {
+        state.gridW = state.rawRegs[cfg.gridIdx] * cfg.gridScale;
+      }
+      if (cfg.loadIdx >= 0 && cfg.loadIdx < 32) {
+        state.loadW = fabsf(state.rawRegs[cfg.loadIdx] * cfg.loadScale);
+      }
+      calcPvPower();
 
       state.rs485Ok = true;
       state.rs485Frames++;
@@ -242,9 +240,6 @@ void readSenergyRegisters() {
   }
 }
 
-// =====================================================================
-// 5. GIAO TIEP JK-BMS UART (GPIO 16/17)
-// =====================================================================
 void readJkBmsUart() {
   static const uint8_t cmdJkStatus[] = {
     0x4E, 0x57, 0x00, 0x13, 0x00, 0x00, 0x00, 0x00,
@@ -313,6 +308,7 @@ void readJkBmsUart() {
       state.bmsPowerW = rawPower;
     }
 
+    calcPvPower();
     state.bmsOk = true;
     state.bmsFrames++;
     state.lastBmsMs = millis();
@@ -321,9 +317,6 @@ void readJkBmsUart() {
   }
 }
 
-// =====================================================================
-// 6. GIAO TIEP CAN PYLON 500KBPS (SN65HVD230 - GPIO 5/4)
-// =====================================================================
 void setupCanBus() {
   twai_general_config_t gCfg = TWAI_GENERAL_CONFIG_DEFAULT(
     (gpio_num_t)CAN_TX_PIN,
@@ -351,8 +344,6 @@ void transmitCanFrame(uint32_t id, const uint8_t *payload, uint8_t dlc) {
   if (twai_transmit(&msg, pdMS_TO_TICKS(15)) == ESP_OK) {
     state.canTxCount++;
     state.lastCanMs = millis();
-  } else {
-    state.canErrCount++;
   }
 }
 
@@ -407,9 +398,6 @@ void sendPylonFrames() {
   transmitCanFrame(0x35F, frame35f, 8);
 }
 
-// =====================================================================
-// 7. LUU & KHOI PHUC CAU HINH (PREFERENCES)
-// =====================================================================
 void loadConfigFromFlash() {
   prefs.begin("senergy_cfg", true);
   cfg.staSsid           = prefs.getString("staSsid", cfg.staSsid);
@@ -468,10 +456,7 @@ void saveConfigToFlash() {
   prefs.end();
 }
 
-// =====================================================================
-// 8. GIAO DIEN WEB 3D CO BIEU DO PV
-// =====================================================================
-const char WEB_PAGE_HTML[] PROGMEM = R"HTML_PART(
+const char WEB_PAGE_HTML[] PROGMEM = R"WEB_UI(
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -482,6 +467,9 @@ const char WEB_PAGE_HTML[] PROGMEM = R"HTML_PART(
   *{box-sizing:border-box}
   body{margin:0;padding:10px 10px 76px;background:#050811;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif}
   .wrap{max-width:560px;margin:0 auto}
+  .top-wifi{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;background:#0c1324;border:1px solid #1e293b;border-radius:14px;padding:8px 12px;margin-bottom:10px;font-size:12px}
+  .wifi-ssid{font-weight:700;color:#4ade80}
+  .wifi-ip{color:#94a3b8}
   .hero{background:linear-gradient(180deg,#0c1324 0%,#060a14 100%);border:1px solid #1e293b;border-radius:18px;padding:14px;margin-bottom:12px}
   .site-name{font-size:20px;font-weight:800;margin:0}
   .site-sub{font-size:13px;font-weight:600;color:#22c55e;margin-top:2px}
@@ -525,13 +513,17 @@ const char WEB_PAGE_HTML[] PROGMEM = R"HTML_PART(
 </head>
 <body>
 <div class="wrap">
+  <div class="top-wifi">
+    <span id="wifiSsid" class="wifi-ssid">Wi-Fi: --</span>
+    <span id="wifiIp" class="wifi-ip">IP: --</span>
+  </div>
+
   <div id="tab-overview">
     <div class="hero">
       <div class="site-name">Tuấn Biên</div>
       <div class="site-sub">Bình thường</div>
       <div class="meta-strip">
         <span id="clockTxt">--:--:--</span>
-        <span id="ipTxt">IP: --</span>
         <span id="schedTxt">Lịch: -- W</span>
       </div>
 
@@ -632,6 +624,7 @@ const char WEB_PAGE_HTML[] PROGMEM = R"HTML_PART(
   <div id="tab-stats" style="display:none">
     <div class="panel">
       <div class="sec" style="margin-top:0">Thông số chi tiết</div>
+      <div class="stat-row"><span>Công suất PV</span><strong id="stPv">0 W</strong></div>
       <div class="stat-row"><span>Điện áp pin (BMS)</span><strong id="stV">0.00 V</strong></div>
       <div class="stat-row"><span>Dòng / Công suất pin</span><strong id="stI">0.0 A / 0 W</strong></div>
       <div class="stat-row"><span>Nhiệt độ pin</span><strong id="stT">0.0 °C</strong></div>
@@ -697,7 +690,7 @@ const char WEB_PAGE_HTML[] PROGMEM = R"HTML_PART(
         <div><label>Hệ số Tải</label><input type="number" step="0.01" name="loadScale" id="loadScale"></div>
       </div>
       <div class="r2">
-        <div><label>Chỉ số PV (0 = tắt)</label><input type="number" name="pvIdx" id="pvIdx"></div>
+        <div><label>Chỉ số PV (0..31)</label><input type="number" name="pvIdx" id="pvIdx"></div>
         <div><label>Hệ số PV</label><input type="number" step="0.01" name="pvScale" id="pvScale"></div>
       </div>
 
@@ -724,9 +717,9 @@ const char WEB_PAGE_HTML[] PROGMEM = R"HTML_PART(
 
 <script>
 (function initBars(){
-  let box = document.getElementById('cellBars');
-  for(let i=0;i<8;i++){
-    let d = document.createElement('div');
+  var box = document.getElementById('cellBars');
+  for(var i=0;i<8;i++){
+    var d = document.createElement('div');
     d.className = 'cell-bar';
     d.id = 'cb'+i;
     box.appendChild(d);
@@ -734,37 +727,45 @@ const char WEB_PAGE_HTML[] PROGMEM = R"HTML_PART(
 })();
 
 function showTab(t){
-  ['overview','stats','setup','ota'].forEach(k=>{
+  ['overview','stats','setup','ota'].forEach(function(k){
     document.getElementById('tab-'+k).style.display = (k===t?'block':'none');
     document.getElementById('b-'+k).className = (k===t?'active':'');
   });
 }
 
 function drawSpark(arr){
-  let el = document.getElementById('pvSpark');
+  var el = document.getElementById('pvSpark');
   if(!el) return;
   if(!Array.isArray(arr) || arr.length < 2){
     el.setAttribute('points', '2,25 178,25');
     return;
   }
-  let maxV = Math.max(100, ...arr);
-  let pts = arr.map((v, idx)=>{
-    let x = 2 + (idx / (arr.length - 1)) * 176;
-    let y = 25 - Math.min(22, (Math.max(0, Number(v) || 0) / maxV) * 22);
-    return x.toFixed(1)+','+y.toFixed(1);
-  }).join(' ');
-  el.setAttribute('points', pts);
+  var maxV = 100;
+  for(var i=0;i<arr.length;i++){
+    var v = Number(arr[i]) || 0;
+    if(v > maxV) maxV = v;
+  }
+  var pts = [];
+  for(var j=0;j<arr.length;j++){
+    var x = 2 + (j / (arr.length - 1)) * 176;
+    var val = Math.max(0, Number(arr[j]) || 0);
+    var y = 25 - Math.min(22, (val / maxV) * 22);
+    pts.push(x.toFixed(1)+','+y.toFixed(1));
+  }
+  el.setAttribute('points', pts.join(' '));
 }
 
 function poll(){
-  fetch('/api').then(r=>r.json()).then(d=>{
-    let pv = Math.round(d.pv);
-    let ld = Math.round(d.load);
-    let gr = Math.round(d.grid);
-    let bw = Math.round(d.batW);
+  fetch('/api').then(function(r){ return r.json(); }).then(function(d){
+    var pv = Math.round(d.pv);
+    var ld = Math.round(d.load);
+    var gr = Math.round(d.grid);
+    var bw = Math.round(d.batW);
+
+    document.getElementById('wifiSsid').textContent = 'Wi-Fi: ' + (d.wifiSsid || '--');
+    document.getElementById('wifiIp').textContent = 'IP: ' + d.ip;
 
     document.getElementById('clockTxt').textContent = d.time;
-    document.getElementById('ipTxt').textContent = 'IP: '+d.ip;
     document.getElementById('schedTxt').textContent = 'Lịch: '+d.targetW+' W ('+d.canA.toFixed(1)+'A)';
     document.getElementById('ahTxt').textContent = d.batAh;
 
@@ -785,8 +786,8 @@ function poll(){
     drawSpark(d.hist);
 
     document.getElementById('socCardTxt').innerHTML = d.soc+'<span style="font-size:14px;font-weight:600">%</span>';
-    let lit = Math.round((d.soc / 100) * 8);
-    for(let i=0;i<8;i++){
+    var lit = Math.round((d.soc / 100) * 8);
+    for(var i=0;i<8;i++){
       document.getElementById('cb'+i).className = 'cell-bar'+(i<lit?' on':'');
     }
     document.getElementById('batDetailTxt').textContent =
@@ -799,22 +800,23 @@ function poll(){
     document.getElementById('cBms').className = 'st-chip'+(d.bmsOk?' ok':'');
     document.getElementById('cBms').textContent = d.bmsOk?'BMS OK':'BMS --';
 
+    document.getElementById('stPv').textContent = pv+' W';
     document.getElementById('stV').textContent = d.batV.toFixed(2)+' V';
     document.getElementById('stI').textContent = d.batA.toFixed(1)+' A / '+bw+' W';
     document.getElementById('stT').textContent = d.temp.toFixed(1)+' °C';
     document.getElementById('stTarget').textContent = d.targetW+' W';
     document.getElementById('stCanA').textContent = d.canA.toFixed(1)+' A';
     document.getElementById('stCanCnt').textContent = d.canTx;
-  }).catch(()=>{});
+  }).catch(function(){});
 }
 
 function loadCfg(){
-  fetch('/cfg').then(r=>r.json()).then(c=>{
-    Object.keys(c).forEach(k=>{
-      let el = document.getElementById(k);
+  fetch('/cfg').then(function(r){ return r.json(); }).then(function(c){
+    Object.keys(c).forEach(function(k){
+      var el = document.getElementById(k);
       if(el) el.value = c[k];
     });
-  }).catch(()=>{});
+  }).catch(function(){});
 }
 
 loadCfg();
@@ -823,13 +825,13 @@ setInterval(poll, 2000);
 </script>
 </body>
 </html>
-)HTML_PART";
+)WEB_UI";
 
-// =====================================================================
-// 9. HTTP ROUTES & OTA
-// =====================================================================
 void handleApiJson() {
-  String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  bool staConn = (WiFi.status() == WL_CONNECTED);
+  String ipStr = staConn ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  String ssidStr = staConn ? WiFi.SSID() : cfg.apSsid;
+
   String histJson = "[";
   for (uint8_t i = 0; i < state.pvHistCount; i++) {
     if (i > 0) histJson += ",";
@@ -840,6 +842,7 @@ void handleApiJson() {
   String json = "{";
   json += "\"time\":\"" + getClockString() + "\",";
   json += "\"ip\":\"" + ipStr + "\",";
+  json += "\"wifiSsid\":\"" + ssidStr + "\",";
   json += "\"pv\":" + String(state.pvW, 1) + ",";
   json += "\"pvKwh\":" + String(state.pvTodayKwh, 3) + ",";
   json += "\"load\":" + String(state.loadW, 1) + ",";
@@ -913,6 +916,7 @@ void handleSaveForm() {
   if (server.hasArg("pvIdx"))     cfg.pvIdx     = server.arg("pvIdx").toInt();
   if (server.hasArg("pvScale"))   cfg.pvScale   = server.arg("pvScale").toFloat();
 
+  calcPvPower();
   saveConfigToFlash();
   server.sendHeader("Location", "/");
   server.send(303);
@@ -945,9 +949,6 @@ void setupHttpServer() {
   server.begin();
 }
 
-// =====================================================================
-// 10. SETUP & LOOP
-// =====================================================================
 void setup() {
   Serial.begin(115200);
   Serial1.begin(RS485_BAUD, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
