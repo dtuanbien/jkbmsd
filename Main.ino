@@ -738,6 +738,7 @@ void sendPylonCanFrames() {
   uint16_t disA = (uint16_t)(disLimitA * 10);
   uint16_t disV = (uint16_t)(23.2f * 10);
 
+  // 0x351: Gioi han sac/xa
   twai_message_t msg351 = {};
   msg351.identifier = 0x351;
   msg351.data_length_code = 8;
@@ -751,13 +752,16 @@ void sendPylonCanFrames() {
   float tSend = bmsOk ? batTemp : 30.0f;
   int socSend = bmsOk ? constrain((int)batSoc, 0, 100) : 50;
 
+  // 0x355: SOC & SOH
   uint16_t socU = (uint16_t)socSend;
+  uint16_t sohU = 100;
   twai_message_t msg355 = {};
   msg355.identifier = 0x355;
   msg355.data_length_code = 4;
   msg355.data[0] = socU & 0xFF; msg355.data[1] = (socU >> 8) & 0xFF;
-  msg355.data[2] = 100;         msg355.data[3] = 0;
+  msg355.data[2] = sohU & 0xFF; msg355.data[3] = (sohU >> 8) & 0xFF;
 
+  // 0x356: Dien ap (0.01V), Dong (0.1A signed), Nhiet do (0.1C signed)
   uint16_t v100 = (uint16_t)(vSend * 100);
   int16_t  i10  = (int16_t)(iSend * 10);
   int16_t  t10  = (int16_t)(tSend * 10);
@@ -768,13 +772,20 @@ void sendPylonCanFrames() {
   msg356.data[2] = i10 & 0xFF;  msg356.data[3] = (i10 >> 8) & 0xFF;
   msg356.data[4] = t10 & 0xFF;  msg356.data[5] = (t10 >> 8) & 0xFF;
 
+  // 0x358: Canh bao / trang thai BMS (8 byte)
+  twai_message_t msg358 = {};
+  msg358.identifier = 0x358;
+  msg358.data_length_code = 8;
+
+  // 0x359: Bao loi / trang thai + nhan dang PYLON
   twai_message_t msg359 = {};
   msg359.identifier = 0x359;
   msg359.data_length_code = 7;
   msg359.data[4] = 0x01;
-  msg359.data[5] = 0x50;
-  msg359.data[6] = 0x4E;
+  msg359.data[5] = 0x50; // 'P'
+  msg359.data[6] = 0x4E; // 'N'
 
+  // 0x35C: Cho phep sac/xa
   twai_message_t msg35C = {};
   msg35C.identifier = 0x35C;
   msg35C.data_length_code = 2;
@@ -783,6 +794,17 @@ void sendPylonCanFrames() {
   if (disLimitA > 0.05f && mosDischarge) flags35C |= 0x40;
   msg35C.data[0] = flags35C;
 
+  // 0x35E: Dinh danh hang "PYLON"
+  twai_message_t msg35E = {};
+  msg35E.identifier = 0x35E;
+  msg35E.data_length_code = 8;
+  msg35E.data[0] = 'P';
+  msg35E.data[1] = 'Y';
+  msg35E.data[2] = 'L';
+  msg35E.data[3] = 'O';
+  msg35E.data[4] = 'N';
+
+  // 0x35F: Dung luong bo luu tru 280Ah
   uint16_t capAh = 280;
   twai_message_t msg35F = {};
   msg35F.identifier = 0x35F;
@@ -790,8 +812,8 @@ void sendPylonCanFrames() {
   msg35F.data[0] = capAh & 0xFF;
   msg35F.data[1] = (capAh >> 8) & 0xFF;
 
-  twai_message_t* list[6] = {&msg351, &msg355, &msg356, &msg359, &msg35C, &msg35F};
-  for (int i = 0; i < 6; i++) {
+  twai_message_t* list[8] = {&msg351, &msg355, &msg356, &msg358, &msg359, &msg35C, &msg35E, &msg35F};
+  for (int i = 0; i < 8; i++) {
     if (twai_transmit(list[i], pdMS_TO_TICKS(10)) == ESP_OK) canTxCount++;
     else canErrCount++;
   }
