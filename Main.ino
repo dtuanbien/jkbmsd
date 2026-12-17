@@ -777,13 +777,10 @@ void sendPylonCanFrames() {
   msg358.identifier = 0x358;
   msg358.data_length_code = 8;
 
-  // 0x359: Bao loi / trang thai + nhan dang PYLON
+  // 0x359: Bao loi / trang thai (8 byte)
   twai_message_t msg359 = {};
   msg359.identifier = 0x359;
-  msg359.data_length_code = 7;
-  msg359.data[4] = 0x01;
-  msg359.data[5] = 0x50; // 'P'
-  msg359.data[6] = 0x4E; // 'N'
+  msg359.data_length_code = 8;
 
   // 0x35C: Cho phep sac/xa
   twai_message_t msg35C = {};
@@ -794,16 +791,6 @@ void sendPylonCanFrames() {
   if (disLimitA > 0.05f && mosDischarge) flags35C |= 0x40;
   msg35C.data[0] = flags35C;
 
-  // 0x35E: Dinh danh hang "PYLON"
-  twai_message_t msg35E = {};
-  msg35E.identifier = 0x35E;
-  msg35E.data_length_code = 8;
-  msg35E.data[0] = 'P';
-  msg35E.data[1] = 'Y';
-  msg35E.data[2] = 'L';
-  msg35E.data[3] = 'O';
-  msg35E.data[4] = 'N';
-
   // 0x35F: Dung luong bo luu tru 280Ah
   uint16_t capAh = 280;
   twai_message_t msg35F = {};
@@ -812,8 +799,8 @@ void sendPylonCanFrames() {
   msg35F.data[0] = capAh & 0xFF;
   msg35F.data[1] = (capAh >> 8) & 0xFF;
 
-  twai_message_t* list[8] = {&msg351, &msg355, &msg356, &msg358, &msg359, &msg35C, &msg35E, &msg35F};
-  for (int i = 0; i < 8; i++) {
+  twai_message_t* list[7] = {&msg351, &msg355, &msg356, &msg358, &msg359, &msg35C, &msg35F};
+  for (int i = 0; i < 7; i++) {
     if (twai_transmit(list[i], pdMS_TO_TICKS(10)) == ESP_OK) canTxCount++;
     else canErrCount++;
   }
@@ -1086,30 +1073,42 @@ String buildUpdatePage() {
   p += ".file-wrap{background:#0b1220;border:1px solid #24334d;border-radius:14px;padding:12px;margin-bottom:18px}";
   p += "input[type=file]{width:100%;color:#eef3fb;font-size:14px}";
   p += ".btn{width:100%;background:#10b981;color:#04130d;border:none;padding:14px;border-radius:14px;font-size:16px;font-weight:800;cursor:pointer}";
-  p += ".prog{width:100%;background:#0b1220;border:1px solid #1f2d47;border-radius:999px;height:14px;margin-top:18px;overflow:hidden;display:none}";
-  p += ".bar{height:100%;width:0%;background:#22c55e;border-radius:999px;transition:width 0.18s}";
-  p += "#st{margin-top:12px;font-size:14px;font-weight:700;color:#fbbf24}";
+  p += ".prog{width:100%;background:#0b1220;border:1px solid #1f2d47;border-radius:999px;height:16px;margin-top:18px;overflow:hidden;display:none}";
+  p += ".bar{height:100%;width:0%;background:#22c55e;border-radius:999px;transition:width 0.15s}";
+  p += "#st{margin-top:12px;font-size:15px;font-weight:700;color:#fbbf24}";
   p += "a{display:inline-flex;align-items:center;gap:6px;margin-top:18px;color:#60a5fa;text-decoration:none;font-size:15px;font-weight:700}";
   p += "</style></head><body><div class='box'>";
   p += "<h2>Nạp Firmware OTA (.bin)</h2>";
-  p += "<p>Chọn file <b>.bin</b> tải từ GitHub Actions rồi bấm Nạp lên ESP32. Không tắt nguồn khi đang nạp.</p>";
+  p += "<p>Chọn file <b>.bin</b> rồi bấm Nạp lên ESP32. Không tắt nguồn khi đang nạp.</p>";
   p += "<div class='file-wrap'><input type='file' id='fwFile' accept='.bin'></div>";
   p += "<button class='btn' id='btnUpload' onclick='uploadFw()'>Nạp .bin lên ESP32</button>";
   p += "<div class='prog' id='progBox'><div class='bar' id='progBar'></div></div>";
   p += "<div id='st'></div>";
   p += "<a href='/'>&larr; Quay lại trang chính</a></div>";
   p += "<script>";
-  p += "function uploadFw(){var f=document.getElementById('fwFile').files[0];if(!f){alert('Hãy chọn file .bin trước!');return;}";
-  p += "var btn=document.getElementById('btnUpload');btn.disabled=true;btn.style.opacity='0.7';";
+  p += "function uploadFw(){";
+  p += "var inp=document.getElementById('fwFile');";
+  p += "var f=inp.files&&inp.files[0];";
+  p += "if(!f){alert('Hãy chọn file .bin trước!');return;}";
+  p += "var btn=document.getElementById('btnUpload');";
+  p += "var box=document.getElementById('progBox');";
+  p += "var bar=document.getElementById('progBar');";
+  p += "var st=document.getElementById('st');";
+  p += "btn.disabled=true;btn.style.opacity='0.7';";
+  p += "box.style.display='block';bar.style.width='0%';";
+  p += "st.style.color='#fbbf24';st.innerText='Đang nạp: 0%';";
   p += "var fd=new FormData();fd.append('firmware',f,f.name);";
-  p += "var x=new XMLHttpRequest();document.getElementById('progBox').style.display='block';";
-  p += "document.getElementById('progBar').style.width='0%';";
-  p += "document.getElementById('st').style.color='#fbbf24';";
-  p += "document.getElementById('st').innerText='Đang nạp: 0%';";
-  p += "x.upload.onprogress=function(e){if(e.lengthComputable){var pct=Math.round((e.loaded/e.total)*100);document.getElementById('progBar').style.width=pct+'%';document.getElementById('st').innerText='Đang nạp: '+pct+'%';}};";
-  p += "x.onload=function(){if(x.status===200){document.getElementById('progBar').style.width='100%';document.getElementById('st').style.color='#22c55e';document.getElementById('st').innerText='Đang nạp: 100% · Đang khởi động lại...';setTimeout(function(){location.href='/';},4500);}else{btn.disabled=false;btn.style.opacity='1';document.getElementById('st').style.color='#f87171';document.getElementById('st').innerText='Lỗi nạp OTA ('+x.status+')';}};";
-  p += "x.onerror=function(){btn.disabled=false;btn.style.opacity='1';document.getElementById('st').style.color='#f87171';document.getElementById('st').innerText='Mất kết nối khi đang nạp!';};";
-  p += "x.open('POST','/update',true);x.send(fd);}";
+  p += "var x=new XMLHttpRequest();";
+  p += "x.upload.onprogress=function(e){";
+  p += "if(e.lengthComputable){var pct=Math.round((e.loaded/e.total)*100);bar.style.width=pct+'%';st.innerText='Đang nạp: '+pct+'%';}";
+  p += "};";
+  p += "x.onload=function(){";
+  p += "if(x.status===200){bar.style.width='100%';st.style.color='#22c55e';st.innerText='Đang nạp: 100% · Đang khởi động lại...';setTimeout(function(){location.href='/';},4500);}";
+  p += "else{btn.disabled=false;btn.style.opacity='1';st.style.color='#f87171';st.innerText='Lỗi nạp OTA ('+x.status+')';}";
+  p += "};";
+  p += "x.onerror=function(){btn.disabled=false;btn.style.opacity='1';st.style.color='#f87171';st.innerText='Mất kết nối khi đang nạp!';};";
+  p += "x.open('POST','/update',true);x.send(fd);";
+  p += "}";
   p += "</script></body></html>";
   return p;
 }
