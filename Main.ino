@@ -469,9 +469,9 @@ void saveConfigToFlash() {
 }
 
 // =====================================================================
-// 8. GIAO DIEN WEB 3D CO BIEU DO PV & WIFI DAU TRANG
+// 8. GIAO DIEN WEB 3D CO BIEU DO PV
 // =====================================================================
-const char WEB_PAGE_HTML[] PROGMEM = R"WEB_UI(
+const char WEB_PAGE_HTML[] PROGMEM = R"HTML_PART(
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -482,9 +482,6 @@ const char WEB_PAGE_HTML[] PROGMEM = R"WEB_UI(
   *{box-sizing:border-box}
   body{margin:0;padding:10px 10px 76px;background:#050811;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif}
   .wrap{max-width:560px;margin:0 auto}
-  .top-wifi{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;background:#0c1324;border:1px solid #1e293b;border-radius:14px;padding:8px 12px;margin-bottom:10px;font-size:12px}
-  .wifi-badge{display:inline-flex;align-items:center;gap:6px;font-weight:700;color:#4ade80}
-  .wifi-meta{color:#94a3b8}
   .hero{background:linear-gradient(180deg,#0c1324 0%,#060a14 100%);border:1px solid #1e293b;border-radius:18px;padding:14px;margin-bottom:12px}
   .site-name{font-size:20px;font-weight:800;margin:0}
   .site-sub{font-size:13px;font-weight:600;color:#22c55e;margin-top:2px}
@@ -528,17 +525,13 @@ const char WEB_PAGE_HTML[] PROGMEM = R"WEB_UI(
 </head>
 <body>
 <div class="wrap">
-  <div class="top-wifi">
-    <span id="wifiBadge" class="wifi-badge">Wi-Fi: --</span>
-    <span id="wifiMeta" class="wifi-meta">IP: --</span>
-  </div>
-
   <div id="tab-overview">
     <div class="hero">
       <div class="site-name">Tuấn Biên</div>
       <div class="site-sub">Bình thường</div>
       <div class="meta-strip">
         <span id="clockTxt">--:--:--</span>
+        <span id="ipTxt">IP: --</span>
         <span id="schedTxt">Lịch: -- W</span>
       </div>
 
@@ -731,9 +724,9 @@ const char WEB_PAGE_HTML[] PROGMEM = R"WEB_UI(
 
 <script>
 (function initBars(){
-  var box = document.getElementById('cellBars');
-  for(var i=0;i<8;i++){
-    var d = document.createElement('div');
+  let box = document.getElementById('cellBars');
+  for(let i=0;i<8;i++){
+    let d = document.createElement('div');
     d.className = 'cell-bar';
     d.id = 'cb'+i;
     box.appendChild(d);
@@ -741,45 +734,37 @@ const char WEB_PAGE_HTML[] PROGMEM = R"WEB_UI(
 })();
 
 function showTab(t){
-  ['overview','stats','setup','ota'].forEach(function(k){
+  ['overview','stats','setup','ota'].forEach(k=>{
     document.getElementById('tab-'+k).style.display = (k===t?'block':'none');
     document.getElementById('b-'+k).className = (k===t?'active':'');
   });
 }
 
 function drawSpark(arr){
-  var el = document.getElementById('pvSpark');
+  let el = document.getElementById('pvSpark');
   if(!el) return;
   if(!Array.isArray(arr) || arr.length < 2){
     el.setAttribute('points', '2,25 178,25');
     return;
   }
-  var maxV = 100;
-  for(var i=0;i<arr.length;i++){
-    var v = Number(arr[i]) || 0;
-    if(v > maxV) maxV = v;
-  }
-  var pts = [];
-  for(var j=0;j<arr.length;j++){
-    var x = 2 + (j / (arr.length - 1)) * 176;
-    var val = Math.max(0, Number(arr[j]) || 0);
-    var y = 25 - Math.min(22, (val / maxV) * 22);
-    pts.push(x.toFixed(1)+','+y.toFixed(1));
-  }
-  el.setAttribute('points', pts.join(' '));
+  let maxV = Math.max(100, ...arr);
+  let pts = arr.map((v, idx)=>{
+    let x = 2 + (idx / (arr.length - 1)) * 176;
+    let y = 25 - Math.min(22, (Math.max(0, Number(v) || 0) / maxV) * 22);
+    return x.toFixed(1)+','+y.toFixed(1);
+  }).join(' ');
+  el.setAttribute('points', pts);
 }
 
 function poll(){
-  fetch('/api').then(function(r){ return r.json(); }).then(function(d){
-    var pv = Math.round(d.pv);
-    var ld = Math.round(d.load);
-    var gr = Math.round(d.grid);
-    var bw = Math.round(d.batW);
-
-    document.getElementById('wifiBadge').textContent = 'Wi-Fi: ' + (d.wifiSsid || '--') + (d.rssi ? (' ('+d.rssi+'dBm)') : '');
-    document.getElementById('wifiMeta').textContent = 'IP: ' + d.ip;
+  fetch('/api').then(r=>r.json()).then(d=>{
+    let pv = Math.round(d.pv);
+    let ld = Math.round(d.load);
+    let gr = Math.round(d.grid);
+    let bw = Math.round(d.batW);
 
     document.getElementById('clockTxt').textContent = d.time;
+    document.getElementById('ipTxt').textContent = 'IP: '+d.ip;
     document.getElementById('schedTxt').textContent = 'Lịch: '+d.targetW+' W ('+d.canA.toFixed(1)+'A)';
     document.getElementById('ahTxt').textContent = d.batAh;
 
@@ -800,8 +785,8 @@ function poll(){
     drawSpark(d.hist);
 
     document.getElementById('socCardTxt').innerHTML = d.soc+'<span style="font-size:14px;font-weight:600">%</span>';
-    var lit = Math.round((d.soc / 100) * 8);
-    for(var i=0;i<8;i++){
+    let lit = Math.round((d.soc / 100) * 8);
+    for(let i=0;i<8;i++){
       document.getElementById('cb'+i).className = 'cell-bar'+(i<lit?' on':'');
     }
     document.getElementById('batDetailTxt').textContent =
@@ -820,16 +805,16 @@ function poll(){
     document.getElementById('stTarget').textContent = d.targetW+' W';
     document.getElementById('stCanA').textContent = d.canA.toFixed(1)+' A';
     document.getElementById('stCanCnt').textContent = d.canTx;
-  }).catch(function(){});
+  }).catch(()=>{});
 }
 
 function loadCfg(){
-  fetch('/cfg').then(function(r){ return r.json(); }).then(function(c){
-    Object.keys(c).forEach(function(k){
-      var el = document.getElementById(k);
+  fetch('/cfg').then(r=>r.json()).then(c=>{
+    Object.keys(c).forEach(k=>{
+      let el = document.getElementById(k);
       if(el) el.value = c[k];
     });
-  }).catch(function(){});
+  }).catch(()=>{});
 }
 
 loadCfg();
@@ -838,17 +823,13 @@ setInterval(poll, 2000);
 </script>
 </body>
 </html>
-)WEB_UI";
+)HTML_PART";
 
 // =====================================================================
 // 9. HTTP ROUTES & OTA
 // =====================================================================
 void handleApiJson() {
-  bool staConn = (WiFi.status() == WL_CONNECTED);
-  String ipStr = staConn ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
-  String ssidStr = staConn ? WiFi.SSID() : cfg.apSsid;
-  int rssiVal = staConn ? WiFi.RSSI() : 0;
-
+  String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
   String histJson = "[";
   for (uint8_t i = 0; i < state.pvHistCount; i++) {
     if (i > 0) histJson += ",";
@@ -859,8 +840,6 @@ void handleApiJson() {
   String json = "{";
   json += "\"time\":\"" + getClockString() + "\",";
   json += "\"ip\":\"" + ipStr + "\",";
-  json += "\"wifiSsid\":\"" + ssidStr + "\",";
-  json += "\"rssi\":" + String(rssiVal) + ",";
   json += "\"pv\":" + String(state.pvW, 1) + ",";
   json += "\"pvKwh\":" + String(state.pvTodayKwh, 3) + ",";
   json += "\"load\":" + String(state.loadW, 1) + ",";
