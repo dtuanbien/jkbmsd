@@ -22,7 +22,7 @@
 #define CAN_RX_PIN        4
 
 #define MAX_TIME_SLOTS    4
-#define PV_HIST_LEN       36
+#define PV_HIST_LEN       24
 
 // =====================================================================
 // 2. CAU TRUC DU LIEU & CAU HINH
@@ -469,9 +469,9 @@ void saveConfigToFlash() {
 }
 
 // =====================================================================
-// 8. GIAO DIEN WEB 3D (NHA + LUOI + PV + TU PIN + BIEU DO + OTA)
+// 8. GIAO DIEN WEB 3D CO BIEU DO PV & WIFI DAU TRANG
 // =====================================================================
-const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
+const char WEB_PAGE_HTML[] PROGMEM = R"WEB_UI(
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -482,6 +482,9 @@ const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
   *{box-sizing:border-box}
   body{margin:0;padding:10px 10px 76px;background:#050811;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif}
   .wrap{max-width:560px;margin:0 auto}
+  .top-wifi{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;background:#0c1324;border:1px solid #1e293b;border-radius:14px;padding:8px 12px;margin-bottom:10px;font-size:12px}
+  .wifi-badge{display:inline-flex;align-items:center;gap:6px;font-weight:700;color:#4ade80}
+  .wifi-meta{color:#94a3b8}
   .hero{background:linear-gradient(180deg,#0c1324 0%,#060a14 100%);border:1px solid #1e293b;border-radius:18px;padding:14px;margin-bottom:12px}
   .site-name{font-size:20px;font-weight:800;margin:0}
   .site-sub{font-size:13px;font-weight:600;color:#22c55e;margin-top:2px}
@@ -525,13 +528,17 @@ const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
 </head>
 <body>
 <div class="wrap">
+  <div class="top-wifi">
+    <span id="wifiBadge" class="wifi-badge">Wi-Fi: --</span>
+    <span id="wifiMeta" class="wifi-meta">IP: --</span>
+  </div>
+
   <div id="tab-overview">
     <div class="hero">
       <div class="site-name">Tuấn Biên</div>
       <div class="site-sub">Bình thường</div>
       <div class="meta-strip">
         <span id="clockTxt">--:--:--</span>
-        <span id="ipTxt">IP: --</span>
         <span id="schedTxt">Lịch: -- W</span>
       </div>
 
@@ -562,35 +569,28 @@ const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
             </pattern>
           </defs>
 
-          <!-- Nen luoi 3D -->
           <polygon points="210,72 365,146 210,220 55,146" fill="#090f1d" stroke="#1e3a8a" stroke-width="1.2"/>
           <polygon points="210,72 365,146 210,220 55,146" fill="url(#gridPat)" opacity="0.55"/>
 
-          <!-- Cot dien luoi ben trai -->
           <line x1="92" y1="78" x2="92" y2="152" stroke="#64748b" stroke-width="3.5"/>
           <line x1="76" y1="92" x2="108" y2="92" stroke="#64748b" stroke-width="2.5"/>
           <line x1="80" y1="106" x2="104" y2="106" stroke="#64748b" stroke-width="2"/>
           <circle cx="92" cy="152" r="3" fill="#60a5fa"/>
 
-          <!-- Ngoi nha 3D -->
           <polygon points="155,118 225,84 295,118 225,152" fill="#1e293b" stroke="#334155"/>
-          <!-- Mai pin mat troi tren noc -->
           <polygon points="164,114 225,85 274,108 213,137" fill="url(#roofGrad)" stroke="#3b82f6" stroke-width="1.2"/>
           <line x1="185" y1="104" x2="234" y2="127" stroke="#60a5fa" stroke-width="0.8" opacity="0.7"/>
           <line x1="205" y1="94" x2="254" y2="117" stroke="#60a5fa" stroke-width="0.8" opacity="0.7"/>
           <line x1="188" y1="125" x2="249" y2="96" stroke="#60a5fa" stroke-width="0.8" opacity="0.7"/>
 
-          <!-- Tuong nha & cua so sang -->
           <polygon points="155,118 225,152 225,196 155,162" fill="#111827"/>
           <polygon points="225,152 295,118 295,162 225,196" fill="#0b101d"/>
           <polygon points="168,136 184,144 184,158 168,150" fill="#f59e0b" opacity="0.9"/>
           <polygon points="256,148 274,139 274,153 256,162" fill="#f59e0b" opacity="0.9"/>
 
-          <!-- Bien tan nho gan tuong -->
           <rect x="206" y="144" width="18" height="22" rx="3" fill="#0f172a" stroke="#38bdf8" stroke-width="1.2"/>
           <rect x="210" y="148" width="10" height="5" fill="#22c55e"/>
 
-          <!-- Tu pin dung ben phai -->
           <polygon points="282,136 306,124 330,136 306,148" fill="#1e293b" stroke="#22c55e" stroke-width="1"/>
           <polygon points="282,136 306,148 306,192 282,180" fill="#0f172a" stroke="#334155"/>
           <polygon points="306,148 330,136 330,180 306,192" fill="#090e1a" stroke="#1e293b"/>
@@ -599,7 +599,6 @@ const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
           <line x1="288" y1="156" x2="300" y2="162" stroke="#22c55e" stroke-width="1.5"/>
           <circle cx="318" cy="162" r="4" fill="#22c55e" opacity="0.85"/>
 
-          <!-- Day cham luong nang luong -->
           <path id="pathPv" d="M 218,112 L 218,144" fill="none" stroke="#facc15" stroke-width="2.5" class="dots"/>
           <path id="pathGrid" d="M 92,152 L 155,182 L 206,156" fill="none" stroke="#60a5fa" stroke-width="2.5" class="dots"/>
           <path id="pathBat" d="M 282,162 L 224,156" fill="none" stroke="#22c55e" stroke-width="2.5" class="dots"/>
@@ -622,8 +621,8 @@ const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
       <div class="sub-card">
         <div class="sc-head"><span style="color:#facc15">●</span><span>Mặt trời hôm nay</span></div>
         <div id="kwhTxt" class="sc-val">0.0<span style="font-size:13px;font-weight:600"> kWh</span></div>
-        <svg viewBox="0 0 180 34" style="width:100%;height:30px;display:block">
-          <polyline id="pvSpark" points="2,30 178,30" fill="none" stroke="#f59e0b" stroke-width="2"/>
+        <svg viewBox="0 0 180 28" style="width:100%;height:26px;display:block">
+          <polyline id="pvSpark" points="2,25 178,25" fill="none" stroke="#f59e0b" stroke-width="2"/>
         </svg>
         <div id="pvNowTxt" class="sc-foot">Công suất: 0 W</div>
       </div>
@@ -732,9 +731,9 @@ const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
 
 <script>
 (function initBars(){
-  let box = document.getElementById('cellBars');
-  for(let i=0;i<8;i++){
-    let d = document.createElement('div');
+  var box = document.getElementById('cellBars');
+  for(var i=0;i<8;i++){
+    var d = document.createElement('div');
     d.className = 'cell-bar';
     d.id = 'cb'+i;
     box.appendChild(d);
@@ -742,32 +741,45 @@ const char WEB_PAGE_HTML[] PROGMEM = R"rawliteral(
 })();
 
 function showTab(t){
-  ['overview','stats','setup','ota'].forEach(k=>{
+  ['overview','stats','setup','ota'].forEach(function(k){
     document.getElementById('tab-'+k).style.display = (k===t?'block':'none');
     document.getElementById('b-'+k).className = (k===t?'active':'');
   });
 }
 
 function drawSpark(arr){
-  if(!arr || !arr.length) return;
-  let maxV = Math.max(100, ...arr);
-  let pts = arr.map((v, idx)=>{
-    let x = 2 + (idx / Math.max(1, arr.length - 1)) * 176;
-    let y = 30 - Math.min(26, (Math.max(0, v) / maxV) * 26);
-    return x.toFixed(1)+','+y.toFixed(1);
-  }).join(' ');
-  document.getElementById('pvSpark').setAttribute('points', pts);
+  var el = document.getElementById('pvSpark');
+  if(!el) return;
+  if(!Array.isArray(arr) || arr.length < 2){
+    el.setAttribute('points', '2,25 178,25');
+    return;
+  }
+  var maxV = 100;
+  for(var i=0;i<arr.length;i++){
+    var v = Number(arr[i]) || 0;
+    if(v > maxV) maxV = v;
+  }
+  var pts = [];
+  for(var j=0;j<arr.length;j++){
+    var x = 2 + (j / (arr.length - 1)) * 176;
+    var val = Math.max(0, Number(arr[j]) || 0);
+    var y = 25 - Math.min(22, (val / maxV) * 22);
+    pts.push(x.toFixed(1)+','+y.toFixed(1));
+  }
+  el.setAttribute('points', pts.join(' '));
 }
 
 function poll(){
-  fetch('/api').then(r=>r.json()).then(d=>{
-    let pv = Math.round(d.pv);
-    let ld = Math.round(d.load);
-    let gr = Math.round(d.grid);
-    let bw = Math.round(d.batW);
+  fetch('/api').then(function(r){ return r.json(); }).then(function(d){
+    var pv = Math.round(d.pv);
+    var ld = Math.round(d.load);
+    var gr = Math.round(d.grid);
+    var bw = Math.round(d.batW);
+
+    document.getElementById('wifiBadge').textContent = 'Wi-Fi: ' + (d.wifiSsid || '--') + (d.rssi ? (' ('+d.rssi+'dBm)') : '');
+    document.getElementById('wifiMeta').textContent = 'IP: ' + d.ip;
 
     document.getElementById('clockTxt').textContent = d.time;
-    document.getElementById('ipTxt').textContent = 'IP: '+d.ip;
     document.getElementById('schedTxt').textContent = 'Lịch: '+d.targetW+' W ('+d.canA.toFixed(1)+'A)';
     document.getElementById('ahTxt').textContent = d.batAh;
 
@@ -788,8 +800,8 @@ function poll(){
     drawSpark(d.hist);
 
     document.getElementById('socCardTxt').innerHTML = d.soc+'<span style="font-size:14px;font-weight:600">%</span>';
-    let lit = Math.round((d.soc / 100) * 8);
-    for(let i=0;i<8;i++){
+    var lit = Math.round((d.soc / 100) * 8);
+    for(var i=0;i<8;i++){
       document.getElementById('cb'+i).className = 'cell-bar'+(i<lit?' on':'');
     }
     document.getElementById('batDetailTxt').textContent =
@@ -808,16 +820,16 @@ function poll(){
     document.getElementById('stTarget').textContent = d.targetW+' W';
     document.getElementById('stCanA').textContent = d.canA.toFixed(1)+' A';
     document.getElementById('stCanCnt').textContent = d.canTx;
-  }).catch(()=>{});
+  }).catch(function(){});
 }
 
 function loadCfg(){
-  fetch('/cfg').then(r=>r.json()).then(c=>{
-    Object.keys(c).forEach(k=>{
-      let el = document.getElementById(k);
+  fetch('/cfg').then(function(r){ return r.json(); }).then(function(c){
+    Object.keys(c).forEach(function(k){
+      var el = document.getElementById(k);
       if(el) el.value = c[k];
     });
-  }).catch(()=>{});
+  }).catch(function(){});
 }
 
 loadCfg();
@@ -826,13 +838,17 @@ setInterval(poll, 2000);
 </script>
 </body>
 </html>
-)rawliteral";
+)WEB_UI";
 
 // =====================================================================
 // 9. HTTP ROUTES & OTA
 // =====================================================================
 void handleApiJson() {
-  String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  bool staConn = (WiFi.status() == WL_CONNECTED);
+  String ipStr = staConn ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+  String ssidStr = staConn ? WiFi.SSID() : cfg.apSsid;
+  int rssiVal = staConn ? WiFi.RSSI() : 0;
+
   String histJson = "[";
   for (uint8_t i = 0; i < state.pvHistCount; i++) {
     if (i > 0) histJson += ",";
@@ -843,6 +859,8 @@ void handleApiJson() {
   String json = "{";
   json += "\"time\":\"" + getClockString() + "\",";
   json += "\"ip\":\"" + ipStr + "\",";
+  json += "\"wifiSsid\":\"" + ssidStr + "\",";
+  json += "\"rssi\":" + String(rssiVal) + ",";
   json += "\"pv\":" + String(state.pvW, 1) + ",";
   json += "\"pvKwh\":" + String(state.pvTodayKwh, 3) + ",";
   json += "\"load\":" + String(state.loadW, 1) + ",";
@@ -983,7 +1001,7 @@ void loop() {
     }
   }
 
-  if (now - lastPvHistMs >= 10000) {
+  if (now - lastPvHistMs >= 15000) {
     lastPvHistMs = now;
     pushPvHistory(state.pvW);
   }
