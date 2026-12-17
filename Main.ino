@@ -7,6 +7,7 @@
 #include <HardwareSerial.h>
 #include <driver/twai.h>
 #include <time.h>
+#include <math.h>
 
 // Sua YOUR_PASS_TUAN_BIEN thanh mat khau that cua Wi-Fi TUAN BIEN
 const char* DEFAULT_SSID = "TUAN BIEN";
@@ -47,6 +48,9 @@ struct SystemConfig {
   uint8_t idx_pv;
   float scale_pv;
 
+  bool use_virtual_pv;
+  float pv_eff_factor;
+
   float max_charge_a;
   float max_discharge_a;
   int grid_export_w;
@@ -66,8 +70,10 @@ bool hasPrevScan = false;
 
 float invGridW = 0.0f;
 float invLoadW = 0.0f;
-float invPvW   = 0.0f;
-float invTemp  = 0.0f;
+float invPvRawW = 0.0f;
+float invPvEffW = 0.0f;
+float estPvW = 0.0f;
+float invTemp = 0.0f;
 uint32_t rs485TxCount = 0;
 uint32_t rs485OkCount = 0;
 bool rs485Ok = false;
@@ -94,8 +100,6 @@ uint32_t canTxCount = 0;
 uint32_t canErrCount = 0;
 bool canOk = false;
 
-String ctrlStatusText = "Tu dong theo lich";
-
 float kwhPv = 0.0f, kwhChg = 0.0f, kwhDis = 0.0f, kwhBuy = 0.0f, kwhSell = 0.0f, kwhLoad = 0.0f;
 unsigned long lastEnergyMs = 0;
 int lastDay = -1;
@@ -121,6 +125,8 @@ void initDefaultConfig() {
   cfg.scale_load = 0.1f;
   cfg.idx_pv = 0;
   cfg.scale_pv = 0.1f;
+  cfg.use_virtual_pv = true;
+  cfg.pv_eff_factor = 1.0f;
   cfg.max_charge_a = 40.0f;
   cfg.max_discharge_a = 100.0f;
   cfg.grid_export_w = 0;
@@ -148,6 +154,8 @@ void loadConfig() {
   cfg.scale_load = prefs.getFloat("s_load", 0.1f);
   cfg.idx_pv = prefs.getUChar("i_pv", 0);
   cfg.scale_pv = prefs.getFloat("s_pv", 0.1f);
+  cfg.use_virtual_pv = prefs.getBool("v_pv", true);
+  cfg.pv_eff_factor = prefs.getFloat("pv_eff", 1.0f);
   cfg.max_charge_a = prefs.getFloat("chg_a", 40.0f);
   cfg.max_discharge_a = prefs.getFloat("dis_a", 100.0f);
   cfg.grid_export_w = prefs.getInt("g_exp_w", 0);
@@ -175,6 +183,8 @@ void saveConfig() {
   prefs.putFloat("s_load", cfg.scale_load);
   prefs.putUChar("i_pv", cfg.idx_pv);
   prefs.putFloat("s_pv", cfg.scale_pv);
+  prefs.putBool("v_pv", cfg.use_virtual_pv);
+  prefs.putFloat("pv_eff", cfg.pv_eff_factor);
   prefs.putFloat("chg_a", cfg.max_charge_a);
   prefs.putFloat("dis_a", cfg.max_discharge_a);
   prefs.putInt("g_exp_w", cfg.grid_export_w);
@@ -399,6 +409,29 @@ bool writeMultiRegisters10(uint8_t id, uint16_t startAddr, const uint16_t* vals,
   return false;
 }
 
+float getEffectiveBatPowerW() {
+  if (!bmsOk) return 0.0f;
+  float cleanA = sanitizeBmsCurrent(batCurrent);
+  return batVoltage * cleanA;
+}
+
+void computeVirtualPowers() {
+  float batW = getEffectiveBatPowerW();
+  float rawEst = invLoadW + batW + invGridW;
+  if (rawEst < 0.0f) rawEst = 0.0f;
+  if (rawEst > 4500.0f) rawEst = 4500.0f;
+  float eff = constrain(cfg.pv_eff_factor, 0.50f, 1.30f);
+  estPvW = rawEst * eff;
+
+  if (invPvRawW > 2.0f) {
+    invPvEffW = invPvRawW;
+  } else if (cfg.use_virtual_pv) {
+    invPvEffW = estPvW;
+  } else {
+    invPvEffW = 0.0f;
+  }
+}
+
 float getScheduledDischargeAmps(int* outAllowedW = nullptr) {
   float vRef = (bmsOk && batVoltage > 18.0f) ? batVoltage : 26.0f;
   float manualCapA = constrain(cfg.max_discharge_a, 0.0f, 150.0f);
@@ -409,7 +442,6 @@ float getScheduledDischargeAmps(int* outAllowedW = nullptr) {
   if (!timeValid) {
     int w = (int)(manualCapA * vRef);
     if (outAllowedW) *outAllowedW = w;
-    ctrlStatusText = "Chua co NTP -> Tran " + String(manualCapA, 1) + "A";
     return manualCapA;
   }
 
@@ -423,7 +455,7 @@ float getScheduledDischargeAmps(int* outAllowedW = nullptr) {
 
   int targetW = isDayWindow ? max(0, min(cfg.day_max_w, 50)) : max(0, cfg.night_max_w);
 
-  if (isDayWindow && invPvW > 150.0f) {
+  if (isDayWindow && invPvEffW > 150.0f) {
     targetW = 0;
   }
 
@@ -437,13 +469,6 @@ float getScheduledDischargeAmps(int* outAllowedW = nullptr) {
   if (calcA > 150.0f) calcA = 150.0f;
 
   if (outAllowedW) *outAllowedW = (int)(calcA * vRef);
-
-  if (isDayWindow) {
-    ctrlStatusText = "Ngay (" + String(cfg.day_start_h) + "h-" + String(cfg.day_end_h) + "h) xa " + String((int)(calcA * vRef)) + "W";
-  } else {
-    ctrlStatusText = "Dem (" + String(cfg.day_end_h) + "h-" + String(cfg.day_start_h) + "h) xa " + String((int)(calcA * vRef)) + "W";
-  }
-
   return calcA;
 }
 
@@ -458,14 +483,15 @@ void pollSenergy() {
 
     if (cfg.pv_reg_addr >= 0x1300 && cfg.pv_reg_addr < 0x1310) {
       uint8_t pIdx = (uint8_t)(cfg.pv_reg_addr - 0x1300);
-      invPvW = (float)rawRegs[pIdx] * cfg.scale_pv;
+      invPvRawW = (float)rawRegs[pIdx] * cfg.scale_pv;
     } else {
       uint16_t pvSingle = 0;
       if (readModbusRegisters(cfg.modbus_id, cfg.pv_func == 0x04 ? 0x04 : 0x03, cfg.pv_reg_addr, 1, &pvSingle)) {
-        invPvW = (float)pvSingle * cfg.scale_pv;
+        invPvRawW = (float)pvSingle * cfg.scale_pv;
       }
     }
   }
+  computeVirtualPowers();
 }
 
 void runCustomScan() {
@@ -576,6 +602,7 @@ void decodeJkNewFrame(const uint8_t* f, size_t len) {
   bmsOk = true;
   bmsFrameCount++;
   lastBmsMs = millis();
+  computeVirtualPowers();
 }
 
 void parseJkBms() {
@@ -658,6 +685,7 @@ void parseJkBms() {
         bmsOk = true;
         bmsFrameCount++;
         lastBmsMs = millis();
+        computeVirtualPowers();
         idx = 0;
         mode = 0;
       }
@@ -670,6 +698,7 @@ void parseJkBms() {
   if (millis() - lastBmsMs > 6000) {
     bmsOk = false;
     bmsCurrentFromUart = false;
+    computeVirtualPowers();
   }
 }
 
@@ -686,8 +715,8 @@ void setupCan() {
 }
 
 int getPvGridExportWatts() {
-  if (cfg.grid_export_w <= 0 || invPvW <= 1.0f) return 0;
-  int pvAvailableW = (int)invPvW;
+  if (cfg.grid_export_w <= 0 || invPvEffW <= 1.0f) return 0;
+  int pvAvailableW = (int)invPvEffW;
   return (pvAvailableW < cfg.grid_export_w) ? pvAvailableW : cfg.grid_export_w;
 }
 
@@ -767,8 +796,7 @@ String buildHtmlPage() {
   h += ".pill{background:#162238;border:1px solid var(--border);padding:8px 14px;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}";
   h += ".pill.brand{color:#38bdf8;border-color:#26466d;background:#15253d}";
   h += ".dot{width:8px;height:8px;border-radius:50%;background:var(--green)}";
-  h += ".sub-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}";
-  h += ".ctrl-pill{background:#131c2e;border:1px solid #26466d;color:#38bdf8;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700}";
+  h += ".sub-top{display:flex;justify-content:flex-end;margin-bottom:10px}";
   h += ".temp-pill{background:#131c2e;border:1px solid var(--border);color:#fbbf24;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700}";
   h += ".card{background:var(--card);border:1px solid var(--border);border-radius:22px;padding:18px 14px;margin-bottom:14px}";
   h += ".hero{text-align:center}";
@@ -824,7 +852,7 @@ String buildHtmlPage() {
   h += "<div class='pill' id='ntpBadge'>IP: --</div>";
   h += "<div class='pill'><span class='dot'></span><span id='clock'>--:--:--</span></div>";
   h += "</div>";
-  h += "<div class='sub-top'><div class='ctrl-pill' id='ctrlPill'>Lịch: --</div><div class='temp-pill' id='weatherTemp'>Thời tiết: --°C</div></div>";
+  h += "<div class='sub-top'><div class='temp-pill' id='weatherTemp'>Thời tiết: --°C</div></div>";
 
   h += "<div class='card hero' id='sec-overview'>";
   h += "<div class='pv-val' id='pvW'>0 W</div>";
@@ -903,7 +931,7 @@ String buildHtmlPage() {
 
   h += "<div class='card'><div style='display:flex;justify-content:space-between;margin-bottom:10px'><b>Chi tiết 8 Cell JK-BMS</b><span style='font-size:12px;color:var(--red)' id='bmsStatus'>MẤT UART</span></div><div class='grid4' id='cellsGrid'></div></div>";
 
-  h += "<div class='card' id='sec-diag'><b style='display:block;margin-bottom:10px'>Chẩn đoán, Dò (0x03/0x04 + Δ) & Ghi thanh ghi</b>";
+  h += "<div class='card' id='sec-diag'><b style='display:block;margin-bottom:10px'>Chẩn đoán, Dò & Ghi thanh ghi Senergy</b>";
   h += "<div class='diag-box' id='diagRs485'>RS485: --</div>";
   h += "<div class='diag-box' id='diagCan'>CAN Pylon: --</div>";
   h += "<div class='diag-box' id='diagBms'>BMS UART: --</div>";
@@ -911,20 +939,20 @@ String buildHtmlPage() {
   h += "<div class='diag-box' id='diagScan'>Kết quả dò: --</div>";
   h += "<div class='diag-box' id='diagWrite'>Kết quả ghi: --</div>";
   h += "<div class='form-row'><div><label>Địa chỉ dò (Hex)</label><input id='inScanAddr' value='0x1300'></div><div><label>Số thanh ghi (8..64)</label><input id='inScanCnt' type='number' value='32'></div></div>";
-  h += "<div class='form-row'><div><label>Thanh ghi PV (Hex)</label><input id='inPvReg' value='0x1300'></div><div><label>Hệ số PV (vd 0.1 hoặc 1)</label><input id='inPvScaleDiag' type='text' value='0.1'></div></div>";
-  h += "<div class='form-row'><div><label>Lệnh đọc thanh ghi PV</label><select id='inPvFunc'><option value='3'>0x03 - Holding</option><option value='4'>0x04 - Input</option></select></div><div><label>Mẹo dò nhanh</label><input value='Bấm 2 lần lúc có nắng để xem (+)/(-)' readonly></div></div>";
-  h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi (0x03 & 0x04)</button>";
+  h += "<div class='form-row'><div><label>Thanh ghi PV (Hex)</label><input id='inPvReg' value='0x1300'></div><div><label>Hệ số PV</label><input id='inPvScaleDiag' type='text' value='0.1'></div></div>";
+  h += "<div class='form-row'><div><label>Lệnh đọc PV</label><select id='inPvFunc'><option value='3'>0x03 - Holding</option><option value='4'>0x04 - Input</option></select></div><div><label>PV ảo khi reg=0</label><select id='inUseVirtPv'><option value='1'>Bật</option><option value='0'>Tắt</option></select></div></div>";
+  h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi</button>";
   h += "<div class='form-row' style='margin-top:12px'><div><label>Địa chỉ ghi (Hex)</label><input id='inWrAddr' value='0x2000'></div><div><label>Giá trị ghi (nhiều số cách dấu phẩy cho 0x10)</label><input id='inWrVal' value='0'></div></div>";
-  h += "<div class='form-row'><div><label>Kiểu lệnh ghi</label><select id='inWrFunc'><option value='06'>0x06 - Ghi 1 thanh ghi</option><option value='10'>0x10 - Ghi nhiều thanh ghi</option></select></div><div><label>Trạng thái ghi</label><input id='inWrHint' value='Sẵn sàng ghi RS485' readonly></div></div>";
+  h += "<div class='form-row'><div><label>Kiểu lệnh ghi</label><select id='inWrFunc'><option value='06'>0x06 - Ghi 1 thanh ghi</option><option value='10'>0x10 - Ghi nhiều thanh ghi</option></select></div><div><label>Hệ số PV ảo</label><input id='inPvEffDiag' type='text' value='1.0'></div></div>";
   h += "<button class='btn wrn' onclick='triggerWrite()'>Ghi thanh ghi Senergy</button></div>";
 
-  h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi & Lịch xả tự động</b>";
+  h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi & Thông số</b>";
   h += "<div class='wifi-strip'><span>AP ESP32: <b id='curApName'>Senergy-4K-ESP32</b></span><span>AP IP: <b id='curApIp'>192.168.4.1</b></span></div>";
   h += "<div class='wifi-strip'><span>Wi-Fi nhà: <b id='curWifiName'>TUAN BIEN</b></span><span id='curWifiIp'>IP: --</span></div>";
   h += "<div class='form-row'><div><label>Tên Wi-Fi phát (AP SSID)</label><input id='apSsid' type='text' value='Senergy-4K-ESP32'></div><div><label>Mật khẩu phát (8+ ký tự)</label><input id='apPass' type='text' value='12345678'></div></div>";
   h += "<div class='form-row'><div><label>Wi-Fi nhà (STA SSID)</label><input id='wfSsid' type='text' value='TUAN BIEN'></div><div><label>Mật khẩu Wi-Fi nhà</label><input id='wfPass' type='text' value=''></div></div>";
-  h += "<div class='form-row'><div><label>Giờ ngày bắt đầu (0..23)</label><input id='dayStartH' type='number' value='7'></div><div><label>Giờ ngày kết thúc (0..23)</label><input id='dayEndH' type='number' value='16'></div></div>";
-  h += "<div class='form-row'><div><label>Xả ngày tối đa (W, 0..50)</label><input id='dayMaxW' type='number' value='5'></div><div><label>Xả đêm tối đa (W)</label><input id='nightMaxW' type='number' value='1700'></div></div>";
+  h += "<div class='form-row'><div><label>Giờ ngày đầu (0..23)</label><input id='dayStartH' type='number' value='7'></div><div><label>Giờ ngày cuối (0..23)</label><input id='dayEndH' type='number' value='16'></div></div>";
+  h += "<div class='form-row'><div><label>Xả ngày (W, 0..50)</label><input id='dayMaxW' type='number' value='5'></div><div><label>Xả đêm (W)</label><input id='nightMaxW' type='number' value='1700'></div></div>";
   h += "<div class='form-row'><div><label>Trần xả CAN (A)</label><input id='maxDis' type='number' step='0.5' value='100'></div><div><label>Sạc lưu trữ tối đa (A)</label><input id='maxChg' type='number' step='0.5' value='40'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số Lưới</label><input id='iGrid' type='number' value='1'></div><div><label>Hệ số Lưới</label><input id='sGrid' type='text' value='0.1'></div></div>";
   h += "<div class='form-row'><div><label>Chỉ số Tải</label><input id='iLoad' type='number' value='11'></div><div><label>Hệ số Tải</label><input id='sLoad' type='text' value='0.1'></div></div>";
@@ -950,7 +978,6 @@ String buildHtmlPage() {
   h += "}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
   h += "document.getElementById('clock').innerText=d.time;";
-  h += "document.getElementById('ctrlPill').innerText='Lịch: '+d.ctrlStatus+' ('+d.allowedW+'W)';";
   h += "document.getElementById('weatherTemp').innerText=d.weatherOk?('Thời tiết: '+d.weatherTemp.toFixed(1)+'°C'):'Thời tiết: --°C';";
   h += "document.getElementById('ntpBadge').innerText='IP: '+d.wifiIp;";
   h += "document.getElementById('curApName').innerText=d.apSsid;";
@@ -999,12 +1026,12 @@ String buildHtmlPage() {
   h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300: '+rw.join(' | ');";
   h += "document.getElementById('diagScan').innerText='Ket qua do: '+d.scanRes+' | PV Reg: '+d.cfg.pvRegHex+' (0x0'+d.cfg.pvFunc+')';";
   h += "document.getElementById('diagWrite').innerText='Ket qua ghi: '+d.writeRes;";
-  h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('dayStartH').value=d.cfg.dayStartH;document.getElementById('dayEndH').value=d.cfg.dayEndH;document.getElementById('dayMaxW').value=d.cfg.dayMaxW;document.getElementById('nightMaxW').value=d.cfg.nightMaxW;document.getElementById('iGrid').value=d.cfg.iGrid;document.getElementById('sGrid').value=d.cfg.sGrid;document.getElementById('iLoad').value=d.cfg.iLoad;document.getElementById('sLoad').value=d.cfg.sLoad;document.getElementById('iPv').value=d.cfg.iPv;document.getElementById('sPv').value=d.cfg.sPv;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('inPvFunc').value=d.cfg.pvFunc;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('maxDis').value=d.cfg.maxDis;cfgLoaded=true;}";
+  h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('dayStartH').value=d.cfg.dayStartH;document.getElementById('dayEndH').value=d.cfg.dayEndH;document.getElementById('dayMaxW').value=d.cfg.dayMaxW;document.getElementById('nightMaxW').value=d.cfg.nightMaxW;document.getElementById('iGrid').value=d.cfg.iGrid;document.getElementById('sGrid').value=d.cfg.sGrid;document.getElementById('iLoad').value=d.cfg.iLoad;document.getElementById('sLoad').value=d.cfg.sLoad;document.getElementById('iPv').value=d.cfg.iPv;document.getElementById('sPv').value=d.cfg.sPv;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('inPvFunc').value=d.cfg.pvFunc;document.getElementById('inUseVirtPv').value=d.cfg.useVirtPv?'1':'0';document.getElementById('inPvEffDiag').value=d.cfg.pvEff;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('maxDis').value=d.cfg.maxDis;cfgLoaded=true;}";
   h += "}};x.open('GET','/api/status',true);x.send();}";
   h += "function triggerScan(){var a=encodeURIComponent(document.getElementById('inScanAddr').value);var c=document.getElementById('inScanCnt').value;var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/scan?addr='+a+'&cnt='+c,true);x.send();}";
   h += "function triggerWrite(){var a=encodeURIComponent(document.getElementById('inWrAddr').value);var v=encodeURIComponent(document.getElementById('inWrVal').value);var f=encodeURIComponent(document.getElementById('inWrFunc').value);var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/write?addr='+a+'&val='+v+'&func='+f,true);x.send();}";
-  h += "function saveSettings(){var pvRegVal=document.getElementById('inPvReg').value;var pvScDiag=normNum(document.getElementById('inPvScaleDiag').value);var pvFnVal=document.getElementById('inPvFunc').value;if(pvScDiag)document.getElementById('sPv').value=pvScDiag;";
-  h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&dayStartH='+document.getElementById('dayStartH').value+'&dayEndH='+document.getElementById('dayEndH').value+'&dayMaxW='+document.getElementById('dayMaxW').value+'&nightMaxW='+document.getElementById('nightMaxW').value+'&iGrid='+document.getElementById('iGrid').value+'&sGrid='+encodeURIComponent(normNum(document.getElementById('sGrid').value))+'&iLoad='+document.getElementById('iLoad').value+'&sLoad='+encodeURIComponent(normNum(document.getElementById('sLoad').value))+'&iPv='+document.getElementById('iPv').value+'&sPv='+encodeURIComponent(normNum(document.getElementById('sPv').value))+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&maxDis='+encodeURIComponent(normNum(document.getElementById('maxDis').value));";
+  h += "function saveSettings(){var pvRegVal=document.getElementById('inPvReg').value;var pvScDiag=normNum(document.getElementById('inPvScaleDiag').value);var pvFnVal=document.getElementById('inPvFunc').value;var useVirt=document.getElementById('inUseVirtPv').value;var pvEffVal=normNum(document.getElementById('inPvEffDiag').value);if(pvScDiag)document.getElementById('sPv').value=pvScDiag;";
+  h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&dayStartH='+document.getElementById('dayStartH').value+'&dayEndH='+document.getElementById('dayEndH').value+'&dayMaxW='+document.getElementById('dayMaxW').value+'&nightMaxW='+document.getElementById('nightMaxW').value+'&iGrid='+document.getElementById('iGrid').value+'&sGrid='+encodeURIComponent(normNum(document.getElementById('sGrid').value))+'&iLoad='+document.getElementById('iLoad').value+'&sLoad='+encodeURIComponent(normNum(document.getElementById('sLoad').value))+'&iPv='+document.getElementById('iPv').value+'&sPv='+encodeURIComponent(normNum(document.getElementById('sPv').value))+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&useVirtPv='+encodeURIComponent(useVirt)+'&pvEff='+encodeURIComponent(pvEffVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&maxDis='+encodeURIComponent(normNum(document.getElementById('maxDis').value));";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');fetchData();};x.open('GET',u,true);x.send();}";
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
@@ -1107,12 +1134,10 @@ void handleStatus() {
   String safePass = cfg.wifi_pass; safePass.replace("\"", "'");
   String safeApSsid = cfg.ap_ssid; safeApSsid.replace("\"", "'");
   String safeApPass = cfg.ap_pass; safeApPass.replace("\"", "'");
-  String safeCtrl = ctrlStatusText; safeCtrl.replace("\"", "'");
 
   String json = "{";
   json += "\"time\":\"" + String(timeStr) + "\",";
   json += "\"ntp\":" + String(ntpOk ? "true" : "false") + ",";
-  json += "\"ctrlStatus\":\"" + safeCtrl + "\",";
   json += "\"allowedW\":" + String(allowedW) + ",";
   json += "\"weatherOk\":" + String(weatherOk ? "true" : "false") + ",";
   json += "\"weatherTemp\":" + String(weatherOk ? weatherTempC : 0.0f, 1) + ",";
@@ -1121,7 +1146,9 @@ void handleStatus() {
   json += "\"wifiSsid\":\"" + safeSsid + "\",";
   json += "\"wifiIp\":\"" + WiFi.localIP().toString() + "\",";
   json += "\"wifiRssi\":" + String(WiFi.RSSI()) + ",";
-  json += "\"pvW\":" + String(invPvW, 1) + ",";
+  json += "\"pvW\":" + String(invPvEffW, 1) + ",";
+  json += "\"pvRawW\":" + String(invPvRawW, 1) + ",";
+  json += "\"estPvW\":" + String(estPvW, 1) + ",";
   json += "\"gridW\":" + String(invGridW, 1) + ",";
   json += "\"loadW\":" + String(invLoadW, 1) + ",";
   json += "\"soc\":" + String(batSoc, 1) + ",";
@@ -1172,6 +1199,8 @@ void handleStatus() {
   json += "\"dayStartH\":" + String(cfg.day_start_h) + ",\"dayEndH\":" + String(cfg.day_end_h) + ",";
   json += "\"dayMaxW\":" + String(cfg.day_max_w) + ",\"nightMaxW\":" + String(cfg.night_max_w) + ",";
   json += "\"pvRegHex\":\"" + pvRegHex + "\",\"pvFunc\":" + String(cfg.pv_func) + ",";
+  json += "\"useVirtPv\":" + String(cfg.use_virtual_pv ? "true" : "false") + ",";
+  json += "\"pvEff\":" + String(cfg.pv_eff_factor, 2) + ",";
   json += "\"iGrid\":" + String(cfg.idx_grid) + ",\"sGrid\":" + String(cfg.scale_grid, 3) + ",";
   json += "\"iLoad\":" + String(cfg.idx_load) + ",\"sLoad\":" + String(cfg.scale_load, 3) + ",";
   json += "\"iPv\":" + String(cfg.idx_pv) + ",\"sPv\":" + String(cfg.scale_pv, 3) + ",";
@@ -1274,6 +1303,14 @@ void handleSave() {
     int fnVal = server.arg("pvFunc").toInt();
     cfg.pv_func = (fnVal == 4) ? 0x04 : 0x03;
   }
+  if (server.hasArg("useVirtPv")) {
+    cfg.use_virtual_pv = (server.arg("useVirtPv").toInt() != 0);
+  }
+  if (server.hasArg("pvEff")) {
+    String s = server.arg("pvEff"); s.replace(',', '.');
+    float ef = s.toFloat();
+    if (ef >= 0.50f && ef <= 1.30f) cfg.pv_eff_factor = ef;
+  }
   if (server.hasArg("iGrid")) cfg.idx_grid = server.arg("iGrid").toInt();
   if (server.hasArg("sGrid")) { String s = server.arg("sGrid"); s.replace(',', '.'); cfg.scale_grid = s.toFloat(); }
   if (server.hasArg("iLoad")) cfg.idx_load = server.arg("iLoad").toInt();
@@ -1292,6 +1329,7 @@ void handleSave() {
     cfg.max_discharge_a = (da < 0.0f) ? 0.0f : da;
   }
   saveConfig();
+  computeVirtualPowers();
   server.send(200, "text/plain", "SAVED");
   if (wifiChanged) {
     delay(300);
@@ -1351,6 +1389,7 @@ void loop() {
   if (!otaUploading && (now - lastEnergyMs >= 2000)) {
     float hours = (now - lastEnergyMs) / 3600000.0f;
     lastEnergyMs = now;
+    computeVirtualPowers();
 
     struct tm timeinfo;
     if (getLocalTime(&timeinfo, 5)) {
@@ -1360,7 +1399,7 @@ void loop() {
       lastDay = timeinfo.tm_mday;
     }
 
-    if (invPvW > 0) kwhPv += (invPvW / 1000.0f) * hours;
+    if (invPvEffW > 0) kwhPv += (invPvEffW / 1000.0f) * hours;
     if (invLoadW > 0) kwhLoad += (invLoadW / 1000.0f) * hours;
     if (invGridW > 0) kwhBuy += (invGridW / 1000.0f) * hours;
     else if (invGridW < 0) kwhSell += (-invGridW / 1000.0f) * hours;
