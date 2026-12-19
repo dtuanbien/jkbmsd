@@ -52,10 +52,14 @@ struct SystemConfig {
   float max_discharge_a;
   int grid_export_w;
   uint16_t export_reg_addr;
-  uint8_t exp_start_h;
-  uint8_t exp_start_m;
-  uint8_t exp_end_h;
-  uint8_t exp_end_m;
+  uint8_t dis1_en;
+  uint8_t dis1_sh, dis1_sm, dis1_eh, dis1_em;
+  int dis1_w;
+
+  uint8_t dis2_en;
+  uint8_t dis2_sh, dis2_sm, dis2_eh, dis2_em;
+  int dis2_w;
+
 
 } cfg;
 
