@@ -1109,7 +1109,7 @@ String buildHtmlPage() {
   h += "document.getElementById('bBatTemp').innerText=d.bmsOk?('Pin: '+d.batTemp.toFixed(1)+'C'):'Pin: --C';";
   h += "document.getElementById('bDisCap').innerText='Xa CAN: '+d.effDisA.toFixed(1)+'A';";
   h += "document.getElementById('bExport').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
-  h += "document.getElementById('grwAcLive').innerText=d.acChgA+' A ('+d.acChgW+' W)';";
+  h += "document.getElementById('grwAcLive').innerText=d.cfg.acChgA+' A ('+d.cfg.acChgW+' W)';";
   h += "document.getElementById('curDisA').value=d.effDisA.toFixed(1)+' A ('+d.allowedW+'W)';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
