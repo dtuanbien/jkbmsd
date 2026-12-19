@@ -1022,8 +1022,8 @@ String buildHtmlPage() {
   h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi &amp; Thông số</b>";
   h += "<div class='wifi-strip'><span>AP ESP32: <b id='curApName'>Senergy-4K-ESP32</b></span><span>AP IP: <b id='curApIp'>192.168.4.1</b></span></div>";
   h += "<div class='wifi-strip'><span>Wi-Fi nhà: <b id='curWifiName'>TUAN BIEN</b></span><span id='curWifiIp'>IP: --</span></div>";
-  h += "<div class='form-row'><div><label>Tên Wi-Fi phát (AP SSID)</label><input id='apSsid' type='text' value='Senergy-4K-ESP32'></div><div><label>Mật khẩu phát (8+ ký tự)</label><input id='apPass' type='text' value='12345678'></div></div>";
-  h += "<div class='form-row'><div><label>Wi-Fi nhà (STA SSID)</label><input id='wfSsid' type='text' value='TUAN BIEN'></div><div><label>Mật khẩu Wi-Fi nhà</label><input id='wfPass' type='text' value=''></div></div>";
+  h += "<div class='form-row' style='display:none'><div><label>Tên Wi-Fi phát (AP SSID)</label><input id='apSsid' type='text' value='Senergy-4K-ESP32'></div><div><label>Mật khẩu phát (8+ ký tự)</label><input id='apPass' type='text' value='12345678'></div></div>";
+  h += "<div class='form-row' style='display:none'><div><label>Wi-Fi nhà (STA SSID)</label><input id='wfSsid' type='text' value='TUAN BIEN'></div><div><label>Mật khẩu Wi-Fi nhà</label><input id='wfPass' type='text' value=''></div></div>";
   h += "<div class='form-row'><div><label>Sạc lưu trữ tối đa (A)</label><input id='maxChg' type='number' step='0.5' value='80'></div><div><label>Mức xả CAN đang áp dụng</label><input id='curDisA' type='text' value='0.0 A (0W)' readonly></div></div>";
   h += "<div style='background:#0b1220;border:1px solid var(--border);border-radius:14px;padding:10px;margin-bottom:10px'>";
   h += "<label style='color:#34d399;font-weight:700;margin-bottom:8px'>Lịch xả pin lưu trữ (CAN Pylon)</label>";
@@ -1050,6 +1050,7 @@ String buildHtmlPage() {
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='grwcb' value='400' onchange='onGrwCb(this)' style='width:18px;height:18px;accent-color:#f59e0b'><b style='font-size:12px;color:#eef3fb'>400W</b></label>";
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='grwcb' value='500' onchange='onGrwCb(this)' style='width:18px;height:18px;accent-color:#f59e0b'><b style='font-size:12px;color:#eef3fb'>500W</b></label>";
   h += "</div>";
+  h += "<div style='display:flex;justify-content:space-between;align-items:center;background:#131c2e;border:1px solid #1f2d47;border-radius:10px;padding:7px 10px;margin-bottom:8px;font-size:12px'><span style='color:var(--muted)'>Sạc AC đang hứng:</span><b id='grwAcLive' style='color:#34d399'>0 A (0 W)</b></div>";
   h += "<div class='form-row' style='margin-bottom:0'><div><label>Reg Bật Sạc AC</label><input id='inAcEnReg' value='0x3050'></div><div><label>Reg Dòng Sạc AC</label><input id='inAcCurReg' value='0x3051'></div></div></div>";
 
 
@@ -1082,8 +1083,8 @@ String buildHtmlPage() {
   h += "document.getElementById('ntpBadge').innerText='IP: '+d.wifiIp;";
   h += "document.getElementById('curApName').innerText=d.apSsid;";
   h += "document.getElementById('curApIp').innerText=d.apIp;";
-  h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' ('+d.wifiRssi+'dBm)';";
-  h += "document.getElementById('curWifiIp').innerText='IP: '+d.wifiIp;";
+  h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' 
+  h += "document.getElementById('curWifiIp').innerHTML='AP IP: <b>'+d.wifiIp+'</b>';";
   h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
   h += "document.getElementById('pvSub').innerText=Math.round(d.pvW)+' W';";
   h += "document.getElementById('gridW').innerText=(d.gridW<-5?'-':'')+Math.round(Math.abs(d.gridW))+' W';";
@@ -1108,6 +1109,7 @@ String buildHtmlPage() {
   h += "document.getElementById('bBatTemp').innerText=d.bmsOk?('Pin: '+d.batTemp.toFixed(1)+'C'):'Pin: --C';";
   h += "document.getElementById('bDisCap').innerText='Xa CAN: '+d.effDisA.toFixed(1)+'A';";
   h += "document.getElementById('bExport').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
+  h += "document.getElementById('grwAcLive').innerText=d.acChgA+' A ('+d.acChgW+' W)';";
   h += "document.getElementById('curDisA').value=d.effDisA.toFixed(1)+' A ('+d.allowedW+'W)';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
@@ -1328,6 +1330,7 @@ void handleStatus() {
   json += String(schBuf);
   json += ",\"grwHarvEn\":" + String(cfg.grw_harv_en) + ",\"grwExpW\":" + String(cfg.grw_exp_w);
   json += ",\"acEnRegHex\":\"0x" + String(cfg.ac_en_reg, HEX) + "\",\"acCurRegHex\":\"0x" + String(cfg.ac_cur_reg, HEX) + "\"";
+  json += ",\"acChgA\":" + String(activeAcChgA) + ",\"acChgW\":" + String((int)round(activeAcChgA * ((bmsOk && batVoltage > 18.0f) ? batVoltage : 26.0f)));
 
 
   json += "}}";
