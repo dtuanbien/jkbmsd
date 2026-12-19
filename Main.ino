@@ -1083,7 +1083,7 @@ String buildHtmlPage() {
   h += "document.getElementById('ntpBadge').innerText='IP: '+d.wifiIp;";
   h += "document.getElementById('curApName').innerText=d.apSsid;";
   h += "document.getElementById('curApIp').innerText=d.apIp;";
-  h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' 
+  h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' ('+d.wifiRssi+'dBm)';";
   h += "document.getElementById('curWifiIp').innerHTML='AP IP: <b>'+d.wifiIp+'</b>';";
   h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
   h += "document.getElementById('pvSub').innerText=Math.round(d.pvW)+' W';";
