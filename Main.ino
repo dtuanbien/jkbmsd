@@ -993,9 +993,9 @@ String buildHtmlPage() {
   h += "var bEl=document.getElementById('pathBatFlow');";
   h += "var lEl=document.getElementById('pathLoadFlow');";
   h += "pvEl.className.baseVal='flow-stream'+(d.pvW>5?' active':'');";
-  h += "if(Math.abs(d.gridW)>5){gEl.className.baseVal='flow-stream active'+(d.gridW<-5?' rev':'');}else{gEl.className.baseVal='flow-stream';}";
-  h += "if(d.bmsOk&&Math.abs(d.batA)>=0.25){bEl.className.baseVal='flow-stream active'+(d.batA<=-0.25?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
-  h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
+  h += "function normNum(v){return String(v||'').replace(',','.').trim();}";).
+  h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('#expChips .echip');for(var i=0;i<cs.length;i++){var w=parseInt(cs[i].getAttribute('data-w'));var on=(w===cur);cs[i].style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].style.background=on?'rgba(37,99,235,0.28)':'transparent';var dt=cs[i].querySelector('.edot');dt.style.borderColor=on?'#3b82f6':'#475569';dt.style.background=on?'#2563eb':'transparent';dt.style.color='#fff';dt.style.fontSize='11px';dt.style.fontWeight='900';dt.style.lineHeight='12px';dt.innerText=on?'✓':'';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
+  h += "function pickExpW(w){var el=document.getElementById('gridExpW');el.value=(parseInt(el.value)===w)?0:w;renderExpUI();}";
   h += "}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
   h += "document.getElementById('clock').innerText=d.time;";
@@ -1050,12 +1050,12 @@ String buildHtmlPage() {
   h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300 (R0..R15): '+rw.join(' | ');";
   h += "document.getElementById('diagScan').innerText='Kết quả dò thanh ghi: '+d.scanRes;";
   h += "document.getElementById('diagWrite').innerText='Kết quả ghi: '+d.writeRes;";
-  h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('iGrid').value=d.cfg.iGrid;document.getElementById('sGrid').value=d.cfg.sGrid;document.getElementById('iLoad').value=d.cfg.iLoad;document.getElementById('sLoad').value=d.cfg.sLoad;document.getElementById('iPv').value=d.cfg.iPv;document.getElementById('sPv').value=d.cfg.sPv;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('inPvFunc').value=d.cfg.pvFunc;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('maxDis').value=d.cfg.maxDis;if(d.cfg.expSt)document.getElementById('expStart').value=d.cfg.expSt;if(d.cfg.expEt)document.getElementById('expEnd').value=d.cfg.expEt;renderExpUI();cfgLoaded=true;}";
+  h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('inPvFunc').value=d.cfg.pvFunc;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('d1En').checked=(d.cfg.d1En==1);document.getElementById('d1St').value=d.cfg.d1St;document.getElementById('d1Et').value=d.cfg.d1Et;document.getElementById('d1W').value=d.cfg.d1W;document.getElementById('d2En').checked=(d.cfg.d2En==1);document.getElementById('d2St').value=d.cfg.d2St;document.getElementById('d2Et').value=d.cfg.d2Et;document.getElementById('d2W').value=d.cfg.d2W;renderExpUI();cfgLoaded=true;}";
   h += "}};x.open('GET','/api/status',true);x.send();}";
   h += "function triggerScan(){var a=encodeURIComponent(document.getElementById('inScanAddr').value);var c=document.getElementById('inScanCnt').value;var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/scan?addr='+a+'&cnt='+c,true);x.send();}";
   h += "function triggerWrite(){var a=encodeURIComponent(document.getElementById('inWrAddr').value);var v=encodeURIComponent(document.getElementById('inWrVal').value);var f=encodeURIComponent(document.getElementById('inWrFunc').value);var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/write?addr='+a+'&val='+v+'&func='+f,true);x.send();}";
   h += "function saveSettings(){var pvRegVal=document.getElementById('inPvReg').value;var pvScDiag=normNum(document.getElementById('inPvScaleDiag').value);var pvFnVal=document.getElementById('inPvFunc').value;if(pvScDiag)document.getElementById('sPv').value=pvScDiag;";
-  h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&iGrid='+document.getElementById('iGrid').value+'&sGrid='+encodeURIComponent(normNum(document.getElementById('sGrid').value))+'&iLoad='+document.getElementById('iLoad').value+'&sLoad='+encodeURIComponent(normNum(document.getElementById('sLoad').value))+'&iPv='+document.getElementById('iPv').value+'&sPv='+encodeURIComponent(normNum(document.getElementById('sPv').value))+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&maxDis='+encodeURIComponent(normNum(document.getElementById('maxDis').value))+'&expSt='+encodeURIComponent(document.getElementById('expStart').value)+'&expEt='+encodeURIComponent(document.getElementById('expEnd').value);";
+  h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&d1En='+(document.getElementById('d1En').checked?1:0)+'&d1St='+encodeURIComponent(document.getElementById('d1St').value)+'&d1Et='+encodeURIComponent(document.getElementById('d1Et').value)+'&d1W='+document.getElementById('d1W').value+'&d2En='+(document.getElementById('d2En').checked?1:0)+'&d2St='+encodeURIComponent(document.getElementById('d2St').value)+'&d2Et='+encodeURIComponent(document.getElementById('d2Et').value)+'&d2W='+document.getElementById('d2W').value;";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');fetchData();};x.open('GET',u,true);x.send();}";
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
@@ -1239,10 +1239,13 @@ void handleStatus() {
   json += "\"iPv\":" + String(cfg.idx_pv) + ",\"sPv\":" + String(cfg.scale_pv, 3) + ",";
   json += "\"gridExpW\":" + String(cfg.grid_export_w) + ",";
   json += "\"maxChg\":" + String(cfg.max_charge_a, 1) + ",\"maxDis\":" + String(cfg.max_discharge_a, 1);
-    char expTimeBuf[64];
-  snprintf(expTimeBuf, sizeof(expTimeBuf), ",\"expSt\":\"%02d:%02d\",\"expEt\":\"%02d:%02d\"",
-           cfg.exp_start_h, cfg.exp_start_m, cfg.exp_end_h, cfg.exp_end_m);
-  json += String(expTimeBuf);
+    char schBuf[160];
+  snprintf(schBuf, sizeof(schBuf),
+           ",\"d1En\":%d,\"d1St\":\"%02d:%02d\",\"d1Et\":\"%02d:%02d\",\"d1W\":%d,\"d2En\":%d,\"d2St\":\"%02d:%02d\",\"d2Et\":\"%02d:%02d\",\"d2W\":%d",
+           cfg.dis1_en, cfg.dis1_sh, cfg.dis1_sm, cfg.dis1_eh, cfg.dis1_em, cfg.dis1_w,
+           cfg.dis2_en, cfg.dis2_sh, cfg.dis2_sm, cfg.dis2_eh, cfg.dis2_em, cfg.dis2_w);
+  json += String(schBuf);
+
   json += "}}";
 
   server.send(200, "application/json", json);
@@ -1353,10 +1356,19 @@ void handleSave() {
     float da = s.toFloat();
     cfg.max_discharge_a = (da < 0.0f) ? 0.0f : da;
   }
-  if (server.hasArg("expSt")) sscanf(server.arg("expSt").c_str(), "%hhu:%hhu", &cfg.exp_start_h, &cfg.exp_start_m);
-  if (server.hasArg("expEt")) sscanf(server.arg("expEt").c_str(), "%hhu:%hhu", &cfg.exp_end_h, &cfg.exp_end_m);
+  if (server.hasArg("d1En")) cfg.dis1_en = server.arg("d1En").toInt();
+  if (server.hasArg("d1St")) sscanf(server.arg("d1St").c_str(), "%hhu:%hhu", &cfg.dis1_sh, &cfg.dis1_sm);
+  if (server.hasArg("d1Et")) sscanf(server.arg("d1Et").c_str(), "%hhu:%hhu", &cfg.dis1_eh, &cfg.dis1_em);
+  if (server.hasArg("d1W"))  cfg.dis1_w  = server.arg("d1W").toInt();
+
+  if (server.hasArg("d2En")) cfg.dis2_en = server.arg("d2En").toInt();
+  if (server.hasArg("d2St")) sscanf(server.arg("d2St").c_str(), "%hhu:%hhu", &cfg.dis2_sh, &cfg.dis2_sm);
+  if (server.hasArg("d2Et")) sscanf(server.arg("d2Et").c_str(), "%hhu:%hhu", &cfg.dis2_eh, &cfg.dis2_em);
+  if (server.hasArg("d2W"))  cfg.dis2_w  = server.arg("d2W").toInt();
+
   if (cfg.grid_export_w == 0) {
-  if (writeSingleRegister06(cfg.modbus_id, 0x30BA, 0)) lastSentExportW = 0;
+    lastSentExportW = 0;
+    writeSingleRegister06(cfg.modbus_id, 0x30BA, 0);
   } else {
     lastSentExportW = -1;
   }
