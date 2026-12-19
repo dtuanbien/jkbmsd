@@ -997,7 +997,7 @@ String buildHtmlPage() {
   h += "var bEl=document.getElementById('pathBatFlow');";
   h += "var lEl=document.getElementById('pathLoadFlow');";
   h += "pvEl.className.baseVal='flow-stream'+(d.pvW>5?' active':'');";
-  h += "function normNum(v){return String(v||'').replace(',','.').trim();}";).
+  h += "function normNum(v){return String(v||'').replace(',','.').trim();}";)
   h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('#expChips .echip');for(var i=0;i<cs.length;i++){var w=parseInt(cs[i].getAttribute('data-w'));var on=(w===cur);cs[i].style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].style.background=on?'rgba(37,99,235,0.28)':'transparent';var dt=cs[i].querySelector('.edot');dt.style.borderColor=on?'#3b82f6':'#475569';dt.style.background=on?'#2563eb':'transparent';dt.style.color='#fff';dt.style.fontSize='11px';dt.style.fontWeight='900';dt.style.lineHeight='12px';dt.innerText=on?'✓':'';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
   h += "function pickExpW(w){var el=document.getElementById('gridExpW');el.value=(parseInt(el.value)===w)?0:w;renderExpUI();}";
   h += "}";
