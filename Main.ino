@@ -987,12 +987,12 @@ String buildHtmlPage() {
   h += "<div style='background:#0b1220;border:1px solid var(--border);border-radius:14px;padding:10px;margin-bottom:10px'>";
   h += "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'><label style='color:#60a5fa;font-weight:700;margin:0'>Đẩy lưới PV dư (Chừa Tải + 250W sạc)</label><span id='expBadgeTxt' style='font-size:12px;font-weight:700;color:#94a3b8'>Tắt (0W)</span></div>";
   h += "<input type='hidden' id='gridExpW' value='0'>";
-  h += "<div id='expChips' style='display:grid;grid-template-columns:repeat(5,1fr);gap:5px'>";
-  h += "<div class='echip' data-w='100' onclick='pickExpW(100)' style='border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;text-align:center;cursor:pointer'><div class='edot' style='width:15px;height:15px;border-radius:50%;border:2px solid #475569;margin:0 auto 4px'></div><b style='font-size:12px'>100W</b></div>";
-  h += "<div class='echip' data-w='200' onclick='pickExpW(200)' style='border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;text-align:center;cursor:pointer'><div class='edot' style='width:15px;height:15px;border-radius:50%;border:2px solid #475569;margin:0 auto 4px'></div><b style='font-size:12px'>200W</b></div>";
-  h += "<div class='echip' data-w='300' onclick='pickExpW(300)' style='border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;text-align:center;cursor:pointer'><div class='edot' style='width:15px;height:15px;border-radius:50%;border:2px solid #475569;margin:0 auto 4px'></div><b style='font-size:12px'>300W</b></div>";
-  h += "<div class='echip' data-w='400' onclick='pickExpW(400)' style='border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;text-align:center;cursor:pointer'><div class='edot' style='width:15px;height:15px;border-radius:50%;border:2px solid #475569;margin:0 auto 4px'></div><b style='font-size:12px'>400W</b></div>";
-  h += "<div class='echip' data-w='500' onclick='pickExpW(500)' style='border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;text-align:center;cursor:pointer'><div class='edot' style='width:15px;height:15px;border-radius:50%;border:2px solid #475569;margin:0 auto 4px'></div><b style='font-size:12px'>500W</b></div>";
+  h += "<div style='display:grid;grid-template-columns:repeat(5,1fr);gap:5px'>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='100' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>100W</b></label>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='200' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>200W</b></label>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='300' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>300W</b></label>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='400' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>400W</b></label>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='500' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>500W</b></label>";
   h += "</div></div>";
 
   h += "<button class='btn' onclick='saveSettings()'>Lưu &amp; Gửi xuống thiết bị</button></div>";
@@ -1002,8 +1002,8 @@ String buildHtmlPage() {
   h += "<script>";
   h += "var cfgLoaded=false;";
   h += "function normNum(v){return String(v||'').replace(',','.').trim();}";
-  h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('#expChips .echip');for(var i=0;i<cs.length;i++){var w=parseInt(cs[i].getAttribute('data-w'));var on=(w===cur);cs[i].style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].style.background=on?'rgba(37,99,235,0.28)':'transparent';var dt=cs[i].querySelector('.edot');dt.style.borderColor=on?'#3b82f6':'#475569';dt.style.background=on?'#2563eb':'transparent';dt.style.color='#fff';dt.style.fontSize='11px';dt.style.fontWeight='900';dt.style.lineHeight='12px';dt.innerText=on?'✓':'';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
-  h += "function pickExpW(w){var el=document.getElementById('gridExpW');el.value=(parseInt(el.value)===w)?0:w;renderExpUI();}";
+  h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('.expcb');for(var i=0;i<cs.length;i++){var on=(parseInt(cs[i].value)===cur);cs[i].checked=on;cs[i].parentElement.style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].parentElement.style.background=on?'rgba(37,99,235,0.22)':'transparent';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
+  h += "function onExpCb(el){document.getElementById('gridExpW').value=el.checked?el.value:0;renderExpUI();}";
   h += "function renderBars(soc,ok){var n=ok?Math.round(soc/10):0,s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
   h += "function updateFlows(d){";
   h += "var pvEl=document.getElementById('pathPvFlow');";
@@ -1022,10 +1022,9 @@ String buildHtmlPage() {
   h += "document.getElementById('curApName').innerText=d.apSsid;";
   h += "document.getElementById('curApIp').innerText=d.apIp;";
   h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' ('+d.wifiRssi+'dBm)';";
-  h += "document.getElementById('gridW').innerText=(d.gridW<-5?'-':'')+Math.round(Math.abs(d.gridW))+' W';";
   h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
   h += "document.getElementById('pvSub').innerText=Math.round(d.pvW)+' W';";
-  h += "document.getElementById('gridW').innerText=Math.round(Math.abs(d.gridW))+' W';";
+  h += "document.getElementById('gridW').innerText=(d.gridW<-5?'-':'')+Math.round(Math.abs(d.gridW))+' W';";
   h += "document.getElementById('gridLbl').innerText=d.gridW>5?'LƯỚI · MUA':(d.gridW<-5?'LƯỚI · ĐẨY LƯỚI':'LƯỚI · 0 W');";
   h += "document.getElementById('loadW').innerText=Math.round(d.loadW)+' W';";
   h += "if(d.bmsOk){";
