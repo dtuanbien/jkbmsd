@@ -352,7 +352,7 @@ void fetchGrowattCloud() {
   WiFiClientSecure client;
   client.setInsecure();
   HTTPClient http;
-  http.setTimeout(6000);
+  http.setTimeout(10000);
 
   if (grwPlantCount == 0) {
     if (http.begin(client, "https://" "openapi." "growatt.com" "/" "v1/plant/list")) {
@@ -433,6 +433,8 @@ void fetchGrowattCloud() {
       if (dKwh <= 0) dKwh = extractJsonNum(dBody, "\"eToday\"");
       if (dKwh <= 0) dKwh = extractJsonNum(dBody, "\"eacToday\"");
       if (dKwh <= 0) dKwh = extractJsonNum(dBody, "\"epvToday\"");
+      if (dKwh <= 0) dKwh = extractJsonNum(dBody, "\"eday\"");
+      if (dKwh <= 0) dKwh = extractJsonNum(dBody, "\"epv1Today\"");
       grwInv[i].eTodayKwh = dKwh;
 
       float tKwh = extractJsonNum(dBody, "\"e_total\"");
