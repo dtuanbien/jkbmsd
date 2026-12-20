@@ -446,7 +446,7 @@ void fetchGrowattCloud() {
      grwCloudMsg = "Het phien, dang ket noi lai";
    }
  }
-}  
+ 
 void connectWiFiModes() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.disconnect();
