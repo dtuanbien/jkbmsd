@@ -1554,7 +1554,7 @@ void handleWrite() {
   if (fn == "10") {
     uint16_t vals[8] = {0};
     int cnt = 0;
-    int startIdx = 0;⁸
+    int startIdx = 0;
     while (startIdx <= (int)valStr.length() && cnt < 8) {
       int commaIdx = valStr.indexOf(',', startIdx);
       String part = (commaIdx >= 0) ? valStr.substring(startIdx, commaIdx) : valStr.substring(startIdx);
