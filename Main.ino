@@ -394,14 +394,35 @@ void fetchGrowattCloud() {
           String sn = extractJsonStr(body, "\"device_sn\"", objStart);
           String al = extractJsonStr(body, "\"device_name\"", objStart);
           int st    = (int)extractJsonNum(body, "\"status\"", objStart);
-          grwInv[foundIdx].sn        = sn;
-          grwInv[foundIdx].alias     = (al.length() > 0) ? al : sn;
-          grwInv[foundIdx].online    = (st == 1);
-          grwInv[foundIdx].pacW      = extractJsonNum(body, "\"pac\"", objStart);
-          grwInv[foundIdx].vpv1      = extractJsonNum(body, "\"ppv\"", objStart);
-          if (grwInv[foundIdx].vpv1 <= 0) grwInv[foundIdx].vpv1 = grwInv[foundIdx].pacW;
-          grwInv[foundIdx].eTodayKwh = extractJsonNum(body, "\"e_today\"", objStart);
-          grwInv[foundIdx].eTotalKwh = extractJsonNum(body, "\"e_total\"", objStart);
+          grwInv[foundIdx].sn     = sn;
+          grwInv[foundIdx].alias  = (al.length() > 0) ? al : sn;
+          grwInv[foundIdx].online = (st == 1);
+
+          HTTPClient http2;
+          http2.setTimeout(5000);
+          String dataUrl = "https://" "openapi." "growatt.com" "/" "v1/device/inverter/last_new_data?device_sn=" + sn;
+          if (http2.begin(client, dataUrl)) {
+            http2.addHeader("token", cfg.grw_user);
+            if (http2.GET() == 200) {
+              String dBody = http2.getString();
+              if (dBody.indexOf("\"pac\"") < 0) {
+                http2.end();
+                String tlxUrl = "https://" "openapi." "growatt.com" "/" "v1/device/tlx/tlx_last_data?device_sn=" + sn;
+                if (http2.begin(client, tlxUrl)) {
+                  http2.addHeader("token", cfg.grw_user);
+                  if (http2.GET() == 200) dBody = http2.getString();
+                }
+              }
+              grwInv[foundIdx].pacW      = extractJsonNum(dBody, "\"pac\"");
+              grwInv[foundIdx].vpv1      = extractJsonNum(dBody, "\"ppv\"");
+              if (grwInv[foundIdx].vpv1 <= 0) grwInv[foundIdx].vpv1 = grwInv[foundIdx].pacW;
+              grwInv[foundIdx].eTodayKwh = extractJsonNum(dBody, "\"eToday\"");
+              if (grwInv[foundIdx].eTodayKwh <= 0) grwInv[foundIdx].eTodayKwh = extractJsonNum(dBody, "\"eacToday\"");
+              grwInv[foundIdx].eTotalKwh = extractJsonNum(dBody, "\"eTotal\"");
+              if (grwInv[foundIdx].eTotalKwh <= 0) grwInv[foundIdx].eTotalKwh = extractJsonNum(dBody, "\"eacTotal\"");
+            }
+            http2.end();
+          }
 
           foundIdx++;
           pos = snPos + 12;
