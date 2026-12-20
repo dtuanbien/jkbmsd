@@ -350,12 +350,11 @@ void fetchGrowattCloud() {
   client.setInsecure();
   HTTPClient http;
   http.setTimeout(6000);
-  http.setUserAgent("Mozilla/5.0")
+  http.setUserAgent("Mozilla/5.0");
   const char* headerKeys[] = {"Set-Cookie"};
   http.collectHeaders(headerKeys, 1);
 
     if (http.begin(client, "https://" "server." "growatt.com" "/login")) {
-    if (http.begin(client, "https://growatt.com")) {
       http.addHeader("Content-Type", "application/x-www-form-urlencoded");
       String postData = "account=" + cfg.grw_user + "&password=" + md5Growatt(cfg.grw_pass) + "&validateCode=";
       int code = http.POST(postData);
