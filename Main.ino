@@ -400,7 +400,7 @@ void fetchGrowattCloud() {
 
           String sn = extractJsonStr(objStr, "\"device_sn\"");
           if (sn.length() == 0) sn = extractJsonStr(objStr, "\"sn\"");
-          if (sn.length() > 0 && !sn.startsWith("Q")) {
+          if (sn.length() > 0) {
             int st = (int)extractJsonNum(objStr, "\"status\"");
             grwInv[foundIdx].sn     = sn;
             grwInv[foundIdx].alias  = (foundIdx == 0) ? "doanngocbe 3kw" : "doanngocbe 5kw";
@@ -459,7 +459,7 @@ void fetchGrowattCloud() {
   if (foundIdx > 0) {
     grwInvCount = foundIdx;
     grwCloudOk = true;
-    grwCloudMsg = "T:" + String(grwPlantCount) + " M:" + String(foundIdx);
+    grwCloudMsg = "OK (" + String(foundIdx) + " may)";
   } else {
     grwCloudOk = false;
     grwCloudMsg = "Khong co thiet bi";
