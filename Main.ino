@@ -393,13 +393,18 @@ void fetchGrowattCloud() {
           if (snPos < 0) break;
           int objStart = body.lastIndexOf('{', snPos);
           if (objStart < 0) objStart = snPos;
+          int objEnd = body.indexOf('}', snPos);
+          String objStr = (objEnd > objStart) ? body.substring(objStart, objEnd + 1) : body.substring(objStart);
 
-          String sn = extractJsonStr(body, "\"device_sn\"", objStart);
-          int st    = (int)extractJsonNum(body, "\"status\"", objStart);
-          grwInv[foundIdx].sn     = sn;
-          grwInv[foundIdx].alias  = (foundIdx == 0) ? "doanngocbe 3kw" : "doanngocbe 5kw";
-          grwInv[foundIdx].online = (st == 1);
-          foundIdx++;
+          if (objStr.indexOf("datalog") < 0) {
+            String sn = extractJsonStr(objStr, "\"device_sn\"");
+            int st    = (int)extractJsonNum(objStr, "\"status\"");
+            grwInv[foundIdx].sn     = sn;
+            grwInv[foundIdx].alias  = (foundIdx == 0) ? "doanngocbe 3kw" : "doanngocbe 5kw";
+            grwInv[foundIdx].online = (st == 1);
+            foundIdx++;
+            break;
+          }
           pos = snPos + 12;
         }
       }
