@@ -370,7 +370,7 @@ void fetchGrowattCloud() {
       }
       http.end();
     }
-  }
+  
   if (grwCookie.length() == 0) { grwCloudOk = false; return; }
 
   if (grwPlantCount == 0) {
