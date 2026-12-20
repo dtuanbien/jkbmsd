@@ -427,7 +427,7 @@ void fetchGrowattCloud() {
       }
       http.end();
     }
-  }
+  
 
   if (foundIdx > 0) {
     grwInvCount = foundIdx;
