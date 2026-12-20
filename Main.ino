@@ -360,17 +360,18 @@ void fetchGrowattCloud() {
       int code = http.GET();
       if (code == 200) {
         String body = http.getString();
-        int pos = 0;
+              int pos = 0;
         while (grwPlantCount < 4) {
           int k = body.indexOf("\"plant_id\"", pos);
+          if (k < 0) k = body.indexOf("\"id\"", pos);
           if (k < 0) break;
-          long pid = (long)extractJsonNum(body, "\"plant_id\"", k);
-          if (pid > 0) {
+          long pid = (long)extractJsonNum(body, ":", k);
+          if (pid > 1000) {
             bool exists = false;
             for (int x = 0; x < grwPlantCount; x++) if (grwPlantIds[x] == String(pid)) exists = true;
             if (!exists) grwPlantIds[grwPlantCount++] = String(pid);
           }
-          pos = k + 10;
+          pos = k + 6;
         }
         if (grwPlantCount == 0) grwCloudMsg = "Token sai hoac het han";
       } else {
@@ -390,22 +391,24 @@ void fetchGrowattCloud() {
         int pos = 0;
         while (foundIdx < 2) {
           int snPos = body.indexOf("\"device_sn\"", pos);
+          if (snPos < 0) snPos = body.indexOf("\"sn\"", pos);
           if (snPos < 0) break;
           int objStart = body.lastIndexOf('{', snPos);
           if (objStart < 0) objStart = snPos;
           int objEnd = body.indexOf('}', snPos);
           String objStr = (objEnd > objStart) ? body.substring(objStart, objEnd + 1) : body.substring(objStart);
-          if (objStr.indexOf("\"device_type\":\"datalog\"") < 0 && objStr.indexOf("\"type\":0") < 0) {
-  
-            String sn = extractJsonStr(objStr, "\"device_sn\"");
-            int st    = (int)extractJsonNum(objStr, "\"status\"");
+
+          String sn = extractJsonStr(objStr, "\"device_sn\"");
+          if (sn.length() == 0) sn = extractJsonStr(objStr, "\"sn\"");
+          if (sn.length() > 0 && !sn.startsWith("Q")) {
+            int st = (int)extractJsonNum(objStr, "\"status\"");
             grwInv[foundIdx].sn     = sn;
             grwInv[foundIdx].alias  = (foundIdx == 0) ? "doanngocbe 3kw" : "doanngocbe 5kw";
             grwInv[foundIdx].online = (st == 1);
             foundIdx++;
             break;
           }
-          pos = snPos + 12;
+          pos = snPos + 8;
         }
       }
       http.end();
@@ -456,7 +459,7 @@ void fetchGrowattCloud() {
   if (foundIdx > 0) {
     grwInvCount = foundIdx;
     grwCloudOk = true;
-    grwCloudMsg = "OK (" + String(foundIdx) + " may)";
+    grwCloudMsg = "T:" + String(grwPlantCount) + " M:" + String(foundIdx);
   } else {
     grwCloudOk = false;
     grwCloudMsg = "Khong co thiet bi";
