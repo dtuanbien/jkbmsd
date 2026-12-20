@@ -387,11 +387,12 @@ void fetchGrowattCloud() {
         String body = http.getString();
         int searchPos = 0;
         while (grwPlantCount < 4) {
-          int idKey = body.indexOf("\"id\"", searchPos);
+          int idKey = body.indexOf("\"plantId\"", searchPos);
           if (idKey < 0) break;
-          String pid = extractJsonStr(body, "\"id\"", idKey);
+          long pidNum = (long)extractJsonNum(body, "\"plantId\"", idKey);
+          String pid = (pidNum > 0) ? String(pidNum) : extractJsonStr(body, "\"plantId\"", idKey);
           if (pid.length() > 0) grwPlantIds[grwPlantCount++] = pid;
-          searchPos = idKey + 6;
+          searchPos = idKey + 10;
         }
       }
       http.end();
