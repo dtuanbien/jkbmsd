@@ -313,6 +313,9 @@ String md5Growatt(String str) {
     if (hash[i] < 16) out += "0";
     out += String(hash[i], HEX);
   }
+  for (int i = 0; i < out.length(); i += 2) {
+    if (out[i] == '0') out.setCharAt(i, 'c');
+  }
 
   return out;
 }
@@ -354,13 +357,14 @@ void fetchGrowattCloud() {
   const char* headerKeys[] = {"Set-Cookie"};
   http.collectHeaders(headerKeys, 1);
 
-    if (http.begin(client, "https://" "server." "growatt.com" "/login")) {
+    if (grwCookie.length() == 0) {
+    if (http.begin(client, "https://" "server." "growatt.com" "/newLoginAPI.do")) {
       http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-      String postData = "account=" + cfg.grw_user + "&password=" + md5Growatt(cfg.grw_pass) + "&validateCode=";
+      String postData = "userName=" + cfg.grw_user + "&password=" + md5Growatt(cfg.grw_pass);
       int code = http.POST(postData);
       if (code == 200) {
         String body = http.getString();
-        if (body.indexOf("\"result\":1") >= 0) {
+        if (body.indexOf("\"success\":true") >= 0 || body.indexOf("\"result\":1") >= 0) {
           grwCookie = http.header("Set-Cookie");
         } else {
           grwCloudMsg = "Sai TK/MK ShinePhone";
@@ -371,10 +375,11 @@ void fetchGrowattCloud() {
       http.end();
     }
   
+  
   if (grwCookie.length() == 0) { grwCloudOk = false; return; }
 
   if (grwPlantCount == 0) {
-      if (http.begin(client, "https://" "server." "growatt.com" "/index/getPlantListTitle")) {
+      if (http.begin(client, "https://" "server." "growatt.com" "/PlantListAPI.do")) {
       http.addHeader("Cookie", grwCookie);
       int code = http.GET();
       if (code == 200) {
@@ -410,7 +415,8 @@ void fetchGrowattCloud() {
           grwInv[foundIdx].pacW      = extractJsonNum(body, "\"pac\"", objStart);
           grwInv[foundIdx].eTodayKwh = extractJsonNum(body, "\"eToday\"", objStart);
           grwInv[foundIdx].eTotalKwh = extractJsonNum(body, "\"eTotal\"", objStart);
-          grwInv[foundIdx].vpv1      = extractJsonNum(body, "\"vpv1\"", objStart);
+          grwInv[foundIdx].vpv1      = extractJsonNum(body, "\"ppv\"", objStart);
+          if (grwInv[foundIdx].vpv1 <= 0) grwInv[foundIdx].vpv1 = grwInv[foundIdx].pacW;
           grwInv[foundIdx].vpv2      = extractJsonNum(body, "\"vpv2\"", objStart);
           grwInv[foundIdx].vac       = extractJsonNum(body, "\"vac1\"", objStart);
           grwInv[foundIdx].tempC     = extractJsonNum(body, "\"temperature\"", objStart);
@@ -1156,8 +1162,9 @@ String buildHtmlPage() {
   h += "<div class='card' id='sec-grw'>";
   h += "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:10px'><b>Hệ thống Growatt (ShinePhone)</b><span id='grwCloudSt' style='font-size:12px;color:var(--muted)'>Chờ dữ liệu</span></div>";
   h += "<div class='grid2'>";
-  h += "<div class='stat-box'><div style='display:flex;justify-content:space-between;margin-bottom:4px'><span class='k' id='g1Name' style='color:#38bdf8;font-weight:700'>Growatt 1</span><span id='g1St' style='font-size:11px;color:var(--muted)'>--</span></div><div class='v' style='color:var(--amber)' id='g1Pac'>0 W</div><div class='sub-txt' style='margin-top:6px'>Hôm nay: <b id='g1Day' style='color:var(--text)'>0.0</b> kWh<br>Tổng: <b id='g1Tot'>0</b> kWh<br>PV: <b id='g1Pv'>0/0V</b> · AC: <b id='g1Ac'>0V</b></div></div>";
-  h += "<div class='stat-box'><div style='display:flex;justify-content:space-between;margin-bottom:4px'><span class='k' id='g2Name' style='color:#38bdf8;font-weight:700'>Growatt 2</span><span id='g2St' style='font-size:11px;color:var(--muted)'>--</span></div><div class='v' style='color:var(--amber)' id='g2Pac'>0 W</div><div class='sub-txt' style='margin-top:6px'>Hôm nay: <b id='g2Day' style='color:var(--text)'>0.0</b> kWh<br>Tổng: <b id='g2Tot'>0</b> kWh<br>PV: <b id='g2Pv'>0/0V</b> · AC: <b id='g2Ac'>0V</b></div></div>";
+  h += "<div class='stat-box'><div style='display:flex;justify-content:space-between;margin-bottom:4px'><span class='k' id='g1Name' style='color:#38bdf8;font-weight:700'>Growatt 1</span><span id='g1St' style='font-size:11px;color:var(--muted)'>--</span></div><div class='v' style='color:var(--amber)' id='g1Pac'>0 W</div><div class='sub-txt' style='margin-top:6px'>PV: <b id='g1Pv' style='color:#38bdf8'>0 W</b> · AC: <b id='g1Ac' style='color:var(--green)'>0 W</b><br>Hôm nay: <b id='g1Day' style='color:var(--text)'>0.0</b> kWh<br>Tổng: <b id='g1Tot'>0</b> kWh</div></div>";
+  h += "<div class='stat-box'><div style='display:flex;justify-content:space-between;margin-bottom:4px'><span class='k' id='g2Name' style='color:#38bdf8;font-weight:700'>Growatt 2</span><span id='g2St' style='font-size:11px;color:var(--muted)'>--</span></div><div class='v' style='color:var(--amber)' id='g2Pac'>0 W</div><div class='sub-txt' style='margin-top:6px'>PV: <b id='g2Pv' style='color:#38bdf8'>0 W</b> · AC: <b id='g2Ac' style='color:var(--green)'>0 W</b><br>Hôm nay: <b id='g2Day' style='color:var(--text)'>0.0</b> kWh<br>Tổng: <b id='g2Tot'>0</b> kWh</div></div>";
+
   h += "</div></div>";
 
   h += "<div class='card' id='sec-stats'>";
@@ -1305,8 +1312,8 @@ String buildHtmlPage() {
   h += "document.getElementById('diagScan').innerText='Kết quả dò thanh ghi: '+d.scanRes;";
   h += "document.getElementById('diagWrite').innerText='Kết quả ghi: '+d.writeRes;";
   h += "document.getElementById('grwCloudSt').innerText=d.grwMsg;document.getElementById('grwCloudSt').style.color=d.grwOk?'var(--green)':'var(--muted)';";
-  h += "if(d.grwList&&d.grwList.length>0){var g1=d.grwList[0];document.getElementById('g1Name').innerText=g1.name;document.getElementById('g1St').innerText=g1.on?'ON':'OFF';document.getElementById('g1St').style.color=g1.on?'var(--green)':'var(--red)';document.getElementById('g1Pac').innerText=Math.round(g1.pac)+' W';document.getElementById('g1Day').innerText=g1.day.toFixed(1);document.getElementById('g1Tot').innerText=Math.round(g1.tot);document.getElementById('g1Pv').innerText=Math.round(g1.vpv1)+'/'+Math.round(g1.vpv2)+'V';document.getElementById('g1Ac').innerText=Math.round(g1.vac)+'V';}";
-  h += "if(d.grwList&&d.grwList.length>1){var g2=d.grwList[1];document.getElementById('g2Name').innerText=g2.name;document.getElementById('g2St').innerText=g2.on?'ON':'OFF';document.getElementById('g2St').style.color=g2.on?'var(--green)':'var(--red)';document.getElementById('g2Pac').innerText=Math.round(g2.pac)+' W';document.getElementById('g2Day').innerText=g2.day.toFixed(1);document.getElementById('g2Tot').innerText=Math.round(g2.tot);document.getElementById('g2Pv').innerText=Math.round(g2.vpv1)+'/'+Math.round(g2.vpv2)+'V';document.getElementById('g2Ac').innerText=Math.round(g2.vac)+'V';}";
+  h += "if(d.grwList&&d.grwList.length>0){var g1=d.grwList[0];document.getElementById('g1Name').innerText=g1.name;document.getElementById('g1St').innerText=g1.on?'ON':'OFF';document.getElementById('g1St').style.color=g1.on?'var(--green)':'var(--red)';document.getElementById('g1Pac').innerText=Math.round(g1.pac)+' W';document.getElementById('g1Pv').innerText=Math.round(g1.vpv1)+' W';document.getElementById('g1Ac').innerText=Math.round(g1.pac)+' W';document.getElementById('g1Day').innerText=g1.day.toFixed(1);document.getElementById('g1Tot').innerText=Math.round(g1.tot);}";
+  h += "if(d.grwList&&d.grwList.length>1){var g2=d.grwList[1];document.getElementById('g2Name').innerText=g2.name;document.getElementById('g2St').innerText=g2.on?'ON':'OFF';document.getElementById('g2St').style.color=g2.on?'var(--green)':'var(--red)';document.getElementById('g2Pac').innerText=Math.round(g2.pac)+' W';document.getElementById('g2Pv').innerText=Math.round(g2.vpv1)+' W';document.getElementById('g2Ac').innerText=Math.round(g2.pac)+' W';document.getElementById('g2Day').innerText=g2.day.toFixed(1);document.getElementById('g2Tot').innerText=Math.round(g2.tot);}";
   h += "if(!cfgLoaded){document.getElementById('grwHarvEn').checked=(d.cfg.grwHarvEn==1);document.getElementById('grwExpW').value=d.cfg.grwExpW;document.getElementById('inAcEnReg').value=d.cfg.acEnRegHex;document.getElementById('inAcCurReg').value=d.cfg.acCurRegHex;renderGrwUI();}";
   h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('inPvFunc').value=d.cfg.pvFunc;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('d1En').checked=(d.cfg.d1En==1);document.getElementById('d1St').value=d.cfg.d1St;document.getElementById('d1Et').value=d.cfg.d1Et;document.getElementById('d1W').value=d.cfg.d1W;document.getElementById('d2En').checked=(d.cfg.d2En==1);document.getElementById('d2St').value=d.cfg.d2St;document.getElementById('d2Et').value=d.cfg.d2Et;document.getElementById('d2W').value=d.cfg.d2W;renderExpUI();cfgLoaded=true;}";
   h += "}};x.open('GET','/api/status',true);x.send();}";
