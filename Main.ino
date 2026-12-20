@@ -395,8 +395,8 @@ void fetchGrowattCloud() {
           if (objStart < 0) objStart = snPos;
           int objEnd = body.indexOf('}', snPos);
           String objStr = (objEnd > objStart) ? body.substring(objStart, objEnd + 1) : body.substring(objStart);
-
-          if (objStr.indexOf("datalog") < 0) {
+          if (objStr.indexOf("\"device_type\":\"datalog\"") < 0 && objStr.indexOf("\"type\":0") < 0) {
+  
             String sn = extractJsonStr(objStr, "\"device_sn\"");
             int st    = (int)extractJsonNum(objStr, "\"status\"");
             grwInv[foundIdx].sn     = sn;
