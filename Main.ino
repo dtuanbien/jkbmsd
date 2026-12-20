@@ -343,9 +343,9 @@ String extractJsonStr(const String& src, const char* key, int fromPos = 0) {
 }
 
 void fetchGrowattCloud() {
-  if (WiFi.status() != WL_CONNECTED || cfg.grw_user.length() == 0 || cfg.grw_pass.length() == 0) {
+  if (WiFi.status() != WL_CONNECTED || cfg.grw_user.length() < 10) {
     grwCloudOk = false;
-    grwCloudMsg = "Chua nhap TK ShinePhone";
+    grwCloudMsg = "Chua nhap API Token";
     return;
   }
 
@@ -353,102 +353,73 @@ void fetchGrowattCloud() {
   client.setInsecure();
   HTTPClient http;
   http.setTimeout(6000);
-  http.setUserAgent("Mozilla/5.0");
-  const char* headerKeys[] = {"Set-Cookie"};
-  http.collectHeaders(headerKeys, 1);
 
-    if (grwCookie.length() == 0) {
-    if (http.begin(client, "https://" "server." "growatt.com" "/" "newTwoLoginAPI.do")) {
-      http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-      String postData = "userName=" + cfg.grw_user + "&password=" + md5Growatt(cfg.grw_pass) + "&phoneType=android&shinephoneVersion=8.1.3.0";
-      int code = http.POST(postData);
-      if (code == 200) {
-        String body = http.getString();
-        if (body.indexOf("\"result\":1") >= 0 || body.indexOf("\"success\":true") >= 0) {
-          grwCookie = http.header("Set-Cookie");
-        } else {
-          grwCloudMsg = "Sai TK/MK ShinePhone";
-        }
-      } else {
-        grwCloudMsg = "Loi HTTP Login: " + String(code);
-      }
-      http.end();
-    }
-  }
-  
-  
-  if (grwCookie.length() == 0) { grwCloudOk = false; return; }
   if (grwPlantCount == 0) {
-  if (http.begin(client, "https://" "server." "growatt.com" "/" "PlantListAPI.do")) {
-      http.addHeader("Cookie", grwCookie);
-      http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-      int code = http.POST("");
+    if (http.begin(client, "https://" "openapi." "growatt.com" "/" "v1/plant/list")) {
+      http.addHeader("token", cfg.grw_user);
+      int code = http.GET();
       if (code == 200) {
         String body = http.getString();
-        int searchPos = 0;
+        int pos = 0;
         while (grwPlantCount < 4) {
-          int idKey = body.indexOf("\"plantId\"", searchPos);
-          if (idKey < 0) idKey = body.indexOf("\"id\"", searchPos);
-          if (idKey < 0) break;
-          long pidNum = (long)extractJsonNum(body, ":", idKey);
-          String pid = (pidNum > 0) ? String(pidNum) : extractJsonStr(body, ":", idKey);
-          if (pid.length() > 0 && pid != "0") grwPlantIds[grwPlantCount++] = pid;
-          searchPos = idKey + 6;
+          int k = body.indexOf("\"plant_id\"", pos);
+          if (k < 0) break;
+          long pid = (long)extractJsonNum(body, "\"plant_id\"", k);
+          if (pid > 0) grwPlantIds[grwPlantCount++] = String(pid);
+          pos = k + 10;
         }
+        if (grwPlantCount == 0) grwCloudMsg = "Token sai hoac het han";
+      } else {
+        grwCloudMsg = "Loi Token HTTP: " + String(code);
       }
       http.end();
     }
   }
-
-  if (grwPlantCount == 0) { grwCookie = ""; grwCloudOk = false; grwCloudMsg = "Khong tim thay tram"; return; }
+  if (grwPlantCount == 0) { grwCloudOk = false; return; }
 
   int foundIdx = 0;
   for (int p = 0; p < grwPlantCount && foundIdx < 2; p++) {
-   if (http.begin(client, "https://" "server." "growatt.com" "/panel/getDevicesByPlantList?currPage=1&plantId=" + grwPlantIds[p])) {
-      http.addHeader("Cookie", grwCookie);
+    if (http.begin(client, "https://" "openapi." "growatt.com" "/" "v1/device/list?plant_id=" + grwPlantIds[p])) {
+      http.addHeader("token", cfg.grw_user);
       int code = http.GET();
       if (code == 200) {
         String body = http.getString();
         int pos = 0;
         while (foundIdx < 2) {
-          int pacPos = body.indexOf("\"pac\"", pos);
-          if (pacPos < 0) break;
-          int objStart = body.lastIndexOf('{', pacPos);
-          if (objStart < 0) objStart = pacPos;
+          int snPos = body.indexOf("\"device_sn\"", pos);
+          if (snPos < 0) break;
+          int objStart = body.lastIndexOf('{', snPos);
+          if (objStart < 0) objStart = snPos;
 
+          String sn = extractJsonStr(body, "\"device_sn\"", objStart);
+          String al = extractJsonStr(body, "\"device_name\"", objStart);
+          int st    = (int)extractJsonNum(body, "\"status\"", objStart);
+          grwInv[foundIdx].sn        = sn;
+          grwInv[foundIdx].alias     = (al.length() > 0) ? al : sn;
+          grwInv[foundIdx].online    = (st == 1);
           grwInv[foundIdx].pacW      = extractJsonNum(body, "\"pac\"", objStart);
-          grwInv[foundIdx].eTodayKwh = extractJsonNum(body, "\"eToday\"", objStart);
-          grwInv[foundIdx].eTotalKwh = extractJsonNum(body, "\"eTotal\"", objStart);
           grwInv[foundIdx].vpv1      = extractJsonNum(body, "\"ppv\"", objStart);
           if (grwInv[foundIdx].vpv1 <= 0) grwInv[foundIdx].vpv1 = grwInv[foundIdx].pacW;
-          grwInv[foundIdx].vpv2      = extractJsonNum(body, "\"vpv2\"", objStart);
-          grwInv[foundIdx].vac       = extractJsonNum(body, "\"vac1\"", objStart);
-          grwInv[foundIdx].tempC     = extractJsonNum(body, "\"temperature\"", objStart);
-          String stStr               = extractJsonStr(body, "\"status\"", objStart);
-          grwInv[foundIdx].online    = (stStr == "1" || grwInv[foundIdx].pacW > 0);
-          String al                  = extractJsonStr(body, "\"alias\"", objStart);
-          String sn                  = extractJsonStr(body, "\"sn\"", objStart);
-          grwInv[foundIdx].sn        = sn;
-          grwInv[foundIdx].alias     = (al.length() > 0) ? al : (sn.length() > 0 ? sn : ("Growatt #" + String(foundIdx + 1)));
+          grwInv[foundIdx].eTodayKwh = extractJsonNum(body, "\"e_today\"", objStart);
+          grwInv[foundIdx].eTotalKwh = extractJsonNum(body, "\"e_total\"", objStart);
 
           foundIdx++;
-          pos = pacPos + 6;
+          pos = snPos + 12;
         }
       }
       http.end();
     }
   }
 
-   if (foundIdx > 0) {
-     grwInvCount = foundIdx;
-     grwCloudOk = true;
-     grwCloudMsg = "OK (" + String(foundIdx) + " may)";
-   } else {
-     grwCookie = "";
-     grwCloudOk = false;
-     grwCloudMsg = "Het phien, dang ket noi lai";
-   }
- }
+  if (foundIdx > 0) {
+    grwInvCount = foundIdx;
+    grwCloudOk = true;
+    grwCloudMsg = "OK (" + String(foundIdx) + " may)";
+  } else {
+    grwCloudOk = false;
+    grwCloudMsg = "Khong co thiet bi";
+  }
+}
  
 void connectWiFiModes() {
   WiFi.mode(WIFI_AP_STA);
