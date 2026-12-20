@@ -390,7 +390,7 @@ void fetchGrowattCloud() {
       }
       http.end();
     }
-  
+  }
   if (grwPlantCount == 0) { grwCookie = ""; grwCloudOk = false; grwCloudMsg = "Khong tim thay tram"; return; }
 
   int foundIdx = 0;
