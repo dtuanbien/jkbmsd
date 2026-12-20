@@ -381,8 +381,7 @@ void fetchGrowattCloud() {
   for (int p = 0; p < grwPlantCount && foundIdx < 2; p++) {
     if (http.begin(client, "https://" "openapi." "growatt.com" "/" "v1/device/list?plant_id=" + grwPlantIds[p])) {
       http.addHeader("token", cfg.grw_user);
-      int code = http.GET();
-      if (code == 200) {
+      if (http.GET() == 200) {
         String body = http.getString();
         int pos = 0;
         while (foundIdx < 2) {
@@ -397,38 +396,40 @@ void fetchGrowattCloud() {
           grwInv[foundIdx].sn     = sn;
           grwInv[foundIdx].alias  = (al.length() > 0) ? al : sn;
           grwInv[foundIdx].online = (st == 1);
-
-          HTTPClient http2;
-          http2.setTimeout(5000);
-          String dataUrl = "https://" "openapi." "growatt.com" "/" "v1/device/inverter/last_new_data?device_sn=" + sn;
-          if (http2.begin(client, dataUrl)) {
-            http2.addHeader("token", cfg.grw_user);
-            if (http2.GET() == 200) {
-              String dBody = http2.getString();
-              if (dBody.indexOf("\"pac\"") < 0) {
-                http2.end();
-                String tlxUrl = "https://" "openapi." "growatt.com" "/" "v1/device/tlx/tlx_last_data?device_sn=" + sn;
-                if (http2.begin(client, tlxUrl)) {
-                  http2.addHeader("token", cfg.grw_user);
-                  if (http2.GET() == 200) dBody = http2.getString();
-                }
-              }
-              grwInv[foundIdx].pacW      = extractJsonNum(dBody, "\"pac\"");
-              grwInv[foundIdx].vpv1      = extractJsonNum(dBody, "\"ppv\"");
-              if (grwInv[foundIdx].vpv1 <= 0) grwInv[foundIdx].vpv1 = grwInv[foundIdx].pacW;
-              grwInv[foundIdx].eTodayKwh = extractJsonNum(dBody, "\"eToday\"");
-              if (grwInv[foundIdx].eTodayKwh <= 0) grwInv[foundIdx].eTodayKwh = extractJsonNum(dBody, "\"eacToday\"");
-              grwInv[foundIdx].eTotalKwh = extractJsonNum(dBody, "\"eTotal\"");
-              if (grwInv[foundIdx].eTotalKwh <= 0) grwInv[foundIdx].eTotalKwh = extractJsonNum(dBody, "\"eacTotal\"");
-            }
-            http2.end();
-          }
-
           foundIdx++;
           pos = snPos + 12;
         }
       }
       http.end();
+    }
+  }
+
+  const char* paths[3] = {
+    "v1/device/min/min_last_data?device_sn=",
+    "v1/device/tlx/tlx_last_data?device_sn=",
+    "v1/device/inverter/last_new_data?device_sn="
+  };
+  for (int i = 0; i < foundIdx; i++) {
+    String dBody = "";
+    for (int m = 0; m < 3; m++) {
+      String url = "https://" "openapi." "growatt.com" "/" + String(paths[m]) + grwInv[i].sn;
+      if (http.begin(client, url)) {
+        http.addHeader("token", cfg.grw_user);
+        if (http.GET() == 200) {
+          String res = http.getString();
+          if (res.indexOf("\"pac\"") >= 0) { dBody = res; http.end(); break; }
+        }
+        http.end();
+      }
+    }
+    if (dBody.length() > 0) {
+      grwInv[i].pacW      = extractJsonNum(dBody, "\"pac\"");
+      grwInv[i].vpv1      = extractJsonNum(dBody, "\"ppv\"");
+      if (grwInv[i].vpv1 <= 0) grwInv[i].vpv1 = grwInv[i].pacW;
+      grwInv[i].eTodayKwh = extractJsonNum(dBody, "\"eToday\"");
+      if (grwInv[i].eTodayKwh <= 0) grwInv[i].eTodayKwh = extractJsonNum(dBody, "\"eacToday\"");
+      grwInv[i].eTotalKwh = extractJsonNum(dBody, "\"eTotal\"");
+      if (grwInv[i].eTotalKwh <= 0) grwInv[i].eTotalKwh = extractJsonNum(dBody, "\"eacTotal\"");
     }
   }
 
