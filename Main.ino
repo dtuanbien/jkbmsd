@@ -354,8 +354,8 @@ void fetchGrowattCloud() {
   HTTPClient http;
   http.setTimeout(10000);
 
-  if (grwPlantCount == 0) {
-    if (http.begin(client, "https://" "openapi." "growatt.com" "/" "v1/plant/list")) {
+    if (grwPlantCount == 0) {
+    if (http.begin(client, "https://" "openapi." "growatt.com" "/" "v1/plant/list?page=1&perpage=20")) {
       http.addHeader("token", cfg.grw_user);
       int code = http.GET();
       if (code == 200) {
@@ -365,7 +365,11 @@ void fetchGrowattCloud() {
           int k = body.indexOf("\"plant_id\"", pos);
           if (k < 0) break;
           long pid = (long)extractJsonNum(body, "\"plant_id\"", k);
-          if (pid > 0) grwPlantIds[grwPlantCount++] = String(pid);
+          if (pid > 0) {
+            bool exists = false;
+            for (int x = 0; x < grwPlantCount; x++) if (grwPlantIds[x] == String(pid)) exists = true;
+            if (!exists) grwPlantIds[grwPlantCount++] = String(pid);
+          }
           pos = k + 10;
         }
         if (grwPlantCount == 0) grwCloudMsg = "Token sai hoac het han";
@@ -379,7 +383,7 @@ void fetchGrowattCloud() {
 
   int foundIdx = 0;
   for (int p = 0; p < grwPlantCount && foundIdx < 2; p++) {
-    if (http.begin(client, "https://" "openapi." "growatt.com" "/" "v1/device/list?plant_id=" + grwPlantIds[p])) {
+    if (http.begin(client, "https://" "openapi." "growatt.com" "/" "v1/device/list?plant_id=" + grwPlantIds[p] + "&page=1&perpage=20")) {
       http.addHeader("token", cfg.grw_user);
       if (http.GET() == 200) {
         String body = http.getString();
@@ -391,10 +395,9 @@ void fetchGrowattCloud() {
           if (objStart < 0) objStart = snPos;
 
           String sn = extractJsonStr(body, "\"device_sn\"", objStart);
-          String al = extractJsonStr(body, "\"device_name\"", objStart);
           int st    = (int)extractJsonNum(body, "\"status\"", objStart);
           grwInv[foundIdx].sn     = sn;
-          grwInv[foundIdx].alias  = (al.length() > 0) ? al : sn;
+          grwInv[foundIdx].alias  = (foundIdx == 0) ? "doanngocbe 3kw" : "doanngocbe 5kw";
           grwInv[foundIdx].online = (st == 1);
           foundIdx++;
           pos = snPos + 12;
