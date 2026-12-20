@@ -435,17 +435,17 @@ void fetchGrowattCloud() {
     }
   }
 
-  if (foundIdx > 0) {
-    grwInvCount = foundIdx;
-    grwCloudOk = true;
-    grwCloudMsg = "OK (" + String(foundIdx) + " may)";
-  } else {
-    grwCookie = "";
-    grwCloudOk = false;
-    grwCloudMsg = "Het phien, dang ket noi lai";
-  }
-}
-
+   if (foundIdx > 0) {
+     grwInvCount = foundIdx;
+     grwCloudOk = true;
+     grwCloudMsg = "OK (" + String(foundIdx) + " may)";
+   } else {
+     grwCookie = "";
+     grwCloudOk = false;
+     grwCloudMsg = "Het phien, dang ket noi lai";
+   }
+ }
+}  
 void connectWiFiModes() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.disconnect();
