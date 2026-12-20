@@ -378,26 +378,28 @@ void fetchGrowattCloud() {
   
   
   if (grwCookie.length() == 0) { grwCloudOk = false; return; }
-
   if (grwPlantCount == 0) {
   if (http.begin(client, "https://" "server." "growatt.com" "/" "PlantListAPI.do")) {
       http.addHeader("Cookie", grwCookie);
-      int code = http.GET();
+      http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+      int code = http.POST("");
       if (code == 200) {
         String body = http.getString();
         int searchPos = 0;
         while (grwPlantCount < 4) {
           int idKey = body.indexOf("\"plantId\"", searchPos);
+          if (idKey < 0) idKey = body.indexOf("\"id\"", searchPos);
           if (idKey < 0) break;
-          long pidNum = (long)extractJsonNum(body, "\"plantId\"", idKey);
-          String pid = (pidNum > 0) ? String(pidNum) : extractJsonStr(body, "\"plantId\"", idKey);
-          if (pid.length() > 0) grwPlantIds[grwPlantCount++] = pid;
-          searchPos = idKey + 10;
+          long pidNum = (long)extractJsonNum(body, ":", idKey);
+          String pid = (pidNum > 0) ? String(pidNum) : extractJsonStr(body, ":", idKey);
+          if (pid.length() > 0 && pid != "0") grwPlantIds[grwPlantCount++] = pid;
+          searchPos = idKey + 6;
         }
       }
       http.end();
     }
   }
+
   if (grwPlantCount == 0) { grwCookie = ""; grwCloudOk = false; grwCloudMsg = "Khong tim thay tram"; return; }
 
   int foundIdx = 0;
