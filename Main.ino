@@ -358,13 +358,13 @@ void fetchGrowattCloud() {
   http.collectHeaders(headerKeys, 1);
 
     if (grwCookie.length() == 0) {
-    if (http.begin(client, "https://" "server." "growatt.com" "/newLoginAPI.do")) {
+    if (http.begin(client, "https://" "server-api." "growatt.com" "/newTwoLoginAPI.do")) {
       http.addHeader("Content-Type", "application/x-www-form-urlencoded");
-      String postData = "userName=" + cfg.grw_user + "&password=" + md5Growatt(cfg.grw_pass);
+      String postData = "userName=" + cfg.grw_user + "&password=" + md5Growatt(cfg.grw_pass) + "&phoneType=android&shinephoneVersion=8.1.3.0";
       int code = http.POST(postData);
       if (code == 200) {
         String body = http.getString();
-        if (body.indexOf("\"success\":true") >= 0 || body.indexOf("\"result\":1") >= 0) {
+        if (body.indexOf("\"result\":1") >= 0 || body.indexOf("\"success\":true") >= 0) {
           grwCookie = http.header("Set-Cookie");
         } else {
           grwCloudMsg = "Sai TK/MK ShinePhone";
@@ -374,12 +374,13 @@ void fetchGrowattCloud() {
       }
       http.end();
     }
+  }
   
   
   if (grwCookie.length() == 0) { grwCloudOk = false; return; }
 
   if (grwPlantCount == 0) {
-      if (http.begin(client, "https://" "server." "growatt.com" "/PlantListAPI.do")) {
+      if (http.begin(client, "https://" "server-api." "growatt.com" "/PlantListAPI.do")) {
       http.addHeader("Cookie", grwCookie);
       int code = http.GET();
       if (code == 200) {
@@ -400,7 +401,7 @@ void fetchGrowattCloud() {
 
   int foundIdx = 0;
   for (int p = 0; p < grwPlantCount && foundIdx < 2; p++) {
-    if (http.begin(client, "https://" "server." "growatt.com" "/panel/getDevicesByPlantList?currPage=1&plantId=" + grwPlantIds[p])) {
+   if (http.begin(client, "https://" "server-api." "growatt.com" "/panel/getDevicesByPlantList?currPage=1&plantId=" + grwPlantIds[p])) {
       http.addHeader("Cookie", grwCookie);
       int code = http.GET();
       if (code == 200) {
