@@ -313,7 +313,7 @@ String md5Growatt(String str) {
     if (hash[i] < 16) out += "0";
     out += String(hash[i], HEX);
   }
-  if (out.startsWith("0")) out.setCharAt(0, 'c');
+
   return out;
 }
 
