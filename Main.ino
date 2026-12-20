@@ -404,14 +404,16 @@ void fetchGrowattCloud() {
     }
   }
 
-  const char* paths[3] = {
+    const char* paths[5] = {
     "v1/device/min/min_last_data?device_sn=",
     "v1/device/tlx/tlx_last_data?device_sn=",
-    "v1/device/inverter/last_new_data?device_sn="
+    "v1/device/inverter/last_new_data?device_sn=",
+    "v1/device/inverter/data?device_sn=",
+    "v1/device/sph/sph_last_data?device_sn="
   };
   for (int i = 0; i < foundIdx; i++) {
     String dBody = "";
-    for (int m = 0; m < 3; m++) {
+    for (int m = 0; m < 5; m++) {
       String url = "https://" "openapi." "growatt.com" "/" + String(paths[m]) + grwInv[i].sn;
       if (http.begin(client, url)) {
         http.addHeader("token", cfg.grw_user);
@@ -423,13 +425,21 @@ void fetchGrowattCloud() {
       }
     }
     if (dBody.length() > 0) {
-      grwInv[i].pacW      = extractJsonNum(dBody, "\"pac\"");
-      grwInv[i].vpv1      = extractJsonNum(dBody, "\"ppv\"");
+      grwInv[i].pacW = extractJsonNum(dBody, "\"pac\"");
+      grwInv[i].vpv1 = extractJsonNum(dBody, "\"ppv\"");
       if (grwInv[i].vpv1 <= 0) grwInv[i].vpv1 = grwInv[i].pacW;
-      grwInv[i].eTodayKwh = extractJsonNum(dBody, "\"eToday\"");
-      if (grwInv[i].eTodayKwh <= 0) grwInv[i].eTodayKwh = extractJsonNum(dBody, "\"eacToday\"");
-      grwInv[i].eTotalKwh = extractJsonNum(dBody, "\"eTotal\"");
-      if (grwInv[i].eTotalKwh <= 0) grwInv[i].eTotalKwh = extractJsonNum(dBody, "\"eacTotal\"");
+
+      float dKwh = extractJsonNum(dBody, "\"e_today\"");
+      if (dKwh <= 0) dKwh = extractJsonNum(dBody, "\"eToday\"");
+      if (dKwh <= 0) dKwh = extractJsonNum(dBody, "\"eacToday\"");
+      if (dKwh <= 0) dKwh = extractJsonNum(dBody, "\"epvToday\"");
+      grwInv[i].eTodayKwh = dKwh;
+
+      float tKwh = extractJsonNum(dBody, "\"e_total\"");
+      if (tKwh <= 0) tKwh = extractJsonNum(dBody, "\"eTotal\"");
+      if (tKwh <= 0) tKwh = extractJsonNum(dBody, "\"eacTotal\"");
+      if (tKwh <= 0) tKwh = extractJsonNum(dBody, "\"epvTotal\"");
+      grwInv[i].eTotalKwh = tKwh;
     }
   }
 
