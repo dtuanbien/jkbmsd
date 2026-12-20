@@ -350,10 +350,11 @@ void fetchGrowattCloud() {
   client.setInsecure();
   HTTPClient http;
   http.setTimeout(6000);
+  http.setUserAgent("Mozilla/5.0")
   const char* headerKeys[] = {"Set-Cookie"};
   http.collectHeaders(headerKeys, 1);
 
-  if (grwCookie.length() == 0) {
+    if (http.begin(client, "https://" "server." "growatt.com" "/login")) {
     if (http.begin(client, "https://growatt.com")) {
       http.addHeader("Content-Type", "application/x-www-form-urlencoded");
       String postData = "account=" + cfg.grw_user + "&password=" + md5Growatt(cfg.grw_pass) + "&validateCode=";
@@ -374,7 +375,7 @@ void fetchGrowattCloud() {
   if (grwCookie.length() == 0) { grwCloudOk = false; return; }
 
   if (grwPlantCount == 0) {
-    if (http.begin(client, "https://growatt.com")) {
+      if (http.begin(client, "https://" "server." "growatt.com" "/index/getPlantListTitle")) {
       http.addHeader("Cookie", grwCookie);
       int code = http.GET();
       if (code == 200) {
@@ -395,7 +396,7 @@ void fetchGrowattCloud() {
 
   int foundIdx = 0;
   for (int p = 0; p < grwPlantCount && foundIdx < 2; p++) {
-    if (http.begin(client, "https://growatt.com" + grwPlantIds[p])) {
+    if (http.begin(client, "https://" "server." "growatt.com" "/panel/getDevicesByPlantList?currPage=1&plantId=" + grwPlantIds[p])) {
       http.addHeader("Cookie", grwCookie);
       int code = http.GET();
       if (code == 200) {
