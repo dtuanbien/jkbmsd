@@ -101,6 +101,8 @@ uint32_t bmsFrameCount = 0;
 float weatherTempC = NAN;
 bool weatherOk = false;
 unsigned long lastWeatherMs = 0;
+bool ntpConfigured = false;
+unsigned long lastWifiRetryMs = 0;
 
 uint32_t canTxCount = 0;
 uint32_t canErrCount = 0;
@@ -138,7 +140,6 @@ void initDefaultConfig() {
   cfg.dis1_en = 1; cfg.dis1_sh = 17; cfg.dis1_sm = 30; cfg.dis1_eh = 22; cfg.dis1_em = 0; cfg.dis1_w = 1500;
   cfg.dis2_en = 1; cfg.dis2_sh = 22; cfg.dis2_sm = 0;  cfg.dis2_eh = 6;  cfg.dis2_em = 0; cfg.dis2_w = 500;
   cfg.grw_harv_en = 0; cfg.grw_exp_w = 400; cfg.ac_en_reg = 0x3050; cfg.ac_cur_reg = 0x3051;
-  
 }
 
 void loadConfig() {
@@ -184,6 +185,17 @@ void loadConfig() {
   kwhLoad = prefs.getFloat("k_load", 0.0f);
   lastDay = prefs.getInt("k_day", -1);
   prefs.end();
+
+  // Neu da sua DEFAULT_PASS that ma NVS van con placeholder thi tu dong cap nhat
+  String defPassStr = String(DEFAULT_PASS);
+  if (defPassStr != "YOUR_PASS_TUAN_BIEN" && defPassStr.length() > 0 && cfg.wifi_pass == "YOUR_PASS_TUAN_BIEN") {
+    cfg.wifi_ssid = DEFAULT_SSID;
+    cfg.wifi_pass = DEFAULT_PASS;
+    prefs.begin("senergy_cfg", false);
+    prefs.putString("ssid", cfg.wifi_ssid);
+    prefs.putString("pass", cfg.wifi_pass);
+    prefs.end();
+  }
 }
 
 void saveConfig() {
@@ -273,20 +285,55 @@ void fetchWeatherTemp() {
   }
 }
 
+void startStaConnect() {
+  String ssid = cfg.wifi_ssid;
+  ssid.trim();
+  if (ssid.length() == 0) return;
+
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  if (cfg.wifi_pass.length() > 0 && cfg.wifi_pass != "YOUR_PASS_TUAN_BIEN") {
+    WiFi.begin(ssid.c_str(), cfg.wifi_pass.c_str());
+  } else {
+    WiFi.begin(ssid.c_str());
+  }
+  lastWifiRetryMs = millis();
+}
+
 void connectWiFiModes() {
   WiFi.mode(WIFI_AP_STA);
-  WiFi.disconnect();
-  delay(100);
+  delay(80);
   startSoftApIfConfigured();
-  if (cfg.wifi_ssid.length() > 0) {
-    WiFi.begin(cfg.wifi_ssid.c_str(), cfg.wifi_pass.c_str());
-    unsigned long tStart = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - tStart < 12000) {
-      delay(300);
-    }
+  startStaConnect();
+
+  unsigned long tStart = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - tStart < 6000) {
+    server.handleClient();
+    delay(200);
   }
-  configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
-  fetchWeatherTemp();
+
+  if (WiFi.status() == WL_CONNECTED && !ntpConfigured) {
+    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+    ntpConfigured = true;
+    fetchWeatherTemp();
+  }
+}
+
+void maintainWiFiSta() {
+  if (otaUploading) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!ntpConfigured) {
+      configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+      ntpConfigured = true;
+    }
+    return;
+  }
+  unsigned long now = millis();
+  if (now - lastWifiRetryMs >= 15000) {
+    WiFi.disconnect();
+    delay(50);
+    startStaConnect();
+  }
 }
 
 String formatHexBytes(const uint8_t* buf, size_t len) {
@@ -722,7 +769,6 @@ unsigned long lastAutoExportMs = 0;
 int getPvGridExportWatts() {
   if (cfg.grid_export_w <= 0 || invPvEffW <= 1.0f) return 0;
 
-
   int reserveBatW = (bmsOk && batSoc >= 98.0f) ? 20 : 250;
   int cleanSurplusW = (int)invPvEffW - (int)invLoadW - reserveBatW;
 
@@ -776,7 +822,6 @@ void syncGrowattSurplusHarvest() {
   }
 }
 
-
 void sendPylonCanFrames() {
   if (!canOk) return;
 
@@ -820,7 +865,6 @@ void sendPylonCanFrames() {
   msg356.data[2] = i10 & 0xFF;  msg356.data[3] = (i10 >> 8) & 0xFF;
   msg356.data[4] = t10 & 0xFF;  msg356.data[5] = (t10 >> 8) & 0xFF;
 
-  // Bao so luong module (6 pack x 50Ah = 300Ah) va ma Pylontech
   twai_message_t msg359 = {};
   msg359.identifier = 0x359;
   msg359.data_length_code = 8;
@@ -835,19 +879,16 @@ void sendPylonCanFrames() {
   if (disLimitA > 0.05f && mosDischarge) flags35C |= 0x40;
   msg35C.data[0] = flags35C;
 
-  // Ten hang PYLON
   twai_message_t msg35E = {};
   msg35E.identifier = 0x35E;
   msg35E.data_length_code = 8;
   memcpy(msg35E.data, "PYLON   ", 8);
 
-  // Phien ban Pylontech chuan
   twai_message_t msg35F = {};
   msg35F.identifier = 0x35F;
   msg35F.data_length_code = 8;
   msg35F.data[2] = 0x02;
 
-  // Dung luong luu tru thuc te 280Ah qua khung 0x379
   uint16_t capAh = 280;
   twai_message_t msg379 = {};
   msg379.identifier = 0x379;
@@ -1013,10 +1054,10 @@ String buildHtmlPage() {
   h += "<div class='diag-box' id='diagWrite'>Kết quả ghi: Chưa ghi thanh ghi</div>";
   h += "<div class='form-row'><div><label>Địa chỉ dò (Hex)</label><input id='inScanAddr' value='0x1300'></div><div><label>Số thanh ghi (8..64)</label><input id='inScanCnt' type='number' value='32'></div></div>";
   h += "<div class='form-row'><div><label>Thanh ghi PV (Hex)</label><input id='inPvReg' value='0x1300'></div><div><label>Hệ số PV</label><input id='inPvScaleDiag' type='text' value='0.1'></div></div>";
-  h += "<div class='form-row'><div><label>Lệnh đọc PV</label><select id='inPvFunc'><option value='3'>0x03 - Holding</option><option value='4'>0x04 - Input</option></select></div><div><label>Trạng thái PV</label><input type='text' value='Chỉ đọc thanh ghi PV' readonly></div></div>";
+  h += "<div class='form-row'><div><label>Lệnh đọc PV</label><select id='inPvFunc'><option value='3'>0x03 - Holding</option><option value='4'>0x04 - Input</option></select></div><div><label>Trạng thái PV</label><input id='inPvStatus' type='text' value='Chỉ đọc thanh ghi PV' readonly></div></div>";
   h += "<button class='btn sec' onclick='triggerScan()'>Dò dải thanh ghi</button>";
   h += "<div class='form-row' style='margin-top:12px'><div><label>Địa chỉ ghi (Hex)</label><input id='inWrAddr' value='0x2000'></div><div><label>Giá trị ghi (nhiều số cách dấu phẩy cho 0x10)</label><input id='inWrVal' value='0'></div></div>";
-  h += "<div class='form-row'><div><label>Kiểu lệnh ghi</label><select id='inWrFunc'><option value='06'>0x06 - Ghi 1 thanh ghi</option><option value='10'>0x10 - Ghi nhiều thanh ghi</option></select></div><div><label>Modbus ID</label><input type='text' value='1' readonly></div></div>";
+  h += "<div class='form-row'><div><label>Kiểu lệnh ghi</label><select id='inWrFunc'><option value='06'>0x06 - Ghi 1 thanh ghi</option><option value='10'>0x10 - Ghi nhiều thanh ghi</option></select></div><div><label>Modbus ID</label><input id='inMbId' type='text' value='1' readonly></div></div>";
   h += "<button class='btn wrn' onclick='triggerWrite()'>Ghi thanh ghi Senergy</button></div>";
 
   h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi &amp; Thông số</b>";
@@ -1052,7 +1093,6 @@ String buildHtmlPage() {
   h += "</div>";
   h += "<div style='display:flex;justify-content:space-between;align-items:center;background:#131c2e;border:1px solid #1f2d47;border-radius:10px;padding:7px 10px;margin-bottom:8px;font-size:12px'><span style='color:var(--muted)'>Sạc AC đang hứng:</span><b id='grwAcLive' style='color:#34d399'>0 A (0 W)</b></div>";
   h += "<div class='form-row' style='margin-bottom:0'><div><label>Reg Bật Sạc AC</label><input id='inAcEnReg' value='0x3050'></div><div><label>Reg Dòng Sạc AC</label><input id='inAcCurReg' value='0x3051'></div></div></div>";
-
 
   h += "<button class='btn' onclick='saveSettings()'>Lưu &amp; Gửi xuống thiết bị</button></div>";
 
@@ -1131,6 +1171,7 @@ String buildHtmlPage() {
   h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300 (R0..R15): '+rw.join(' | ');";
   h += "document.getElementById('diagScan').innerText='Kết quả dò thanh ghi: '+d.scanRes;";
   h += "document.getElementById('diagWrite').innerText='Kết quả ghi: '+d.writeRes;";
+  h += "document.getElementById('inMbId').value=d.mbId;";
   h += "if(!cfgLoaded){document.getElementById('grwHarvEn').checked=(d.cfg.grwHarvEn==1);document.getElementById('grwExpW').value=d.cfg.grwExpW;document.getElementById('inAcEnReg').value=d.cfg.acEnRegHex;document.getElementById('inAcCurReg').value=d.cfg.acCurRegHex;renderGrwUI();}";
   h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('inPvFunc').value=d.cfg.pvFunc;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('d1En').checked=(d.cfg.d1En==1);document.getElementById('d1St').value=d.cfg.d1St;document.getElementById('d1Et').value=d.cfg.d1Et;document.getElementById('d1W').value=d.cfg.d1W;document.getElementById('d2En').checked=(d.cfg.d2En==1);document.getElementById('d2St').value=d.cfg.d2St;document.getElementById('d2Et').value=d.cfg.d2Et;document.getElementById('d2W').value=d.cfg.d2W;renderExpUI();cfgLoaded=true;}";
   h += "}};x.open('GET','/api/status',true);x.send();}";
@@ -1238,7 +1279,7 @@ void handleUpdateUpload() {
 void handleStatus() {
   struct tm timeinfo;
   char timeStr[16] = "--:--:--";
-  bool ntpOk = getLocalTime(&timeinfo, 5);
+  bool ntpOk = (WiFi.status() == WL_CONNECTED) && getLocalTime(&timeinfo, 5);
   if (ntpOk) {
     strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &timeinfo);
   }
@@ -1254,6 +1295,8 @@ void handleStatus() {
   String safeApSsid = cfg.ap_ssid; safeApSsid.replace("\"", "'");
   String safeApPass = cfg.ap_pass; safeApPass.replace("\"", "'");
   String safeRawTxRx = lastRawRxHex; safeRawTxRx.replace("\"", "'");
+  String staIpStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "0.0.0.0";
+  int rssiVal = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
 
   String json = "{";
   json += "\"time\":\"" + String(timeStr) + "\",";
@@ -1264,8 +1307,8 @@ void handleStatus() {
   json += "\"apSsid\":\"" + safeApSsid + "\",";
   json += "\"apIp\":\"" + WiFi.softAPIP().toString() + "\",";
   json += "\"wifiSsid\":\"" + safeSsid + "\",";
-  json += "\"wifiIp\":\"" + WiFi.localIP().toString() + "\",";
-  json += "\"wifiRssi\":" + String(WiFi.RSSI()) + ",";
+  json += "\"wifiIp\":\"" + staIpStr + "\",";
+  json += "\"wifiRssi\":" + String(rssiVal) + ",";
   json += "\"pvW\":" + String(invPvEffW, 1) + ",";
   json += "\"pvRawW\":" + String(invPvRawW, 1) + ",";
   json += "\"gridW\":" + String(invGridW, 1) + ",";
@@ -1322,7 +1365,7 @@ void handleStatus() {
   json += "\"iPv\":" + String(cfg.idx_pv) + ",\"sPv\":" + String(cfg.scale_pv, 3) + ",";
   json += "\"gridExpW\":" + String(cfg.grid_export_w) + ",";
   json += "\"maxChg\":" + String(cfg.max_charge_a, 1) + ",\"maxDis\":" + String(cfg.max_discharge_a, 1);
-    char schBuf[160];
+  char schBuf[160];
   snprintf(schBuf, sizeof(schBuf),
            ",\"d1En\":%d,\"d1St\":\"%02d:%02d\",\"d1Et\":\"%02d:%02d\",\"d1W\":%d,\"d2En\":%d,\"d2St\":\"%02d:%02d\",\"d2Et\":\"%02d:%02d\",\"d2W\":%d",
            cfg.dis1_en, cfg.dis1_sh, cfg.dis1_sm, cfg.dis1_eh, cfg.dis1_em, cfg.dis1_w,
@@ -1331,8 +1374,6 @@ void handleStatus() {
   json += ",\"grwHarvEn\":" + String(cfg.grw_harv_en) + ",\"grwExpW\":" + String(cfg.grw_exp_w);
   json += ",\"acEnRegHex\":\"0x" + String(cfg.ac_en_reg, HEX) + "\",\"acCurRegHex\":\"0x" + String(cfg.ac_cur_reg, HEX) + "\"";
   json += ",\"acChgA\":" + String(activeAcChgA) + ",\"acChgW\":" + String((int)round(activeAcChgA * ((bmsOk && batVoltage > 18.0f) ? batVoltage : 26.0f)));
-
-
   json += "}}";
 
   server.send(200, "application/json", json);
@@ -1472,6 +1513,7 @@ void handleSave() {
   server.send(200, "text/plain", "SAVED");
   if (wifiChanged) {
     delay(300);
+    ntpConfigured = false;
     connectWiFiModes();
   }
 }
@@ -1509,6 +1551,7 @@ void loop() {
   if (!otaUploading) {
     ArduinoOTA.handle();
     parseJkBms();
+    maintainWiFiSta();
   }
 
   unsigned long now = millis();
@@ -1523,7 +1566,7 @@ void loop() {
     sendPylonCanFrames();
   }
 
-  if (!otaUploading && (now - lastWeatherMs >= 600000 || lastWeatherMs == 0)) {
+  if (!otaUploading && WiFi.status() == WL_CONNECTED && (now - lastWeatherMs >= 600000 || lastWeatherMs == 0)) {
     lastWeatherMs = now;
     fetchWeatherTemp();
   }
@@ -1533,7 +1576,7 @@ void loop() {
     lastEnergyMs = now;
 
     struct tm timeinfo;
-    if (getLocalTime(&timeinfo, 5)) {
+    if (WiFi.status() == WL_CONNECTED && getLocalTime(&timeinfo, 5)) {
       if (lastDay != -1 && lastDay != timeinfo.tm_mday) {
         kwhPv = kwhChg = kwhDis = kwhBuy = kwhSell = kwhLoad = 0.0f;
       }
@@ -1551,8 +1594,7 @@ void loop() {
       if (batW > 0) kwhChg += (batW / 1000.0f) * hours;
       else if (batW < 0) kwhDis += (-batW / 1000.0f) * hours;
     }
-      static unsigned long lastEnergySaveMs = 0;
-      if (now - lastEnergySaveMs >= 900000) {
+    if (now - lastEnergySaveMs >= 900000) {
       lastEnergySaveMs = now;
       prefs.begin("senergy_cfg", false);
       prefs.putFloat("k_pv", kwhPv); prefs.putFloat("k_chg", kwhChg);
