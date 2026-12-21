@@ -2,7 +2,6 @@
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <Preferences.h>
-#include <nvs_flash.h>
 #include <ArduinoOTA.h>
 #include <Update.h>
 #include <HardwareSerial.h>
@@ -1041,13 +1040,31 @@ String buildHtmlPage() {
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='400' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>400W</b></label>";
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='500' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>500W</b></label>";
   h += "</div></div>";
+  h += "<div style='background:#0b1220;border:1px solid var(--border);border-radius:14px;padding:10px;margin-bottom:10px'>";
+  h += "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'>";
+  h += "<label style='display:flex;align-items:center;gap:8px;color:#fbbf24;font-weight:700;margin:0;cursor:pointer'><input id='grwHarvEn' type='checkbox' onchange='renderGrwUI()' style='width:18px;height:18px;accent-color:#f59e0b'>Hứng PV dư Growatt sạc AC</label>";
+  h += "<span id='grwHarvBadge' style='font-size:12px;font-weight:700;color:#94a3b8'>Tắt</span></div>";
+  h += "<input type='hidden' id='grwExpW' value='400'>";
+  h += "<div style='display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px'>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='grwcb' value='300' onchange='onGrwCb(this)' style='width:18px;height:18px;accent-color:#f59e0b'><b style='font-size:12px;color:#eef3fb'>300W</b></label>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='grwcb' value='400' onchange='onGrwCb(this)' style='width:18px;height:18px;accent-color:#f59e0b'><b style='font-size:12px;color:#eef3fb'>400W</b></label>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='grwcb' value='500' onchange='onGrwCb(this)' style='width:18px;height:18px;accent-color:#f59e0b'><b style='font-size:12px;color:#eef3fb'>500W</b></label>";
+  h += "</div>";
+  h += "<div style='display:flex;justify-content:space-between;align-items:center;background:#131c2e;border:1px solid #1f2d47;border-radius:10px;padding:7px 10px;margin-bottom:8px;font-size:12px'><span style='color:var(--muted)'>Sạc AC đang hứng:</span><b id='grwAcLive' style='color:#34d399'>0 A (0 W)</b></div>";
+  h += "<div class='form-row' style='margin-bottom:0'><div><label>Reg Bật Sạc AC</label><input id='inAcEnReg' value='0x3050'></div><div><label>Reg Dòng Sạc AC</label><input id='inAcCurReg' value='0x3051'></div></div></div>";
+
+
   h += "<button class='btn' onclick='saveSettings()'>Lưu &amp; Gửi xuống thiết bị</button></div>";
+
   h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-diag'>Thông tin</a><a href='#sec-cfg'>Thiết lập</a><a href='/update' class='ota-link'>OTA (.bin)</a></div>";
+
   h += "<script>";
   h += "var cfgLoaded=false;";
   h += "function normNum(v){return String(v||'').replace(',','.').trim();}";
   h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('.expcb');for(var i=0;i<cs.length;i++){var on=(parseInt(cs[i].value)===cur);cs[i].checked=on;cs[i].parentElement.style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].parentElement.style.background=on?'rgba(37,99,235,0.22)':'transparent';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
   h += "function onExpCb(el){document.getElementById('gridExpW').value=el.checked?el.value:0;renderExpUI();}";
+  h += "function renderGrwUI(){var en=document.getElementById('grwHarvEn').checked;var cur=parseInt(document.getElementById('grwExpW').value)||400;var cs=document.querySelectorAll('.grwcb');for(var i=0;i<cs.length;i++){var on=(parseInt(cs[i].value)===cur);cs[i].checked=on;cs[i].parentElement.style.borderColor=(en&&on)?'#f59e0b':'#1f2d47';cs[i].parentElement.style.background=(en&&on)?'rgba(245,158,11,0.2)':'transparent';}var b=document.getElementById('grwHarvBadge');b.innerText=en?('Đẩy '+cur+'W'):'Tắt';b.style.color=en?'#fbbf24':'#94a3b8';}";
+  h += "function onGrwCb(el){if(el.checked)document.getElementById('grwExpW').value=el.value;renderGrwUI();}";
 
   h += "function renderBars(soc,ok){var n=ok?Math.round(soc/10):0,s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
   h += "function updateFlows(d){";
@@ -1092,6 +1109,7 @@ String buildHtmlPage() {
   h += "document.getElementById('bBatTemp').innerText=d.bmsOk?('Pin: '+d.batTemp.toFixed(1)+'C'):'Pin: --C';";
   h += "document.getElementById('bDisCap').innerText='Xa CAN: '+d.effDisA.toFixed(1)+'A';";
   h += "document.getElementById('bExport').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
+  h += "document.getElementById('grwAcLive').innerText=d.acChgA+' A ('+d.acChgW+' W)';";
   h += "document.getElementById('curDisA').value=d.effDisA.toFixed(1)+' A ('+d.allowedW+'W)';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
@@ -1113,12 +1131,14 @@ String buildHtmlPage() {
   h += "var rw=[];for(var j=0;j<d.raw.length;j++)rw.push('R'+j+'='+d.raw[j]);document.getElementById('diagRaw').innerText='Raw 0x1300 (R0..R15): '+rw.join(' | ');";
   h += "document.getElementById('diagScan').innerText='Kết quả dò thanh ghi: '+d.scanRes;";
   h += "document.getElementById('diagWrite').innerText='Kết quả ghi: '+d.writeRes;";
-  h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid||'';document.getElementById('ssid').value=d.cfg.ssid||'';document.getElementById('ip').value=d.cfg.ip||'';document.getElementById('gw').value=d.cfg.gw||'';document.getElementById('sn').value=d.cfg.sn||'';cfgLoaded=true;}";
+  h += "if(!cfgLoaded){document.getElementById('grwHarvEn').checked=(d.cfg.grwHarvEn==1);document.getElementById('grwExpW').value=d.cfg.grwExpW;document.getElementById('inAcEnReg').value=d.cfg.acEnRegHex;document.getElementById('inAcCurReg').value=d.cfg.acCurRegHex;renderGrwUI();}";
+  h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('inPvFunc').value=d.cfg.pvFunc;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('d1En').checked=(d.cfg.d1En==1);document.getElementById('d1St').value=d.cfg.d1St;document.getElementById('d1Et').value=d.cfg.d1Et;document.getElementById('d1W').value=d.cfg.d1W;document.getElementById('d2En').checked=(d.cfg.d2En==1);document.getElementById('d2St').value=d.cfg.d2St;document.getElementById('d2Et').value=d.cfg.d2Et;document.getElementById('d2W').value=d.cfg.d2W;renderExpUI();cfgLoaded=true;}";
   h += "}};x.open('GET','/api/status',true);x.send();}";
   h += "function triggerScan(){var a=encodeURIComponent(document.getElementById('inScanAddr').value);var c=document.getElementById('inScanCnt').value;var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/scan?addr='+a+'&cnt='+c,true);x.send();}";
   h += "function triggerWrite(){var a=encodeURIComponent(document.getElementById('inWrAddr').value);var v=encodeURIComponent(document.getElementById('inWrVal').value);var f=encodeURIComponent(document.getElementById('inWrFunc').value);var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/write?addr='+a+'&val='+v+'&func='+f,true);x.send();}";
   h += "function saveSettings(){var pvRegVal=document.getElementById('inPvReg').value;var pvScDiag=normNum(document.getElementById('inPvScaleDiag').value);var pvFnVal=document.getElementById('inPvFunc').value;";
   h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&sPv='+encodeURIComponent(pvScDiag)+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&d1En='+(document.getElementById('d1En').checked?1:0)+'&d1St='+encodeURIComponent(document.getElementById('d1St').value)+'&d1Et='+encodeURIComponent(document.getElementById('d1Et').value)+'&d1W='+document.getElementById('d1W').value+'&d2En='+(document.getElementById('d2En').checked?1:0)+'&d2St='+encodeURIComponent(document.getElementById('d2St').value)+'&d2Et='+encodeURIComponent(document.getElementById('d2Et').value)+'&d2W='+document.getElementById('d2W').value;";
+  h += "u+='&grwHarvEn='+(document.getElementById('grwHarvEn').checked?1:0)+'&grwExpW='+document.getElementById('grwExpW').value+'&acEnReg='+encodeURIComponent(document.getElementById('inAcEnReg').value)+'&acCurReg='+encodeURIComponent(document.getElementById('inAcCurReg').value);";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');cfgLoaded=false;fetchData();};x.open('GET',u,true);x.send();}";
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
@@ -1458,8 +1478,6 @@ void handleSave() {
 
 void setup() {
   Serial.begin(115200);
-  nvs_flash_erase();
-  nvs_flash_init();
   loadConfig();
 
   SerialInv.begin(9600, SERIAL_8N1, RS485_RX, RS485_TX);
