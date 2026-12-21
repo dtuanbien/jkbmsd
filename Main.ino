@@ -11,7 +11,7 @@
 
 // Sua YOUR_PASS_TUAN_BIEN thanh mat khau that cua Wi-Fi TUAN BIEN
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "76767676";
+const char* DEFAULT_PASS = "YOUR_PASS_TUAN_BIEN";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
@@ -59,14 +59,8 @@ struct SystemConfig {
   uint8_t dis2_en;
   uint8_t dis2_sh, dis2_sm, dis2_eh, dis2_em;
   int dis2_w;
-  uint8_t grw_harv_en;
-  int grw_exp_w;
-  uint16_t ac_en_reg;
-  uint16_t ac_cur_reg;
-
 } cfg;
-int activeAcChgA = 0;
-unsigned long lastGrwHarvMs = 0;
+
 uint16_t rawRegs[64] = {0};
 uint16_t lastScan03[64] = {0};
 uint16_t lastScan04[64] = {0};
@@ -139,7 +133,6 @@ void initDefaultConfig() {
   cfg.grid_export_w = 0;
   cfg.dis1_en = 1; cfg.dis1_sh = 17; cfg.dis1_sm = 30; cfg.dis1_eh = 22; cfg.dis1_em = 0; cfg.dis1_w = 1500;
   cfg.dis2_en = 1; cfg.dis2_sh = 22; cfg.dis2_sm = 0;  cfg.dis2_eh = 6;  cfg.dis2_em = 0; cfg.dis2_w = 500;
-  cfg.grw_harv_en = 0; cfg.grw_exp_w = 400; cfg.ac_en_reg = 0x3050; cfg.ac_cur_reg = 0x3051;
 }
 
 void loadConfig() {
@@ -172,10 +165,6 @@ void loadConfig() {
   cfg.dis2_sh = prefs.getUChar("d2_sh", 22); cfg.dis2_sm = prefs.getUChar("d2_sm", 0);
   cfg.dis2_eh = prefs.getUChar("d2_eh", 6);  cfg.dis2_em = prefs.getUChar("d2_em", 0);
   cfg.dis2_w  = prefs.getInt("d2_w", 500);
-  cfg.grw_harv_en = prefs.getUChar("grw_en", 0);
-  cfg.grw_exp_w   = prefs.getInt("grw_exp", 400);
-  cfg.ac_en_reg   = prefs.getUShort("ac_en_r", 0x3050);
-  cfg.ac_cur_reg  = prefs.getUShort("ac_cu_r", 0x3051);
 
   kwhPv = prefs.getFloat("k_pv", 0.0f);
   kwhChg = prefs.getFloat("k_chg", 0.0f);
@@ -186,7 +175,6 @@ void loadConfig() {
   lastDay = prefs.getInt("k_day", -1);
   prefs.end();
 
-  // Neu da sua DEFAULT_PASS that ma NVS van con placeholder thi tu dong cap nhat
   String defPassStr = String(DEFAULT_PASS);
   if (defPassStr != "YOUR_PASS_TUAN_BIEN" && defPassStr.length() > 0 && cfg.wifi_pass == "YOUR_PASS_TUAN_BIEN") {
     cfg.wifi_ssid = DEFAULT_SSID;
@@ -227,11 +215,6 @@ void saveConfig() {
   prefs.putUChar("d2_sh", cfg.dis2_sh); prefs.putUChar("d2_sm", cfg.dis2_sm);
   prefs.putUChar("d2_eh", cfg.dis2_eh); prefs.putUChar("d2_em", cfg.dis2_em);
   prefs.putInt("d2_w", cfg.dis2_w);
-  prefs.putUChar("grw_en", cfg.grw_harv_en);
-  prefs.putInt("grw_exp", cfg.grw_exp_w);
-  prefs.putUShort("ac_en_r", cfg.ac_en_reg);
-  prefs.putUShort("ac_cu_r", cfg.ac_cur_reg);
-
   prefs.end();
 }
 
@@ -788,39 +771,6 @@ void syncSenergyExportRegister() {
     }
   }
 }
-void syncGrowattSurplusHarvest() {
-  if (millis() - lastGrwHarvMs < 3500) return;
-  lastGrwHarvMs = millis();
-
-  float vRef = (bmsOk && batVoltage > 18.0f) ? batVoltage : 26.0f;
-  int maxAcA = constrain((int)cfg.max_charge_a, 0, 30);
-
-  if (cfg.grw_harv_en == 0 || (bmsOk && batSoc >= 96.0f) || invGridW > 10.0f) {
-    if (activeAcChgA > 0) {
-      activeAcChgA = 0;
-      writeSingleRegister06(cfg.modbus_id, cfg.ac_cur_reg, 0);
-      writeSingleRegister06(cfg.modbus_id, cfg.ac_en_reg, 0);
-    }
-    return;
-  }
-
-  float curExportW = -invGridW;
-  int nextA = activeAcChgA;
-
-  if (curExportW >= (cfg.grw_exp_w - 15)) {
-    if (nextA < maxAcA) nextA += 1;
-  } else if (curExportW < (cfg.grw_exp_w - 35)) {
-    int dropA = max(1, (int)((cfg.grw_exp_w - curExportW) / vRef));
-    nextA = max(0, nextA - dropA);
-  }
-
-  if (nextA != activeAcChgA) {
-    if (activeAcChgA == 0 && nextA > 0) writeSingleRegister06(cfg.modbus_id, cfg.ac_en_reg, 1);
-    activeAcChgA = nextA;
-    writeSingleRegister06(cfg.modbus_id, cfg.ac_cur_reg, (uint16_t)(activeAcChgA * 10));
-    if (activeAcChgA == 0) writeSingleRegister06(cfg.modbus_id, cfg.ac_en_reg, 0);
-  }
-}
 
 void sendPylonCanFrames() {
   if (!canOk) return;
@@ -1081,18 +1031,6 @@ String buildHtmlPage() {
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='400' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>400W</b></label>";
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='500' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>500W</b></label>";
   h += "</div></div>";
-  h += "<div style='background:#0b1220;border:1px solid var(--border);border-radius:14px;padding:10px;margin-bottom:10px'>";
-  h += "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'>";
-  h += "<label style='display:flex;align-items:center;gap:8px;color:#fbbf24;font-weight:700;margin:0;cursor:pointer'><input id='grwHarvEn' type='checkbox' onchange='renderGrwUI()' style='width:18px;height:18px;accent-color:#f59e0b'>Hứng PV dư Growatt sạc AC</label>";
-  h += "<span id='grwHarvBadge' style='font-size:12px;font-weight:700;color:#94a3b8'>Tắt</span></div>";
-  h += "<input type='hidden' id='grwExpW' value='400'>";
-  h += "<div style='display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px'>";
-  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='grwcb' value='300' onchange='onGrwCb(this)' style='width:18px;height:18px;accent-color:#f59e0b'><b style='font-size:12px;color:#eef3fb'>300W</b></label>";
-  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='grwcb' value='400' onchange='onGrwCb(this)' style='width:18px;height:18px;accent-color:#f59e0b'><b style='font-size:12px;color:#eef3fb'>400W</b></label>";
-  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='grwcb' value='500' onchange='onGrwCb(this)' style='width:18px;height:18px;accent-color:#f59e0b'><b style='font-size:12px;color:#eef3fb'>500W</b></label>";
-  h += "</div>";
-  h += "<div style='display:flex;justify-content:space-between;align-items:center;background:#131c2e;border:1px solid #1f2d47;border-radius:10px;padding:7px 10px;margin-bottom:8px;font-size:12px'><span style='color:var(--muted)'>Sạc AC đang hứng:</span><b id='grwAcLive' style='color:#34d399'>0 A (0 W)</b></div>";
-  h += "<div class='form-row' style='margin-bottom:0'><div><label>Reg Bật Sạc AC</label><input id='inAcEnReg' value='0x3050'></div><div><label>Reg Dòng Sạc AC</label><input id='inAcCurReg' value='0x3051'></div></div></div>";
 
   h += "<button class='btn' onclick='saveSettings()'>Lưu &amp; Gửi xuống thiết bị</button></div>";
 
@@ -1103,8 +1041,6 @@ String buildHtmlPage() {
   h += "function normNum(v){return String(v||'').replace(',','.').trim();}";
   h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('.expcb');for(var i=0;i<cs.length;i++){var on=(parseInt(cs[i].value)===cur);cs[i].checked=on;cs[i].parentElement.style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].parentElement.style.background=on?'rgba(37,99,235,0.22)':'transparent';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
   h += "function onExpCb(el){document.getElementById('gridExpW').value=el.checked?el.value:0;renderExpUI();}";
-  h += "function renderGrwUI(){var en=document.getElementById('grwHarvEn').checked;var cur=parseInt(document.getElementById('grwExpW').value)||400;var cs=document.querySelectorAll('.grwcb');for(var i=0;i<cs.length;i++){var on=(parseInt(cs[i].value)===cur);cs[i].checked=on;cs[i].parentElement.style.borderColor=(en&&on)?'#f59e0b':'#1f2d47';cs[i].parentElement.style.background=(en&&on)?'rgba(245,158,11,0.2)':'transparent';}var b=document.getElementById('grwHarvBadge');b.innerText=en?('Đẩy '+cur+'W'):'Tắt';b.style.color=en?'#fbbf24':'#94a3b8';}";
-  h += "function onGrwCb(el){if(el.checked)document.getElementById('grwExpW').value=el.value;renderGrwUI();}";
 
   h += "function renderBars(soc,ok){var n=ok?Math.round(soc/10):0,s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
   h += "function updateFlows(d){";
@@ -1149,7 +1085,6 @@ String buildHtmlPage() {
   h += "document.getElementById('bBatTemp').innerText=d.bmsOk?('Pin: '+d.batTemp.toFixed(1)+'C'):'Pin: --C';";
   h += "document.getElementById('bDisCap').innerText='Xa CAN: '+d.effDisA.toFixed(1)+'A';";
   h += "document.getElementById('bExport').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
-  h += "document.getElementById('grwAcLive').innerText=d.acChgA+' A ('+d.acChgW+' W)';";
   h += "document.getElementById('curDisA').value=d.effDisA.toFixed(1)+' A ('+d.allowedW+'W)';";
   h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
@@ -1172,14 +1107,12 @@ String buildHtmlPage() {
   h += "document.getElementById('diagScan').innerText='Kết quả dò thanh ghi: '+d.scanRes;";
   h += "document.getElementById('diagWrite').innerText='Kết quả ghi: '+d.writeRes;";
   h += "document.getElementById('inMbId').value=d.mbId;";
-  h += "if(!cfgLoaded){document.getElementById('grwHarvEn').checked=(d.cfg.grwHarvEn==1);document.getElementById('grwExpW').value=d.cfg.grwExpW;document.getElementById('inAcEnReg').value=d.cfg.acEnRegHex;document.getElementById('inAcCurReg').value=d.cfg.acCurRegHex;renderGrwUI();}";
   h += "if(!cfgLoaded){document.getElementById('apSsid').value=d.cfg.apSsid;document.getElementById('apPass').value=d.cfg.apPass;document.getElementById('wfSsid').value=d.cfg.ssid;document.getElementById('wfPass').value=d.cfg.pass;document.getElementById('inPvReg').value=d.cfg.pvRegHex;document.getElementById('inPvScaleDiag').value=d.cfg.sPv;document.getElementById('inPvFunc').value=d.cfg.pvFunc;document.getElementById('gridExpW').value=d.cfg.gridExpW;document.getElementById('maxChg').value=d.cfg.maxChg;document.getElementById('d1En').checked=(d.cfg.d1En==1);document.getElementById('d1St').value=d.cfg.d1St;document.getElementById('d1Et').value=d.cfg.d1Et;document.getElementById('d1W').value=d.cfg.d1W;document.getElementById('d2En').checked=(d.cfg.d2En==1);document.getElementById('d2St').value=d.cfg.d2St;document.getElementById('d2Et').value=d.cfg.d2Et;document.getElementById('d2W').value=d.cfg.d2W;renderExpUI();cfgLoaded=true;}";
   h += "}};x.open('GET','/api/status',true);x.send();}";
   h += "function triggerScan(){var a=encodeURIComponent(document.getElementById('inScanAddr').value);var c=document.getElementById('inScanCnt').value;var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/scan?addr='+a+'&cnt='+c,true);x.send();}";
   h += "function triggerWrite(){var a=encodeURIComponent(document.getElementById('inWrAddr').value);var v=encodeURIComponent(document.getElementById('inWrVal').value);var f=encodeURIComponent(document.getElementById('inWrFunc').value);var x=new XMLHttpRequest();x.onload=function(){fetchData();};x.open('GET','/api/write?addr='+a+'&val='+v+'&func='+f,true);x.send();}";
   h += "function saveSettings(){var pvRegVal=document.getElementById('inPvReg').value;var pvScDiag=normNum(document.getElementById('inPvScaleDiag').value);var pvFnVal=document.getElementById('inPvFunc').value;";
   h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&sPv='+encodeURIComponent(pvScDiag)+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&d1En='+(document.getElementById('d1En').checked?1:0)+'&d1St='+encodeURIComponent(document.getElementById('d1St').value)+'&d1Et='+encodeURIComponent(document.getElementById('d1Et').value)+'&d1W='+document.getElementById('d1W').value+'&d2En='+(document.getElementById('d2En').checked?1:0)+'&d2St='+encodeURIComponent(document.getElementById('d2St').value)+'&d2Et='+encodeURIComponent(document.getElementById('d2Et').value)+'&d2W='+document.getElementById('d2W').value;";
-  h += "u+='&grwHarvEn='+(document.getElementById('grwHarvEn').checked?1:0)+'&grwExpW='+document.getElementById('grwExpW').value+'&acEnReg='+encodeURIComponent(document.getElementById('inAcEnReg').value)+'&acCurReg='+encodeURIComponent(document.getElementById('inAcCurReg').value);";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');cfgLoaded=false;fetchData();};x.open('GET',u,true);x.send();}";
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
@@ -1371,9 +1304,6 @@ void handleStatus() {
            cfg.dis1_en, cfg.dis1_sh, cfg.dis1_sm, cfg.dis1_eh, cfg.dis1_em, cfg.dis1_w,
            cfg.dis2_en, cfg.dis2_sh, cfg.dis2_sm, cfg.dis2_eh, cfg.dis2_em, cfg.dis2_w);
   json += String(schBuf);
-  json += ",\"grwHarvEn\":" + String(cfg.grw_harv_en) + ",\"grwExpW\":" + String(cfg.grw_exp_w);
-  json += ",\"acEnRegHex\":\"0x" + String(cfg.ac_en_reg, HEX) + "\",\"acCurRegHex\":\"0x" + String(cfg.ac_cur_reg, HEX) + "\"";
-  json += ",\"acChgA\":" + String(activeAcChgA) + ",\"acChgW\":" + String((int)round(activeAcChgA * ((bmsOk && batVoltage > 18.0f) ? batVoltage : 26.0f)));
   json += "}}";
 
   server.send(200, "application/json", json);
@@ -1493,15 +1423,6 @@ void handleSave() {
   if (server.hasArg("d2St")) sscanf(server.arg("d2St").c_str(), "%hhu:%hhu", &cfg.dis2_sh, &cfg.dis2_sm);
   if (server.hasArg("d2Et")) sscanf(server.arg("d2Et").c_str(), "%hhu:%hhu", &cfg.dis2_eh, &cfg.dis2_em);
   if (server.hasArg("d2W"))  cfg.dis2_w  = server.arg("d2W").toInt();
-  if (server.hasArg("grwHarvEn")) cfg.grw_harv_en = server.arg("grwHarvEn").toInt();
-  if (server.hasArg("grwExpW"))   cfg.grw_exp_w   = server.arg("grwExpW").toInt();
-  if (server.hasArg("acEnReg"))   cfg.ac_en_reg   = (uint16_t)strtol(server.arg("acEnReg").c_str(), NULL, 0);
-  if (server.hasArg("acCurReg"))  cfg.ac_cur_reg  = (uint16_t)strtol(server.arg("acCurReg").c_str(), NULL, 0);
-  if (cfg.grw_harv_en == 0 && activeAcChgA > 0) {
-    activeAcChgA = 0;
-    writeSingleRegister06(cfg.modbus_id, cfg.ac_cur_reg, 0);
-    writeSingleRegister06(cfg.modbus_id, cfg.ac_en_reg, 0);
-  }
 
   if (cfg.grid_export_w == 0) {
     lastSentExportW = 0;
@@ -1560,7 +1481,6 @@ void loop() {
     lastPoll = now;
     pollSenergy();
     syncSenergyExportRegister();
-    syncGrowattSurplusHarvest();
 
     requestJkBms();
     sendPylonCanFrames();
