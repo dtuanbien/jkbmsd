@@ -11,7 +11,7 @@
 
 // Sua YOUR_PASS_TUAN_BIEN thanh mat khau that cua Wi-Fi TUAN BIEN
 const char* DEFAULT_SSID = "TUAN BIEN";
-const char* DEFAULT_PASS = "YOUR_PASS_TUAN_BIEN";
+const char* DEFAULT_PASS = "76767676";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
