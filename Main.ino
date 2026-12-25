@@ -1151,7 +1151,99 @@ String buildHtmlPage() {
   h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&sPv='+encodeURIComponent(pvScDiag)+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&d1En='+(document.getElementById('d1En').checked?1:0)+'&d1St='+encodeURIComponent(document.getElementById('d1St').value)+'&d1Et='+encodeURIComponent(document.getElementById('d1Et').value)+'&d1W='+document.getElementById('d1W').value+'&d2En='+(document.getElementById('d2En').checked?1:0)+'&d2St='+encodeURIComponent(document.getElementById('d2St').value)+'&d2Et='+encodeURIComponent(document.getElementById('d2Et').value)+'&d2W='+document.getElementById('d2W').value;";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');cfgLoaded=false;fetchData();};x.open('GET',u,true);x.send();}";
   h += "setInterval(fetchData,2000);fetchData();";
-  h += "</script></body></html>";
+  h += "</script>";
+  h += R"rawliteral(
+<div style="background:#131c2e; border-radius:12px; padding:14px; margin:12px auto; max-width:480px; border:1px solid #26354f; font-family:Arial,sans-serif; color:#f1f5f9;">
+  <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #26354f; padding-bottom:8px; margin-bottom:10px;">
+    <b style="color:#38bdf8; font-size:15px;">GROWATT MIN 5000TL-X (DOC LAP)</b>
+    <span id="grw_badge" style="font-size:11px; padding:2px 8px; border-radius:10px; background:#0b111e; color:#94a3b8;">Dang ket noi...</span>
+  </div>
+  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+    <div style="background:#0b111e; padding:8px; border-radius:8px; text-align:center;">
+      <div id="grw_pv" style="font-size:18px; font-weight:bold; color:#fbbf24;">0 W</div>
+      <div style="font-size:11px; color:#94a3b8;">PV Growatt</div>
+    </div>
+    <div style="background:#0b111e; padding:8px; border-radius:8px; text-align:center;">
+      <div id="grw_ac" style="font-size:18px; font-weight:bold; color:#4ade80;">0 W</div>
+      <div style="font-size:11px; color:#94a3b8;">Hoa Luoi AC</div>
+    </div>
+    <div style="background:#0b111e; padding:8px; border-radius:8px; text-align:center;">
+      <div id="grw_today" style="font-size:16px; font-weight:bold; color:#4ade80;">0.0 kWh</div>
+      <div style="font-size:11px; color:#94a3b8;">Hom Nay (GRW)</div>
+    </div>
+    <div style="background:#0b111e; padding:8px; border-radius:8px; text-align:center;">
+      <div id="grw_total" style="font-size:16px; font-weight:bold; color:#fbbf24;">0.0 kWh</div>
+      <div style="font-size:11px; color:#94a3b8;">Tong San Luong</div>
+    </div>
+  </div>
+  <div style="font-size:13px; line-height:1.7; background:#0b111e; padding:8px 10px; border-radius:8px; margin-bottom:10px;">
+    <div style="display:flex; justify-content:space-between;"><span>PV1:</span><b id="grw_pv1">0 V | 0.0 A | 0 W</b></div>
+    <div style="display:flex; justify-content:space-between;"><span>PV2:</span><b id="grw_pv2">0 V | 0.0 A | 0 W</b></div>
+    <div style="display:flex; justify-content:space-between;"><span>AC / Nhiet do:</span><b id="grw_ac_t">0 V | 0 A | 0 C</b></div>
+  </div>
+  <div style="background:#0b111e; padding:10px; border-radius:8px; font-size:13px;">
+    <label style="display:flex; align-items:center; gap:8px; margin-bottom:8px; cursor:pointer;">
+      <input type="checkbox" id="grw_chkFull" onchange="grwSendCtrl()" style="width:18px; height:18px; accent-color:#22c55e;">
+      <b style="color:#4ade80;">Bat Hoa Luoi (Chay het CS PV)</b>
+    </label>
+    <label style="display:flex; align-items:center; gap:8px; margin-bottom:8px; cursor:pointer;">
+      <input type="checkbox" id="grw_chkMeter" onchange="grwSendCtrl()" style="width:18px; height:18px; accent-color:#22c55e;">
+      <span>Su dung Meter ngoai (Reg 122/123)</span>
+    </label>
+    <div id="grw_boxPct" style="display:flex; align-items:center; justify-content:space-between; margin-top:6px;">
+      <span>CS phat / du HL:</span>
+      <div style="display:flex; align-items:center; gap:5px;">
+        <input type="number" id="grw_inpPct" min="0" max="100" value="10" oninput="grwCalcW()" style="width:62px; padding:5px; text-align:center; background:#131c2e; color:#fff; border:1px solid #334155; border-radius:5px;">
+        <span>% <b id="grw_lblW" style="color:#fbbf24;">(500W)</b></span>
+        <button onclick="grwSendCtrl()" style="padding:5px 12px; background:#0284c7; color:#fff; border:none; border-radius:5px; font-weight:bold; cursor:pointer;">Luu</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  const GRW_URL = "http://192.168.1.15";
+  function grwCalcW() {
+    let p = Math.min(100, Math.max(0, parseInt(document.getElementById('grw_inpPct').value) || 0));
+    document.getElementById('grw_lblW').innerText = `(${p * 50}W)`;
+  }
+  function grwPoll() {
+    fetch(GRW_URL + '/json').then(r => r.json()).then(d => {
+      document.getElementById('grw_badge').innerText = d.status == 1 ? 'Online (Code 1)' : 'Cho nang (Code ' + d.status + ')';
+      document.getElementById('grw_badge').style.color = d.status == 1 ? '#4ade80' : '#fbbf24';
+      document.getElementById('grw_pv').innerText = d.pv_w + ' W';
+      document.getElementById('grw_ac').innerText = d.ac_w + ' W';
+      document.getElementById('grw_today').innerText = d.today_kwh + ' kWh';
+      document.getElementById('grw_total').innerText = d.total_kwh + ' kWh';
+      document.getElementById('grw_pv1').innerText = `${d.pv1_v} V | ${d.pv1_i} A | ${d.pv1_w} W`;
+      document.getElementById('grw_pv2').innerText = `${d.pv2_v} V | ${d.pv2_i} A | ${d.pv2_w} W`;
+      document.getElementById('grw_ac_t').innerText = `${d.grid_v} V | ${d.grid_i} A | ${d.temp} C`;
+      const isFull = (d.full_hl == 1);
+      document.getElementById('grw_chkFull').checked = isFull;
+      if (typeof d.use_meter !== 'undefined') document.getElementById('grw_chkMeter').checked = (d.use_meter == 1);
+      const box = document.getElementById('grw_boxPct');
+      box.style.opacity = isFull ? '0.4' : '1';
+      box.style.pointerEvents = isFull ? 'none' : 'auto';
+      if (document.activeElement.id !== 'grw_inpPct') {
+        document.getElementById('grw_inpPct').value = d.limit_pct;
+        grwCalcW();
+      }
+    }).catch(() => {
+      document.getElementById('grw_badge').innerText = 'Mat ket noi 1.15';
+      document.getElementById('grw_badge').style.color = '#f87171';
+    });
+  }
+  function grwSendCtrl() {
+    const full = document.getElementById('grw_chkFull').checked ? 1 : 0;
+    const meter = document.getElementById('grw_chkMeter').checked ? 1 : 0;
+    const lim = document.getElementById('grw_inpPct').value;
+    fetch(`${GRW_URL}/set?full=${full}&meter=${meter}&limit=${lim}`).then(() => grwPoll());
+  }
+  setInterval(grwPoll, 2500);
+  grwPoll();
+</script>
+)rawliteral";
+  h += "</body></html>";
+
   return h;
 }
 
@@ -1198,7 +1290,7 @@ String buildUpdatePage() {
   p += "if(e.lengthComputable){var pct=Math.round((e.loaded/e.total)*100);bar.style.width=pct+'%';st.innerText='Đang nạp: '+pct+'%';}";
   p += "};";
   p += "x.onload=function(){";
-  p += "if(x.status===200){bar.style.width='100%';st.color='#22c55e';st.innerText='Đang nạp: 100% · Đang khởi động lại...';setTimeout(function(){location.href='/';},4500);}";
+  p += "if(x.status===200){bar.style.width='100%';bar.innerText='100%';st.style.color='#10b981';var s=7;var t=setInterval(function(){st.innerText='Nap xong! Ve trang chinh sau '+s+'s...';if(--s<0){clearInterval(t);location.href='/';}},1000);}";
   p += "else{btn.disabled=false;btn.style.opacity='1';st.style.color='#f87171';st.innerText='Lỗi nạp OTA ('+x.status+')';}";
   p += "};";
   p += "x.onerror=function(){btn.disabled=false;btn.style.opacity='1';st.style.color='#f87171';st.innerText='Mất kết nối khi đang nạp!';};";
