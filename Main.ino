@@ -492,13 +492,15 @@ float getActiveDischargeAmps(int* outAllowedW = nullptr) {
   int allowW = 0;
 
   struct tm ti;
-  if (getLocalTime(&ti)) {
+  if (getLocalTime(&ti, 10)) {
     int nowM = ti.tm_hour * 60 + ti.tm_min;
     if (cfg.dis1_en && cfg.dis1_w > 0 && isInTimeWindow(nowM, cfg.dis1_sh * 60 + cfg.dis1_sm, cfg.dis1_eh * 60 + cfg.dis1_em)) {
       allowW = cfg.dis1_w;
     } else if (cfg.dis2_en && cfg.dis2_w > 0 && isInTimeWindow(nowM, cfg.dis2_sh * 60 + cfg.dis2_sm, cfg.dis2_eh * 60 + cfg.dis2_em)) {
       allowW = cfg.dis2_w;
     }
+  } else {
+    if (cfg.dis1_en && cfg.dis1_w > 0) allowW = cfg.dis1_w;
   }
 
   if (bmsOk && batSoc <= 15.0f) allowW = 0;
@@ -623,7 +625,7 @@ void decodeJkNewFrame(const uint8_t* f, size_t len) {
     batVoltage = sumCellV;
   }
 
-  if (len >= 134) {
+  if (len >= 138) {
     int32_t iMa = (int32_t)((uint32_t)f[118] | ((uint32_t)f[119] << 8) | ((uint32_t)f[120] << 16) | ((uint32_t)f[121] << 24));
     if (abs(iMa) < 300000) {
       batCurrent = sanitizeBmsCurrent(iMa / 1000.0f);
@@ -633,7 +635,13 @@ void decodeJkNewFrame(const uint8_t* f, size_t len) {
     if (socVal <= 100) {
       batSoc = (float)socVal;
     }
+    mosCharge = (f[134] != 0);
+    mosDischarge = (f[135] != 0);
+  } else {
+    mosCharge = true;
+    mosDischarge = true;
   }
+
   bmsOk = true;
   bmsFrameCount++;
   lastBmsMs = millis();
@@ -733,9 +741,10 @@ void parseJkBms() {
     bmsCurrentFromUart = false;
   }
 }
-
 void setupCan() {
   twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX, CAN_RX, TWAI_MODE_NORMAL);
+  g_config.tx_queue_len = 16;
+  g_config.rx_queue_len = 16;
   twai_timing_config_t t_config = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f_config = TWAI_FILTER_CONFIG_ACCEPT_ALL();
 
@@ -745,6 +754,21 @@ void setupCan() {
     }
   }
 }
+
+void recoverCanIfNeeded() {
+  twai_status_info_t status_info;
+  if (twai_get_status_info(&status_info) == ESP_OK) {
+    if (status_info.state == TWAI_STATE_BUS_OFF) {
+      twai_initiate_recovery();
+      canOk = false;
+    } else if (status_info.state == TWAI_STATE_STOPPED) {
+      twai_start();
+    } else if (status_info.state == TWAI_STATE_RUNNING) {
+      canOk = true;
+    }
+  }
+}
+
 
 int lastSentExportW = -1;
 unsigned long lastAutoExportMs = 0;
@@ -773,15 +797,23 @@ void syncSenergyExportRegister() {
 }
 
 void sendPylonCanFrames() {
+  recoverCanIfNeeded();
   if (!canOk) return;
+
+  twai_message_t rxMsg;
+  while (twai_receive(&rxMsg, 0) == ESP_OK) {
+  }
 
   float disLimitA = getActiveDischargeAmps(nullptr);
   float chgLimitA = (cfg.max_charge_a > 0.0f) ? cfg.max_charge_a : 0.0f;
   if (chgLimitA > 150.0f) chgLimitA = 150.0f;
 
+  bool allowChg = (chgLimitA > 0.05f) && (!bmsOk || mosCharge);
+  bool allowDis = (disLimitA > 0.05f) && (!bmsOk || mosDischarge);
+
   uint16_t chgV = (uint16_t)(28.4f * 10);
-  uint16_t chgA = (uint16_t)(chgLimitA * 10);
-  uint16_t disA = (uint16_t)(disLimitA * 10);
+  uint16_t chgA = (uint16_t)((allowChg ? chgLimitA : 0.0f) * 10);
+  uint16_t disA = (uint16_t)((allowDis ? disLimitA : 0.0f) * 10);
   uint16_t disV = (uint16_t)(24.8f * 10);
 
   twai_message_t msg351 = {};
@@ -825,8 +857,8 @@ void sendPylonCanFrames() {
   msg35C.identifier = 0x35C;
   msg35C.data_length_code = 2;
   uint8_t flags35C = 0;
-  if (chgLimitA > 0.05f && mosCharge) flags35C |= 0x80;
-  if (disLimitA > 0.05f && mosDischarge) flags35C |= 0x40;
+  if (allowChg) flags35C |= 0x80;
+  if (allowDis) flags35C |= 0x40;
   msg35C.data[0] = flags35C;
 
   twai_message_t msg35E = {};
@@ -848,8 +880,12 @@ void sendPylonCanFrames() {
 
   twai_message_t* list[8] = {&msg351, &msg355, &msg356, &msg359, &msg35C, &msg35E, &msg35F, &msg379};
   for (int i = 0; i < 8; i++) {
-    if (twai_transmit(list[i], pdMS_TO_TICKS(10)) == ESP_OK) canTxCount++;
-    else canErrCount++;
+    if (twai_transmit(list[i], pdMS_TO_TICKS(10)) == ESP_OK) {
+      canTxCount++;
+    } else {
+      canErrCount++;
+    }
+    delay(2);
   }
 }
 
