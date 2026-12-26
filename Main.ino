@@ -1182,7 +1182,7 @@ String buildHtmlPage() {
   h += "function saveGrw(){var f=document.getElementById('g-full').checked?1:0,m=document.getElementById('g-meter').checked?1:0,p=document.getElementById('g-pct').value;updGrwW();";
   h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi 1.15'));}";
   h += "setInterval(pollGrw,2500);pollGrw();";
-  h += "function drawSen30(){fetch('/api/status').then(r=>r.json()).then(d=>{if(!d.senHist)return;var mx=Math.max(1,...d.senHist.map(x=>x.v)),ch='';d.senHist.forEach((x,i)=>{var pct=Math.round(x.v*100/mx),bg=(i===29)?'linear-gradient(180deg,#4ade80,#16a34a)':'linear-gradient(180deg,#38bdf8,#0284c7)';ch+='<div style=\"flex:1;min-width:14px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer\" onclick=\"document.getElementById(\\'senSelDay\\').innerText=\\'Ngày '+x.d+': '+x.v.toFixed(1)+' kWh\\'\"><div style=\"width:100%;height:'+pct+'%;background:'+bg+';border-radius:3px 3px 0 0;min-height:2px\"></div><div style=\"font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px\">'+x.d+'</div></div>';});document.getElementById('senChart30').innerHTML=ch;});}setInterval(drawSen30,5000);drawSen30();";
+  h += "function drawSen30(){fetch('/api/status').then(r=>r.json()).then(d=>{if(!d.senHist)return;var mx=Math.max(1,...d.senHist.map(x=>x.v)),c=document.getElementById('senChart30');c.innerHTML='';d.senHist.forEach((x,i)=>{var col=document.createElement('div');col.style.cssText='flex:1;min-width:14px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';col.onclick=function(){document.getElementById('senSelDay').innerText='Ngày '+x.d+': '+x.v.toFixed(1)+' kWh';};var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+Math.round(x.v*100/mx)+'%;background:'+(i===29?'linear-gradient(180deg,#4ade80,#16a34a)':'linear-gradient(180deg,#38bdf8,#0284c7)')+';border-radius:3px 3px 0 0;min-height:2px';var lbl=document.createElement('div');lbl.style.cssText='font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px';lbl.innerText=x.d;col.appendChild(bar);col.appendChild(lbl);c.appendChild(col);});});}setInterval(drawSen30,5000);drawSen30();";
 
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
@@ -1358,10 +1358,15 @@ void handleStatus() {
   json += "\"senHist\":[";
   for (int i = 0; i < 30; i++) {
     if (i > 0) json += ",";
-      char dt[12];
-    if (i == 29 && ntpOk) snprintf(dt, sizeof(dt), "%02d/%02d", timeinfo.tm_mday, timeinfo.tm_mon + 1);
-    else if (senHist[i].d > 0) snprintf(dt, sizeof(dt), "%02d/%02d", senHist[i].d, senHist[i].m);
-    else strcpy(dt, "--/--");
+    char dt[16];
+    if (i == 29) {
+      if (ntpOk) snprintf(dt, sizeof(dt), "%02d/%02d", timeinfo.tm_mday, timeinfo.tm_mon + 1);
+      else strcpy(dt, "Nay");
+    } else if (senHist[i].d > 0) {
+      snprintf(dt, sizeof(dt), "%02d/%02d", senHist[i].d, senHist[i].m);
+    } else {
+      strcpy(dt, "--/--");
+    }
     float valShow = (i == 29) ? max(kwhPv, senHist[29].pv10 * 0.1f) : (senHist[i].pv10 * 0.1f);
     json += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(valShow, 1) + "}";
   }
