@@ -1,4 +1,3 @@
-
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
@@ -742,6 +741,7 @@ void parseJkBms() {
     bmsCurrentFromUart = false;
   }
 }
+
 void setupCan() {
   twai_general_config_t g_config = TWAI_GENERAL_CONFIG_DEFAULT(CAN_TX, CAN_RX, TWAI_MODE_NORMAL);
   g_config.tx_queue_len = 16;
@@ -769,7 +769,6 @@ void recoverCanIfNeeded() {
     }
   }
 }
-
 
 int lastSentExportW = -1;
 unsigned long lastAutoExportMs = 0;
@@ -1147,9 +1146,6 @@ String buildHtmlPage() {
   h += "document.getElementById('stBuy').innerHTML=d.kwhBuy.toFixed(1)+' <span class=\"unit\">kWh</span>';";
   h += "document.getElementById('stSell').innerHTML=d.kwhSell.toFixed(1)+' <span class=\"unit\">kWh</span>';";
   h += "document.getElementById('stLoad').innerHTML=d.kwhLoad.toFixed(1)+' <span class=\"unit\">kWh</span>';";
-  h += "var saveDong=Math.round((d.kwhPv+d.kwhSell)*2200);var buyDong=Math.round(d.kwhBuy*2200);";
-  h += "document.getElementById('estSave').innerText=saveDong+' đ';";
-  h += "document.getElementById('estBuyCost').innerText=buyDong+' đ';";
   h += "var ch='',mn=99,mx=0;for(var i=0;i<d.cells.length;i++){var v=d.cells[i];if(d.bmsOk&&v>0){if(v<mn)mn=v;if(v>mx)mx=v;}ch+='<div class=\"cell-box\"><div class=\"cn\">C'+(i+1)+'</div><div class=\"cv\">'+(d.bmsOk&&v>0?v.toFixed(3)+'V':'--')+'</div></div>';}";
   h += "document.getElementById('cellsGrid').innerHTML=ch;";
   h += "document.getElementById('deltaCell').innerText=(d.bmsOk&&mx>0)?('Lệch '+Math.round((mx-mn)*1000)+' mV'):'Lệch -- mV';";
@@ -1276,6 +1272,7 @@ void handleUpdateUpload() {
     otaUploading = false;
   }
 }
+
 struct SenDayRec { uint8_t d; uint8_t m; uint16_t pv10; };
 SenDayRec senHist[30] = {0};
 
@@ -1542,7 +1539,6 @@ void handleSave() {
 void setup() {
   Serial.begin(115200);
   loadConfig();
-  
   loadSenHist();
 
   SerialInv.begin(9600, SERIAL_8N1, RS485_RX, RS485_TX);
@@ -1601,7 +1597,6 @@ void loop() {
     if (WiFi.status() == WL_CONNECTED && getLocalTime(&timeinfo, 5)) {
       if (lastDay != -1 && lastDay != timeinfo.tm_mday) {
         saveSenHist();
-
         kwhPv = kwhChg = kwhDis = kwhBuy = kwhSell = kwhLoad = 0.0f;
       }
       lastDay = timeinfo.tm_mday;
@@ -1618,19 +1613,22 @@ void loop() {
       if (batW > 0) kwhChg += (batW / 1000.0f) * hours;
       else if (batW < 0) kwhDis += (-batW / 1000.0f) * hours;
     }
+
     struct tm tiH;
-if (getLocalTime(&tiH, 10)) {
-  uint8_t cd = tiH.tm_mday, cm = tiH.tm_mon + 1;
-  uint16_t v10 = (uint16_t)round(kwhPv * 10.0f);
-  if (senHist[29].d == 0) { senHist[29] = {cd, cm, v10}; }
-  else if (senHist[29].d != cd || senHist[29].m != cm) {
-    for (int i = 0; i < 29; i++) senHist[i] = senHist[i + 1];
-    senHist[29] = {cd, cm, v10};
-  } else if (v10 > senHist[29].pv10) {
-    senHist[29].pv10 = v10;
-  }
-  prefs.putBytes("sen_h30", senHist, sizeof(senHist));
-}
+    if (getLocalTime(&tiH, 10)) {
+      uint8_t cd = tiH.tm_mday, cm = tiH.tm_mon + 1;
+      uint16_t v10 = (uint16_t)round(kwhPv * 10.0f);
+      if (senHist[29].d == 0) {
+        senHist[29] = {cd, cm, v10};
+      } else if (senHist[29].d != cd || senHist[29].m != cm) {
+        for (int i = 0; i < 29; i++) senHist[i] = senHist[i + 1];
+        senHist[29] = {cd, cm, v10};
+      } else if (v10 > senHist[29].pv10) {
+        senHist[29].pv10 = v10;
+      }
+      saveSenHist();
+    }
+
     if (now - lastEnergySaveMs >= 900000) {
       lastEnergySaveMs = now;
       prefs.begin("senergy_cfg", false);
