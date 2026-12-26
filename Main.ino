@@ -107,6 +107,9 @@ unsigned long lastEnergyMs = 0;
 unsigned long lastEnergySaveMs = 0;
 int lastDay = -1;
 
+struct SenDayRec { uint8_t d; uint8_t m; uint16_t pv10; };
+SenDayRec senHist[30] = {0};
+
 float sanitizeBmsCurrent(float rawA) {
   if (fabs(rawA) < 0.25f) return 0.0f;
   return rawA;
@@ -889,6 +892,42 @@ void sendPylonCanFrames() {
   }
 }
 
+void loadSenHist() {
+  prefs.begin("senergy_cfg", true);
+  if (prefs.getBytesLength("sen_h30") == sizeof(senHist)) {
+    prefs.getBytes("sen_h30", senHist, sizeof(senHist));
+  }
+  prefs.end();
+}
+
+void saveSenHist() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putBytes("sen_h30", senHist, sizeof(senHist));
+  prefs.end();
+}
+
+void updateTodaySenHist(bool persistFlash) {
+  struct tm tiH;
+  bool hasTime = getLocalTime(&tiH, 10);
+  uint8_t cd = hasTime ? (uint8_t)tiH.tm_mday : 0;
+  uint8_t cm = hasTime ? (uint8_t)(tiH.tm_mon + 1) : 0;
+  uint16_t v10 = (uint16_t)round(max(0.0f, kwhPv) * 10.0f);
+
+  if (hasTime) {
+    if (senHist[29].d == 0) {
+      senHist[29] = {cd, cm, v10};
+    } else if (senHist[29].d != cd || senHist[29].m != cm) {
+      for (int i = 0; i < 29; i++) senHist[i] = senHist[i + 1];
+      senHist[29] = {cd, cm, v10};
+    } else if (v10 > senHist[29].pv10) {
+      senHist[29].pv10 = v10;
+    }
+  } else if (v10 > senHist[29].pv10) {
+    senHist[29].pv10 = v10;
+  }
+  if (persistFlash) saveSenHist();
+}
+
 String buildHtmlPage() {
   String h = "";
   h += "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>";
@@ -1106,6 +1145,14 @@ String buildHtmlPage() {
   h += "if(d.bmsOk&&Math.abs(d.batA)>=0.25){bEl.className.baseVal='flow-stream active'+(d.batA<=-0.25?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
+  h += "function renderSen30(d){var c=document.getElementById('senChart30');if(!c)return;var hist=(d&&Array.isArray(d.senHist)&&d.senHist.length)?d.senHist:[];";
+  h += "if(!hist.length){hist=[{d:'Nay',v:(d&&d.kwhPv)?d.kwhPv:0}];}";
+  h += "var mx=0.5;for(var i=0;i<hist.length;i++){if(hist[i].v>mx)mx=hist[i].v;}";
+  h += "c.innerHTML='';for(var i=0;i<hist.length;i++){var x=hist[i];var col=document.createElement('div');col.style.cssText='flex:1;min-width:14px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';";
+  h += "col.onclick=(function(item){return function(){document.getElementById('senSelDay').innerText='Ngày '+item.d+': '+Number(item.v).toFixed(1)+' kWh';};})(x);";
+  h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+Math.max(4,Math.round((x.v/mx)*100))+'%;background:'+(i===hist.length-1?'linear-gradient(180deg,#4ade80,#16a34a)':'linear-gradient(180deg,#38bdf8,#0284c7)')+';border-radius:3px 3px 0 0;min-height:2px';";
+  h += "var lbl=document.createElement('div');lbl.style.cssText='font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px';lbl.innerText=x.d;col.appendChild(bar);col.appendChild(lbl);c.appendChild(col);}";
+  h += "var last=hist[hist.length-1];document.getElementById('senSelDay').innerText='Ngày '+last.d+': '+Number(last.v).toFixed(1)+' kWh';}";
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
   h += "document.getElementById('clock').innerText=d.time;";
   h += "document.getElementById('weatherTemp').innerText=d.weatherOk?('Thời tiết: '+d.weatherTemp.toFixed(1)+'°C'):'Thời tiết: --°C';";
@@ -1131,7 +1178,7 @@ String buildHtmlPage() {
   h += "document.getElementById('batState').innerText='PIN · MẤT KẾT NỐI JK-BMS';";
   h += "document.getElementById('batSub').innerText='Kiểm tra dây RX=16, TX=17 tới JK-BMS';";
   h += "}";
-  h += "renderBars(d.soc,d.bmsOk);updateFlows(d);";
+  h += "renderBars(d.soc,d.bmsOk);updateFlows(d);renderSen30(d);";
   h += "document.getElementById('bRs485').innerText=d.rs485Ok?'RS485 OK':'RS485 LỖI';";
   h += "document.getElementById('bCan').innerText=d.canOk?'CAN 500K: OK':'CAN LỖI';";
   h += "document.getElementById('bBms').innerText=d.bmsOk?'BMS: OK':'BMS: MẤT';";
@@ -1178,8 +1225,6 @@ String buildHtmlPage() {
   h += "function saveGrw(){var f=document.getElementById('g-full').checked?1:0,m=document.getElementById('g-meter').checked?1:0,p=document.getElementById('g-pct').value;updGrwW();";
   h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi 1.15'));}";
   h += "setInterval(pollGrw,2500);pollGrw();";
-  h += "function drawSen30(){fetch('/api/status').then(r=>r.json()).then(d=>{if(!d.senHist)return;var mx=Math.max(1,...d.senHist.map(x=>x.v)),c=document.getElementById('senChart30');c.innerHTML='';d.senHist.forEach((x,i)=>{var col=document.createElement('div');col.style.cssText='flex:1;min-width:14px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';col.onclick=function(){document.getElementById('senSelDay').innerText='Ngày '+x.d+': '+x.v.toFixed(1)+' kWh';};var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+Math.round(x.v*100/mx)+'%;background:'+(i===29?'linear-gradient(180deg,#4ade80,#16a34a)':'linear-gradient(180deg,#38bdf8,#0284c7)')+';border-radius:3px 3px 0 0;min-height:2px';var lbl=document.createElement('div');lbl.style.cssText='font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px';lbl.innerText=x.d;col.appendChild(bar);col.appendChild(lbl);c.appendChild(col);});});}setInterval(drawSen30,5000);drawSen30();";
-
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
   return h;
@@ -1273,23 +1318,6 @@ void handleUpdateUpload() {
   }
 }
 
-struct SenDayRec { uint8_t d; uint8_t m; uint16_t pv10; };
-SenDayRec senHist[30] = {0};
-
-void loadSenHist() {
-  prefs.begin("senergy_cfg", true);
-  if (prefs.getBytesLength("sen_h30") == sizeof(senHist)) {
-    prefs.getBytes("sen_h30", senHist, sizeof(senHist));
-  }
-  prefs.end();
-}
-
-void saveSenHist() {
-  prefs.begin("senergy_cfg", false);
-  prefs.putBytes("sen_h30", senHist, sizeof(senHist));
-  prefs.end();
-}
-
 void handleStatus() {
   struct tm timeinfo;
   char timeStr[16] = "--:--:--";
@@ -1297,6 +1325,8 @@ void handleStatus() {
   if (ntpOk) {
     strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &timeinfo);
   }
+
+  updateTodaySenHist(false);
 
   float cleanA = bmsOk ? sanitizeBmsCurrent(batCurrent) : 0.0f;
   float batW = batVoltage * cleanA;
@@ -1358,6 +1388,7 @@ void handleStatus() {
     char dt[16];
     if (i == 29) {
       if (ntpOk) snprintf(dt, sizeof(dt), "%02d/%02d", timeinfo.tm_mday, timeinfo.tm_mon + 1);
+      else if (senHist[29].d > 0) snprintf(dt, sizeof(dt), "%02d/%02d", senHist[29].d, senHist[29].m);
       else strcpy(dt, "Nay");
     } else if (senHist[i].d > 0) {
       snprintf(dt, sizeof(dt), "%02d/%02d", senHist[i].d, senHist[i].m);
@@ -1540,6 +1571,7 @@ void setup() {
   Serial.begin(115200);
   loadConfig();
   loadSenHist();
+  updateTodaySenHist(false);
 
   SerialInv.begin(9600, SERIAL_8N1, RS485_RX, RS485_TX);
   SerialBMS.begin(115200, SERIAL_8N1, BMS_RX, BMS_TX);
@@ -1614,20 +1646,10 @@ void loop() {
       else if (batW < 0) kwhDis += (-batW / 1000.0f) * hours;
     }
 
-    struct tm tiH;
-    if (getLocalTime(&tiH, 10)) {
-      uint8_t cd = tiH.tm_mday, cm = tiH.tm_mon + 1;
-      uint16_t v10 = (uint16_t)round(kwhPv * 10.0f);
-      if (senHist[29].d == 0) {
-        senHist[29] = {cd, cm, v10};
-      } else if (senHist[29].d != cd || senHist[29].m != cm) {
-        for (int i = 0; i < 29; i++) senHist[i] = senHist[i + 1];
-        senHist[29] = {cd, cm, v10};
-      } else if (v10 > senHist[29].pv10) {
-        senHist[29].pv10 = v10;
-      }
-      saveSenHist();
-    }
+    static unsigned long lastHistSaveMs = 0;
+    bool persistNow = (now - lastHistSaveMs >= 60000);
+    if (persistNow) lastHistSaveMs = now;
+    updateTodaySenHist(persistNow);
 
     if (now - lastEnergySaveMs >= 900000) {
       lastEnergySaveMs = now;
