@@ -1361,10 +1361,11 @@ void handleStatus() {
   json += "\"senHist\":[";
   for (int i = 0; i < 30; i++) {
     if (i > 0) json += ",";
-    char dt[12];
-    if (senHist[i].d > 0) snprintf(dt, sizeof(dt), "%02d/%02d", senHist[i].d, senHist[i].m);
+      char dt[12];
+    if (i == 29 && ntpOk) snprintf(dt, sizeof(dt), "%02d/%02d", timeinfo.tm_mday, timeinfo.tm_mon + 1);
+    else if (senHist[i].d > 0) snprintf(dt, sizeof(dt), "%02d/%02d", senHist[i].d, senHist[i].m);
     else strcpy(dt, "--/--");
-    float valShow = (i == 29 && kwhPv * 10.0f > senHist[29].pv10) ? kwhPv : (senHist[i].pv10 * 0.1f);
+    float valShow = (i == 29) ? max(kwhPv, senHist[29].pv10 * 0.1f) : (senHist[i].pv10 * 0.1f);
     json += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(valShow, 1) + "}";
   }
   json += "],";
@@ -1540,10 +1541,7 @@ void setup() {
   Serial.begin(115200);
   loadConfig();
   
-  // Khoi tao mang lich su 30 ngay Senergy
-  prefs.begin("senergy_cfg", true);
-  size_t hLen = prefs.getBytesLength("sen_h30");
-  prefs.end();
+  loadSenHist();
 
   SerialInv.begin(9600, SERIAL_8N1, RS485_RX, RS485_TX);
   SerialBMS.begin(115200, SERIAL_8N1, BMS_RX, BMS_TX);
