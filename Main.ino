@@ -1055,7 +1055,9 @@ String buildHtmlPage() {
   h += "<div class='card' style='border:1px solid #1e293b;background:#111827'>";
   h += "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:10px'>";
   h += "<b style='color:#38bdf8;font-size:14px'>☀️ GROWATT MIN 5000TL-X (1.15)</b>";
-  h += "<span id='g-st' style='font-size:11px;padding:3px 8px;border-radius:6px;background:#1e293b;color:#f87171'>Offline 1.15</span></div>";
+  h += "<div style='display:flex;align-items:center;gap:6px'>";
+  h += "<a href='http://192.168.1.15' target='_blank' style='font-size:11px;padding:3px 8px;border-radius:6px;background:#0284c7;color:#fff;text-decoration:none;font-weight:700'>Web 1.15 ↗</a>";
+  h += "<span id='g-st' style='font-size:11px;padding:3px 8px;border-radius:6px;background:#1e293b;color:#f87171'>Offline 1.15</span></div></div>";
   h += "<div class='grid2' style='margin-bottom:8px'>";
   h += "<div class='stat-box' style='text-align:center'><div class='v' id='g-pv' style='color:#f59e0b'>0 W</div><div class='k'>PV Growatt</div></div>";
   h += "<div class='stat-box' style='text-align:center'><div class='v' id='g-ac' style='color:#22c55e'>0 W</div><div class='k'>Hoa Luoi AC</div></div>";
