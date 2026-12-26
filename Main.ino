@@ -1355,8 +1355,6 @@ void handleStatus() {
   json += "\"kwhBuy\":" + String(kwhBuy, 2) + ",";
   json += "\"kwhSell\":" + String(kwhSell, 2) + ",";
   json += "\"kwhLoad\":" + String(kwhLoad, 2) + ",";
-  struct tm timeinfo;
-  bool ntpOk = getLocalTime(&timeinfo, 5);
   json += "\"senHist\":[";
   for (int i = 0; i < 30; i++) {
     if (i > 0) json += ",";
