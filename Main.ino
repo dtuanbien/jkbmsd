@@ -1014,6 +1014,21 @@ String buildHtmlPage() {
   h += "<div class='card'><div class='mini-title'>Mặt trời hôm nay</div><div class='big-num'><span id='kwhPv'>0.0</span> <span class='unit'>kWh</span></div><div class='sub-txt'>Công suất: <b id='pvSub'>0 W</b></div></div>";
   h += "<div class='card'><div class='mini-title'>Pin (8S 280Ah)</div><div class='big-num' id='batWCard'>-- W</div><div class='bars' id='socBars'></div><div class='sub-txt' id='batSub'>Chưa nhận được JK-BMS</div></div>";
   h += "</div>";
+  h += "<div class='card' style='border:1px solid #1e293b;background:#111827'>";
+  h += "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:10px'>";
+  h += "<b style='color:#38bdf8;font-size:14px'>☀️ GROWATT MIN 5000TL-X (1.15)</b>";
+  h += "<span id='g-st' style='font-size:11px;padding:3px 8px;border-radius:6px;background:#1e293b;color:#f87171'>Offline 1.15</span></div>";
+  h += "<div class='grid2' style='margin-bottom:8px'>";
+  h += "<div class='stat-box' style='text-align:center'><div class='v' id='g-pv' style='color:#f59e0b'>0 W</div><div class='k'>PV Growatt</div></div>";
+  h += "<div class='stat-box' style='text-align:center'><div class='v' id='g-ac' style='color:#22c55e'>0 W</div><div class='k'>Hoa Luoi AC</div></div>";
+  h += "<div class='stat-box' style='text-align:center'><div class='v' id='g-day' style='color:#10b981'>0.0 kWh</div><div class='k'>Hom Nay (GRW)</div></div>";
+  h += "<div class='stat-box' style='text-align:center'><div class='v' id='g-tot' style='color:#60a5fa'>0.0 kWh</div><div class='k'>Tong San Luong</div></div></div>";
+  h += "<div class='diag-box' style='margin-bottom:8px;font-size:12px;line-height:1.6'>";
+  h += "<div>PV1: <b id='g-pv1'>--</b></div><div>PV2: <b id='g-pv2'>--</b></div><div>AC / Nhiet do: <b id='g-acinfo'>--</b></div></div>";
+  h += "<div class='diag-box' style='font-size:12px'>";
+  h += "<label style='display:flex;align-items:center;gap:8px;margin-bottom:6px;cursor:pointer'><input type='checkbox' id='g-full' onchange='saveGrw()' style='width:18px;height:18px'><b style='color:#4ade80'>Bat Hoa Luoi 100% (Tat Bam Tai)</b></label>";
+  h += "<label style='display:flex;align-items:center;gap:8px;margin-bottom:8px;cursor:pointer'><input type='checkbox' id='g-meter' checked onchange='saveGrw()' style='width:18px;height:18px'><b style='color:#38bdf8'>Dung Meter ngoai (Reg 122/123)</b></label>";
+  h += "<div style='display:flex;align-items:center;gap:6px'><span>CS du HL:</span><input type='number' id='g-pct' min='0' max='100' value='10' oninput='updGrwW()' style='width:62px;padding:6px;text-align:center'><b>%</b><span id='g-w' style='color:#f59e0b;font-weight:700'>(500W)</span><button type='button' class='btn' style='width:auto;padding:6px 12px' onclick='saveGrw()'>Luu</button></div></div></div>";
 
   h += "<div class='card' id='sec-stats'>";
   h += "<div style='display:flex;justify-content:space-between;margin-bottom:12px'><b>Năng lượng hôm nay</b><span style='font-size:12px;color:var(--muted)' id='deltaCell'>Lệch -- mV</span></div>";
@@ -1029,10 +1044,15 @@ String buildHtmlPage() {
   h += "<div class='stat-box'><div class='k'>ƯỚC TÍNH TIẾT KIỆM (PV+BÁN)</div><div class='v' style='color:var(--green)' id='estSave'>0 đ</div></div>";
   h += "<div class='stat-box'><div class='k'>ƯỚC TÍNH MUA LƯỚI</div><div class='v' style='color:var(--amber)' id='estBuyCost'>0 đ</div></div>";
   h += "</div></div>";
+  h += "<div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'>";
+  h += "<span class='mini-title' style='margin:0'>📊 SẢN LƯỢNG PV 30 NGÀY (SENERGY)</span>";
+  h += "<span id='senSelDay' style='font-size:11px;color:#38bdf8;font-weight:700'>Chạm cột xem chi tiết</span></div>";
+  h += "<div id='senChart30' style='display:flex;align-items:flex-end;gap:3px;height:105px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 6px 6px;overflow-x:auto'></div></div>";
 
   h += "<div class='card'><div style='display:flex;justify-content:space-between;margin-bottom:10px'><b>Chi tiết 8 Cell JK-BMS</b><span style='font-size:12px;color:var(--red)' id='bmsStatus'>MẤT UART</span></div><div class='grid4' id='cellsGrid'></div></div>";
 
-  h += "<div class='card' id='sec-diag'><b style='display:block;margin-bottom:10px'>Chẩn đoán RS485, CAN (500kbps) &amp; Dò thanh ghi (0x1300)</b>";
+  h += "<button type='button' class='btn sec' style='margin-bottom:12px' onclick=\"var d=document.getElementById('sec-diag');d.style.display=(d.style.display==='none'?'block':'none');\">⚙️ Hiện / Ẩn Chẩn đoán RS485 & CAN</button>";
+  h += "<div class='card' id='sec-diag' style='display:none'><h3>Chẩn đoán RS485, CAN (500kbps) & Dò thanh ghi (0x1300)</h3>";
   h += "<div class='diag-box' id='diagRs485'>RS485 (9600bps, ID=1, GPIO 26/27): --</div>";
   h += "<div class='diag-box diag-ok' id='diagCan'>CAN Pylon (500kbps): ĐANG PHÁT PYLON | Mã: OK (RUNNING) | TX:0 | ERR:0 | TEC:0 | REC:0</div>";
   h += "<div class='diag-box' id='diagRawTxRx'>Test khung TX/RX thô: --</div>";
@@ -1151,6 +1171,22 @@ String buildHtmlPage() {
   h += "function saveSettings(){var pvRegVal=document.getElementById('inPvReg').value;var pvScDiag=normNum(document.getElementById('inPvScaleDiag').value);var pvFnVal=document.getElementById('inPvFunc').value;";
   h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&sPv='+encodeURIComponent(pvScDiag)+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&d1En='+(document.getElementById('d1En').checked?1:0)+'&d1St='+encodeURIComponent(document.getElementById('d1St').value)+'&d1Et='+encodeURIComponent(document.getElementById('d1Et').value)+'&d1W='+document.getElementById('d1W').value+'&d2En='+(document.getElementById('d2En').checked?1:0)+'&d2St='+encodeURIComponent(document.getElementById('d2St').value)+'&d2Et='+encodeURIComponent(document.getElementById('d2Et').value)+'&d2W='+document.getElementById('d2W').value;";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');cfgLoaded=false;fetchData();};x.open('GET',u,true);x.send();}";
+  h += "var GRW_HOST='http://'+'192.168.1.15',grwInit=false;";
+  h += "function updGrwW(){var p=Math.max(0,Math.min(100,parseInt(document.getElementById('g-pct').value||0)));document.getElementById('g-w').innerText='('+(p*50)+'W)';}";
+  h += "function pollGrw(){fetch(GRW_HOST+'/api/status').then(r=>r.json()).then(d=>{";
+  h += "var st=document.getElementById('g-st');st.innerText=d.ok?'Online 1.15':'Mat RS485';st.style.color=d.ok?'#4ade80':'#facc15';";
+  h += "document.getElementById('g-pv').innerText=Math.round(d.pvW)+' W';document.getElementById('g-ac').innerText=Math.round(d.acW)+' W';";
+  h += "document.getElementById('g-day').innerText=d.eToday.toFixed(1)+' kWh';document.getElementById('g-tot').innerText=d.eTotal.toFixed(1)+' kWh';";
+  h += "document.getElementById('g-pv1').innerText=Math.round(d.vpv1)+'V | '+d.ipv1.toFixed(1)+'A | '+Math.round(d.pv1W)+'W';";
+  h += "document.getElementById('g-pv2').innerText=Math.round(d.vpv2)+'V | '+d.ipv2.toFixed(1)+'A | '+Math.round(d.pv2W)+'W';";
+  h += "document.getElementById('g-acinfo').innerText=Math.round(d.vac)+'V | '+d.iac.toFixed(1)+'A | '+Math.round(d.tempC)+'C';";
+  h += "if(!grwInit&&document.activeElement.id!=='g-pct'){document.getElementById('g-full').checked=d.full;document.getElementById('g-meter').checked=d.meter;document.getElementById('g-pct').value=d.pct;updGrwW();grwInit=true;}";
+  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline 1.15';st.style.color='#f87171';});}";
+  h += "function saveGrw(){var f=document.getElementById('g-full').checked?1:0,m=document.getElementById('g-meter').checked?1:0,p=document.getElementById('g-pct').value;updGrwW();";
+  h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi 1.15'));}";
+  h += "setInterval(pollGrw,2500);pollGrw();";
+  h += "function drawSen30(){fetch('/api/status').then(r=>r.json()).then(d=>{if(!d.senHist)return;var mx=Math.max(1,...d.senHist.map(x=>x.v)),ch='';d.senHist.forEach((x,i)=>{var pct=Math.round(x.v*100/mx),bg=(i===29)?'linear-gradient(180deg,#4ade80,#16a34a)':'linear-gradient(180deg,#38bdf8,#0284c7)';ch+='<div style=\"flex:1;min-width:14px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer\" onclick=\"document.getElementById(\\'senSelDay\\').innerText=\\'Ngày '+x.d+': '+x.v.toFixed(1)+' kWh\\'\"><div style=\"width:100%;height:'+pct+'%;background:'+bg+';border-radius:3px 3px 0 0;min-height:2px\"></div><div style=\"font-size:9px;color:#64748b;margin-top:4px;writing-mode:vertical-rl;transform:rotate(180deg);height:26px\">'+x.d+'</div></div>';});document.getElementById('senChart30').innerHTML=ch;});}setInterval(drawSen30,5000);drawSen30();";
+
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
   return h;
@@ -1306,6 +1342,16 @@ void handleStatus() {
   json += "\"kwhBuy\":" + String(kwhBuy, 2) + ",";
   json += "\"kwhSell\":" + String(kwhSell, 2) + ",";
   json += "\"kwhLoad\":" + String(kwhLoad, 2) + ",";
+  json += "\"senHist\":[";
+  for (int i = 0; i < 30; i++) {
+    if (i > 0) json += ",";
+    char dt[12];
+    if (senHist[i].d > 0) snprintf(dt, sizeof(dt), "%02d/%02d", senHist[i].d, senHist[i].m);
+    else strcpy(dt, "--/--");
+    float valShow = (i == 29 && kwhPv * 10.0f > senHist[29].pv10) ? kwhPv : (senHist[i].pv10 * 0.1f);
+    json += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(valShow, 1) + "}";
+  }
+  json += "],";
 
   json += "\"cells\":[";
   for (int i = 0; i < 8; i++) json += String(cellV[i], 3) + (i < 7 ? "," : "");
@@ -1473,10 +1519,31 @@ void handleSave() {
     connectWiFiModes();
   }
 }
+struct SenDayRec { uint8_t d; uint8_t m; uint16_t pv10; };
+SenDayRec senHist[30] = {0};
+
+void loadSenHist() {
+  prefs.begin("senergy_cfg", true);
+  if (prefs.getBytesLength("sen_h30") == sizeof(senHist)) {
+    prefs.getBytes("sen_h30", senHist, sizeof(senHist));
+  }
+  prefs.end();
+}
+
+void saveSenHist() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putBytes("sen_h30", senHist, sizeof(senHist));
+  prefs.end();
+}
 
 void setup() {
   Serial.begin(115200);
   loadConfig();
+  
+  // Khoi tao mang lich su 30 ngay Senergy
+  prefs.begin("senergy_cfg", true);
+  size_t hLen = prefs.getBytesLength("sen_h30");
+  prefs.end();
 
   SerialInv.begin(9600, SERIAL_8N1, RS485_RX, RS485_TX);
   SerialBMS.begin(115200, SERIAL_8N1, BMS_RX, BMS_TX);
@@ -1533,6 +1600,8 @@ void loop() {
     struct tm timeinfo;
     if (WiFi.status() == WL_CONNECTED && getLocalTime(&timeinfo, 5)) {
       if (lastDay != -1 && lastDay != timeinfo.tm_mday) {
+        saveSenHist();
+
         kwhPv = kwhChg = kwhDis = kwhBuy = kwhSell = kwhLoad = 0.0f;
       }
       lastDay = timeinfo.tm_mday;
@@ -1549,6 +1618,19 @@ void loop() {
       if (batW > 0) kwhChg += (batW / 1000.0f) * hours;
       else if (batW < 0) kwhDis += (-batW / 1000.0f) * hours;
     }
+    struct tm tiH;
+if (getLocalTime(&tiH, 10)) {
+  uint8_t cd = tiH.tm_mday, cm = tiH.tm_mon + 1;
+  uint16_t v10 = (uint16_t)round(kwhPv * 10.0f);
+  if (senHist[29].d == 0) { senHist[29] = {cd, cm, v10}; }
+  else if (senHist[29].d != cd || senHist[29].m != cm) {
+    for (int i = 0; i < 29; i++) senHist[i] = senHist[i + 1];
+    senHist[29] = {cd, cm, v10};
+  } else if (v10 > senHist[29].pv10) {
+    senHist[29].pv10 = v10;
+  }
+  prefs.putBytes("sen_h30", senHist, sizeof(senHist));
+}
     if (now - lastEnergySaveMs >= 900000) {
       lastEnergySaveMs = now;
       prefs.begin("senergy_cfg", false);
