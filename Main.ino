@@ -1040,10 +1040,7 @@ String buildHtmlPage() {
   h += "<div class='stat-box'><div class='k'>Bán lưới</div><div class='v' id='stSell'>0.0 <span class='unit'>kWh</span></div></div>";
   h += "<div class='stat-box'><div class='k'>Tải dùng</div><div class='v' id='stLoad'>0.0 <span class='unit'>kWh</span></div></div>";
   h += "</div>";
-  h += "<div class='grid2' style='margin-top:10px'>";
-  h += "<div class='stat-box'><div class='k'>ƯỚC TÍNH TIẾT KIỆM (PV+BÁN)</div><div class='v' style='color:var(--green)' id='estSave'>0 đ</div></div>";
-  h += "<div class='stat-box'><div class='k'>ƯỚC TÍNH MUA LƯỚI</div><div class='v' style='color:var(--amber)' id='estBuyCost'>0 đ</div></div>";
-  h += "</div></div>";
+  h += "</div>";
   h += "<div class='card'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'>";
   h += "<span class='mini-title' style='margin:0'>📊 SẢN LƯỢNG PV 30 NGÀY (SENERGY)</span>";
   h += "<span id='senSelDay' style='font-size:11px;color:#38bdf8;font-weight:700'>Chạm cột xem chi tiết</span></div>";
@@ -1358,6 +1355,8 @@ void handleStatus() {
   json += "\"kwhBuy\":" + String(kwhBuy, 2) + ",";
   json += "\"kwhSell\":" + String(kwhSell, 2) + ",";
   json += "\"kwhLoad\":" + String(kwhLoad, 2) + ",";
+  struct tm timeinfo;
+  bool ntpOk = getLocalTime(&timeinfo, 5);
   json += "\"senHist\":[";
   for (int i = 0; i < 30; i++) {
     if (i > 0) json += ",";
