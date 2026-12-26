@@ -1279,6 +1279,22 @@ void handleUpdateUpload() {
     otaUploading = false;
   }
 }
+struct SenDayRec { uint8_t d; uint8_t m; uint16_t pv10; };
+SenDayRec senHist[30] = {0};
+
+void loadSenHist() {
+  prefs.begin("senergy_cfg", true);
+  if (prefs.getBytesLength("sen_h30") == sizeof(senHist)) {
+    prefs.getBytes("sen_h30", senHist, sizeof(senHist));
+  }
+  prefs.end();
+}
+
+void saveSenHist() {
+  prefs.begin("senergy_cfg", false);
+  prefs.putBytes("sen_h30", senHist, sizeof(senHist));
+  prefs.end();
+}
 
 void handleStatus() {
   struct tm timeinfo;
@@ -1518,22 +1534,6 @@ void handleSave() {
     ntpConfigured = false;
     connectWiFiModes();
   }
-}
-struct SenDayRec { uint8_t d; uint8_t m; uint16_t pv10; };
-SenDayRec senHist[30] = {0};
-
-void loadSenHist() {
-  prefs.begin("senergy_cfg", true);
-  if (prefs.getBytesLength("sen_h30") == sizeof(senHist)) {
-    prefs.getBytes("sen_h30", senHist, sizeof(senHist));
-  }
-  prefs.end();
-}
-
-void saveSenHist() {
-  prefs.begin("senergy_cfg", false);
-  prefs.putBytes("sen_h30", senHist, sizeof(senHist));
-  prefs.end();
 }
 
 void setup() {
