@@ -1014,7 +1014,6 @@ String buildHtmlPage() {
   h += ".grw-kv{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:3px 0;font-size:14px}";
   h += ".grw-kv span{color:#94a3b8;font-weight:700;font-size:12px;white-space:nowrap}";
   h += ".grw-kv b{color:#f1f5f9;font-weight:700;font-size:14px;text-align:right;font-variant-numeric:tabular-nums}";
-  h += ".grw-chart-box{background:#09111f;border:1px solid #1a2b46;border-radius:12px;padding:10px 8px 6px;height:112px;display:flex;align-items:flex-end;gap:3px;overflow-x:auto;border-bottom:1.5px solid #293e5f}";
   h += ".nav{position:fixed;bottom:0;left:0;right:0;background:#0e1626;border-top:1px solid var(--border);display:flex;justify-content:space-around;padding:12px 6px;max-width:540px;margin:0 auto;z-index:99}";
   h += ".nav a{color:var(--text);text-decoration:none;font-size:13px;font-weight:700;padding:4px 8px;border-radius:8px;background:#162238}";
   h += ".nav a.ota-link{color:#38bdf8;border:1px solid #26466d}";
@@ -1122,11 +1121,6 @@ String buildHtmlPage() {
   h += "<div class='grw-panel'><div class='grw-panel-hd'>LUOI DIEN AC &amp; NHIET DO</div>";
   h += "<div class='grw-kv'><span>AC:</span><b id='g-acinfo'>-- V | -- A | -- Hz</b></div>";
   h += "<div class='grw-kv'><span>Nhiet Do / Trang Thai:</span><b id='g-tempcode'>-- C | Code: --</b></div></div>";
-
-  h += "<div class='grw-panel'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'>";
-  h += "<span class='grw-panel-hd' style='margin:0'>SAN LUONG 30 NGAY</span>";
-  h += "<span id='g-sel' style='font-size:11px;color:#38bdf8;font-weight:800'>BAM COT XEM CHI TIET</span></div>";
-  h += "<div class='grw-chart-box' id='g-bars'></div></div>";
 
   h += "<div class='diag-box' style='font-size:12px;margin-bottom:0'>";
   h += "<label style='display:flex;align-items:center;gap:8px;margin-bottom:6px;cursor:pointer'><input type='checkbox' id='g-full' onchange='saveGrw()' style='width:18px;height:18px'><b style='color:#4ade80'>Bat Hoa Luoi 100% (Tat Bam Tai)</b></label>";
@@ -1283,14 +1277,6 @@ String buildHtmlPage() {
   h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&sPv='+encodeURIComponent(pvScDiag)+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&d1En='+(document.getElementById('d1En').checked?1:0)+'&d1St='+encodeURIComponent(document.getElementById('d1St').value)+'&d1Et='+encodeURIComponent(document.getElementById('d1Et').value)+'&d1W='+document.getElementById('d1W').value+'&d2En='+(document.getElementById('d2En').checked?1:0)+'&d2St='+encodeURIComponent(document.getElementById('d2St').value)+'&d2Et='+encodeURIComponent(document.getElementById('d2Et').value)+'&d2W='+document.getElementById('d2W').value;";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');cfgLoaded=false;fetchData();};x.open('GET',u,true);x.send();}";
   h += "var GRW_HOST='http://'+'192.168.1.15',grwInit=false;";
-  h += "function renderGrwBars(arr,todayVal){var box=document.getElementById('g-bars');if(!box)return;var list=(Array.isArray(arr)&&arr.length)?arr:[];";
-  h += "if(!list.length){for(var k=0;k<30;k++)list.push({d:String(k+1),v:(k===29?Number(todayVal||0):0)});}";
-  h += "var mx=0.5;for(var i=0;i<list.length;i++){var val=Number(list[i].v||list[i]||0);if(val>mx)mx=val;}";
-  h += "box.innerHTML='';for(var i=0;i<list.length;i++){var item=list[i];var lbl=(item&&item.d)?item.d:String(i+1);var val=Number((item&&item.v!==undefined)?item.v:item||0);";
-  h += "var col=document.createElement('div');col.style.cssText='flex:1;min-width:5px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';";
-  h += "col.onclick=(function(lb,vv){return function(){document.getElementById('g-sel').innerText='NGAY '+lb+': '+vv.toFixed(1)+' kWh';};})(lbl,val);";
-  h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+Math.max(3,Math.round((val/mx)*100))+'%;background:'+(i===list.length-1?'linear-gradient(180deg,#4ade80,#16a34a)':'linear-gradient(180deg,#38bdf8,#0284c7)')+';border-radius:3px 3px 0 0';";
-  h += "col.appendChild(bar);box.appendChild(col);}}";
   h += "function updGrwW(){var p=Math.max(0,Math.min(100,parseInt(document.getElementById('g-pct').value||0)));document.getElementById('g-w').innerText='('+(p*50)+'W)';}";
   h += "function pollGrw(){fetch(GRW_HOST+'/api/status').then(r=>r.json()).then(d=>{";
   h += "var st=document.getElementById('g-st');st.innerText=d.ok?'Online 1.15':'Mat RS485';st.style.color=d.ok?'#4ade80':'#facc15';";
@@ -1303,9 +1289,8 @@ String buildHtmlPage() {
   h += "document.getElementById('g-pv2').innerText=Number(d.vpv2||0).toFixed(1)+' V | '+Number(d.ipv2||0).toFixed(1)+' A | '+Math.round(d.pv2W||0)+' W';";
   h += "document.getElementById('g-acinfo').innerText=Number(d.vac||0).toFixed(1)+' V | '+Number(d.iac||0).toFixed(1)+' A | '+Number(d.fac||50).toFixed(2)+' Hz';";
   h += "document.getElementById('g-tempcode').innerText=Number(d.tempC||0).toFixed(1)+' C | Code: '+(d.code!==undefined?d.code:1);";
-  h += "renderGrwBars(d.hist30||d.days||d.history,d.eToday);";
   h += "if(!grwInit&&document.activeElement.id!=='g-pct'){document.getElementById('g-full').checked=!!d.full;document.getElementById('g-meter').checked=(d.meter!==undefined?!!d.meter:true);document.getElementById('g-pct').value=(d.pct!==undefined?d.pct:10);updGrwW();grwInit=true;}";
-  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline 1.15';st.style.color='#f87171';document.getElementById('g-line-pv').setAttribute('class','grw-dash off');document.getElementById('g-line-ac').setAttribute('class','grw-dash off');renderGrwBars([],0);});}";
+  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline 1.15';st.style.color='#f87171';document.getElementById('g-line-pv').setAttribute('class','grw-dash off');document.getElementById('g-line-ac').setAttribute('class','grw-dash off');});}";
   h += "function saveGrw(){var f=document.getElementById('g-full').checked?1:0,m=document.getElementById('g-meter').checked?1:0,p=document.getElementById('g-pct').value;updGrwW();";
   h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi 1.15'));}";
   h += "setInterval(pollGrw,2500);pollGrw();";
