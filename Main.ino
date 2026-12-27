@@ -134,8 +134,9 @@ void initDefaultConfig() {
   cfg.max_charge_a = 40.0f;
   cfg.max_discharge_a = 100.0f;
   cfg.grid_export_w = 0;
-  cfg.dis1_en = 1; cfg.dis1_sh = 17; cfg.dis1_sm = 30; cfg.dis1_eh = 22; cfg.dis1_em = 0; cfg.dis1_w = 1500;
-  cfg.dis2_en = 1; cfg.dis2_sh = 22; cfg.dis2_sm = 0;  cfg.dis2_eh = 6;  cfg.dis2_em = 0; cfg.dis2_w = 500;
+  cfg.dis1_en = 0; cfg.dis1_sh = 17; cfg.dis1_sm = 0; cfg.dis1_eh = 22; cfg.dis1_em = 0; cfg.dis1_w = 1500;
+  cfg.dis2_en = 0; cfg.dis2_sh = 22; cfg.dis2_sm = 0; cfg.dis2_eh = 6;  cfg.dis2_em = 0; cfg.dis2_w = 500;
+
 }
 
 void loadConfig() {
