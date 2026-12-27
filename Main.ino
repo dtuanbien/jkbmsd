@@ -995,11 +995,9 @@ String buildHtmlPage() {
   h += ".grw-row{display:flex;align-items:center;justify-content:space-between;gap:4px}";
   h += ".grw-col{width:82px;text-align:center;flex-shrink:0}";
   h += ".grw-val{font-size:17px;font-weight:800;margin-top:6px}";
-  h += ".grw-hub{position:relative;width:82px;height:82px;display:flex;align-items:center;justify-content:center;flex-shrink:0}";
-  h += ".grw-ring-outer{position:absolute;inset:0;border-radius:50%;border:2.5px solid rgba(249,115,22,0.72);box-shadow:0 0 18px rgba(234,88,12,0.22)}";
-  h += ".grw-ring-inner{width:62px;height:62px;border-radius:50%;border:2px solid #ea580c;background:#091220;display:flex;align-items:center;justify-content:center}";
-  h += ".grw-box{width:26px;height:26px;border:1.8px solid #cbd5e1;border-radius:5px;display:flex;align-items:center;justify-content:center}";
-  h += ".grw-box span{width:8px;height:8px;border:1.6px solid #cbd5e1;border-radius:2px}";
+  h += ".grw-hub{position:relative;width:96px;height:96px;display:flex;align-items:center;justify-content:center;flex-shrink:0;border-radius:22px;overflow:hidden;border:2px solid #ea580c;background:radial-gradient(circle at 50% 35%,#172945,#091220);box-shadow:0 0 18px rgba(234,88,12,0.28)}";
+  h += ".grw-hub img{width:100%;height:100%;object-fit:contain;padding:6px;display:none}";
+  h += ".grw-art{width:76px;height:86px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}";
   h += ".grw-svg-line{flex:1;min-width:34px;height:28px;display:block;overflow:visible}";
   h += ".grw-track{stroke:#26354d;stroke-width:2.5;stroke-linecap:round;fill:none;opacity:0.65}";
   h += ".grw-pill{fill:#fb923c;filter:drop-shadow(0 0 4px rgba(251,146,60,0.8))}";
@@ -1104,7 +1102,6 @@ String buildHtmlPage() {
   h += "<div class='grw-row'>";
   h += "<div class='grw-col'><svg width='54' height='36' viewBox='0 0 58 40' fill='none'><polygon points='11,4 47,4 55,35 3,35' fill='#0d223e' stroke='#38bdf8' stroke-width='2' stroke-linejoin='round'/><line x1='29' y1='4' x2='29' y2='35' stroke='#38bdf8' stroke-width='1.5'/><line x1='7' y1='19' x2='51' y2='19' stroke='#38bdf8' stroke-width='1.5'/></svg><div class='grw-val' id='g-pv' style='color:#38bdf8'>0 W</div></div>";
 
-  // Luong hat PV -> Hub (thua, keo dai theo chieu dong)
   h += "<svg class='grw-svg-line' viewBox='0 0 120 28' xmlns='http://www.w3.org/2000/svg'>";
   h += "<line class='grw-track' x1='4' y1='14' x2='116' y2='14'/>";
   h += "<g id='g-pv-dots'>";
@@ -1112,9 +1109,20 @@ String buildHtmlPage() {
   h += "<rect class='grw-pill' x='0' y='11.5' width='18' height='5' rx='2.5'/>";
   h += "</g></svg>";
 
-  h += "<div class='grw-hub'><div class='grw-ring-outer'></div><div class='grw-ring-inner'><div class='grw-box'><span></span></div></div></div>";
+  h += "<div class='grw-hub'>";
+  h += "<img id='grw-img' alt='Growatt MIN 5000TL-X' referrerpolicy='no-referrer' onload=\"this.style.display='block';document.getElementById('grw-art').style.display='none';\" onerror=\"this.style.display='none';document.getElementById('grw-art').style.display='flex';\">";
+  h += "<div id='grw-art' class='grw-art'>";
+  h += "<svg width='64' height='74' viewBox='0 0 64 74' fill='none' xmlns='http://www.w3.org/2000/svg'>";
+  h += "<rect x='6' y='3' width='52' height='68' rx='9' fill='#e2e8f0' stroke='#94a3b8' stroke-width='2'/>";
+  h += "<rect x='11' y='8' width='42' height='56' rx='6' fill='#f8fafc'/>";
+  h += "<text x='32' y='21' text-anchor='middle' fill='#16a34a' font-size='9.5' font-weight='900'>GROWATT</text>";
+  h += "<rect x='15' y='27' width='34' height='26' rx='6' fill='#0f172a' stroke='#334155' stroke-width='1.5'/>";
+  h += "<path d='M32 33 C27 37 26 42 32 47 C38 42 37 37 32 33 Z' fill='#22c55e'/>";
+  h += "<rect x='22' y='57' width='20' height='4' rx='2' fill='#64748b'/>";
+  h += "</svg>";
+  h += "<span style='font-size:8px;font-weight:800;color:#94a3b8;letter-spacing:0.4px'>MIN 5K</span>";
+  h += "</div></div>";
 
-  // Luong hat Hub <-> AC (thua, keo dai theo chieu dong)
   h += "<svg class='grw-svg-line' viewBox='0 0 120 28' xmlns='http://www.w3.org/2000/svg'>";
   h += "<line class='grw-track' x1='4' y1='14' x2='116' y2='14'/>";
   h += "<g id='g-ac-dots'>";
@@ -1205,6 +1213,8 @@ String buildHtmlPage() {
 
   h += "<script>";
   h += "var cfgLoaded=false;";
+  h += "var GRW_IMG_URL='';";
+  h += "(function(){var im=document.getElementById('grw-img');if(im&&GRW_IMG_URL){im.src=GRW_IMG_URL;}})();";
   h += "function normNum(v){return String(v||'').replace(',','.').trim();}";
   h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('.expcb');for(var i=0;i<cs.length;i++){var on=(parseInt(cs[i].value)===cur);cs[i].checked=on;cs[i].parentElement.style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].parentElement.style.background=on?'rgba(37,99,235,0.22)':'transparent';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
   h += "function onExpCb(el){document.getElementById('gridExpW').value=el.checked?el.value:0;renderExpUI();}";
@@ -1293,7 +1303,6 @@ String buildHtmlPage() {
   h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&sPv='+encodeURIComponent(pvScDiag)+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&d1En='+(document.getElementById('d1En').checked?1:0)+'&d1St='+encodeURIComponent(document.getElementById('d1St').value)+'&d1Et='+encodeURIComponent(document.getElementById('d1Et').value)+'&d1W='+document.getElementById('d1W').value+'&d2En='+(document.getElementById('d2En').checked?1:0)+'&d2St='+encodeURIComponent(document.getElementById('d2St').value)+'&d2Et='+encodeURIComponent(document.getElementById('d2Et').value)+'&d2W='+document.getElementById('d2W').value;";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');cfgLoaded=false;fetchData();};x.open('GET',u,true);x.send();}";
 
-  // Hoat canh hat keo dai theo chieu dong (thua, muot tren moi trinh duyet)
   h += "var grwPvDir=0,grwAcDir=0,grwPhase=0;";
   h += "function animGrwFlow(){";
   h += "grwPhase=(grwPhase+0.018)%1;";
@@ -1303,7 +1312,7 @@ String buildHtmlPage() {
   h += "else{var t=(grwPhase+i*0.5)%1;var x=(grwPvDir>0)?(t*102):(102-t*102);pr[i].setAttribute('class','grw-pill');pr[i].setAttribute('x',x.toFixed(1));}}}";
   h += "if(acG){var ar=acG.querySelectorAll('rect');for(var i=0;i<ar.length;i++){";
   h += "if(grwAcDir===0){ar[i].setAttribute('class','grw-pill ac off');}";
-  h += "else{var t=(grwPhase+i*0.5)%1;var x=(grwAcDir>0)?(t*102):(102-t*102);ar[i].setAttribute('class','grw-pill ac');ar[i].setAttribute('x',x.toFixed(1));}}}";
+  h += "else{var t=(grwPhase+i*0.5)%1;var x=(grwAcDir>0)?(t*102):(102-t*102);ar[i].setAttribute('class','grw-pill ac');pr[i];ar[i].setAttribute('x',x.toFixed(1));}}}";
   h += "requestAnimationFrame(animGrwFlow);}";
   h += "requestAnimationFrame(animGrwFlow);";
 
