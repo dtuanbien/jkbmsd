@@ -1000,11 +1000,11 @@ String buildHtmlPage() {
   h += ".grw-ring-inner{width:62px;height:62px;border-radius:50%;border:2px solid #ea580c;background:#091220;display:flex;align-items:center;justify-content:center}";
   h += ".grw-box{width:26px;height:26px;border:1.8px solid #cbd5e1;border-radius:5px;display:flex;align-items:center;justify-content:center}";
   h += ".grw-box span{width:8px;height:8px;border:1.6px solid #cbd5e1;border-radius:2px}";
-  h += ".grw-svg-line{flex:1;min-width:26px;height:24px;display:block;overflow:visible}";
-  h += ".grw-dash{fill:none;stroke:#f97316;stroke-width:3;stroke-linecap:round;stroke-dasharray:5 7;animation:grwDash 0.9s linear infinite}";
-  h += ".grw-dash.rev{animation-direction:reverse}";
-  h += ".grw-dash.off{stroke:#334155;animation:none;opacity:0.45}";
-  h += "@keyframes grwDash{to{stroke-dashoffset:-24}}";
+  h += ".grw-svg-line{flex:1;min-width:34px;height:28px;display:block;overflow:visible}";
+  h += ".grw-track{stroke:#26354d;stroke-width:2.5;stroke-linecap:round;fill:none;opacity:0.65}";
+  h += ".grw-pill{fill:#fb923c;filter:drop-shadow(0 0 4px rgba(251,146,60,0.8))}";
+  h += ".grw-pill.ac{fill:#38bdf8;filter:drop-shadow(0 0 4px rgba(56,189,248,0.8))}";
+  h += ".grw-pill.off{opacity:0}";
   h += ".grw-caption{text-align:center;color:#38bdf8;font-size:12px;font-weight:800;letter-spacing:1px;margin-top:12px}";
   h += ".grw-stat{background:#111b2d;border:1px solid #1e2f4b;border-radius:16px;padding:16px 10px;text-align:center}";
   h += ".grw-stat-v{font-size:24px;font-weight:800}";
@@ -1103,9 +1103,25 @@ String buildHtmlPage() {
   h += "<div class='grw-sun'><svg width='24' height='24' viewBox='0 0 28 28' fill='none'><circle cx='14' cy='14' r='5.5' fill='#facc15'/><g stroke='#facc15' stroke-width='2' stroke-linecap='round'><line x1='14' y1='2' x2='14' y2='5.5'/><line x1='14' y1='22.5' x2='14' y2='26'/><line x1='2' y1='14' x2='5.5' y2='14'/><line x1='22.5' y1='14' x2='26' y2='14'/><line x1='5.5' y1='5.5' x2='8' y2='8'/><line x1='20' y1='20' x2='22.5' y2='22.5'/><line x1='22.5' y1='5.5' x2='20' y2='8'/><line x1='8' y1='20' x2='5.5' y2='22.5'/></g></svg></div>";
   h += "<div class='grw-row'>";
   h += "<div class='grw-col'><svg width='54' height='36' viewBox='0 0 58 40' fill='none'><polygon points='11,4 47,4 55,35 3,35' fill='#0d223e' stroke='#38bdf8' stroke-width='2' stroke-linejoin='round'/><line x1='29' y1='4' x2='29' y2='35' stroke='#38bdf8' stroke-width='1.5'/><line x1='7' y1='19' x2='51' y2='19' stroke='#38bdf8' stroke-width='1.5'/></svg><div class='grw-val' id='g-pv' style='color:#38bdf8'>0 W</div></div>";
-  h += "<svg class='grw-svg-line' viewBox='0 0 100 24' preserveAspectRatio='none'><line id='g-line-pv' class='grw-dash' x1='4' y1='12' x2='96' y2='12'/></svg>";
+
+  // Luong hat PV -> Hub (thua, keo dai theo chieu dong)
+  h += "<svg class='grw-svg-line' viewBox='0 0 120 28' xmlns='http://www.w3.org/2000/svg'>";
+  h += "<line class='grw-track' x1='4' y1='14' x2='116' y2='14'/>";
+  h += "<g id='g-pv-dots'>";
+  h += "<rect class='grw-pill' x='0' y='11.5' width='18' height='5' rx='2.5'/>";
+  h += "<rect class='grw-pill' x='0' y='11.5' width='18' height='5' rx='2.5'/>";
+  h += "</g></svg>";
+
   h += "<div class='grw-hub'><div class='grw-ring-outer'></div><div class='grw-ring-inner'><div class='grw-box'><span></span></div></div></div>";
-  h += "<svg class='grw-svg-line' viewBox='0 0 100 24' preserveAspectRatio='none'><line id='g-line-ac' class='grw-dash' x1='4' y1='12' x2='96' y2='12'/></svg>";
+
+  // Luong hat Hub <-> AC (thua, keo dai theo chieu dong)
+  h += "<svg class='grw-svg-line' viewBox='0 0 120 28' xmlns='http://www.w3.org/2000/svg'>";
+  h += "<line class='grw-track' x1='4' y1='14' x2='116' y2='14'/>";
+  h += "<g id='g-ac-dots'>";
+  h += "<rect class='grw-pill ac' x='0' y='11.5' width='18' height='5' rx='2.5'/>";
+  h += "<rect class='grw-pill ac' x='0' y='11.5' width='18' height='5' rx='2.5'/>";
+  h += "</g></svg>";
+
   h += "<div class='grw-col'><svg width='40' height='42' viewBox='0 0 44 46' fill='none'><line x1='22' y1='3' x2='22' y2='43' stroke='#cbd5e1' stroke-width='2.2' stroke-linecap='round'/><line x1='9' y1='13' x2='35' y2='13' stroke='#cbd5e1' stroke-width='2' stroke-linecap='round'/><line x1='12' y1='24' x2='32' y2='24' stroke='#cbd5e1' stroke-width='2' stroke-linecap='round'/><line x1='22' y1='13' x2='11' y2='24' stroke='#64748b' stroke-width='1.5'/><line x1='22' y1='13' x2='33' y2='24' stroke='#64748b' stroke-width='1.5'/></svg><div class='grw-val' id='g-ac' style='color:#22c55e'>0 W</div></div>";
   h += "</div>";
   h += "<div class='grw-caption'>GROWATT MIN 5000TL-X</div></div>";
@@ -1276,21 +1292,36 @@ String buildHtmlPage() {
   h += "function saveSettings(){var pvRegVal=document.getElementById('inPvReg').value;var pvScDiag=normNum(document.getElementById('inPvScaleDiag').value);var pvFnVal=document.getElementById('inPvFunc').value;";
   h += "var u='/api/save?apSsid='+encodeURIComponent(document.getElementById('apSsid').value)+'&apPass='+encodeURIComponent(document.getElementById('apPass').value)+'&ssid='+encodeURIComponent(document.getElementById('wfSsid').value)+'&pass='+encodeURIComponent(document.getElementById('wfPass').value)+'&sPv='+encodeURIComponent(pvScDiag)+'&pvReg='+encodeURIComponent(pvRegVal)+'&pvFunc='+encodeURIComponent(pvFnVal)+'&gridExpW='+document.getElementById('gridExpW').value+'&maxChg='+encodeURIComponent(normNum(document.getElementById('maxChg').value))+'&d1En='+(document.getElementById('d1En').checked?1:0)+'&d1St='+encodeURIComponent(document.getElementById('d1St').value)+'&d1Et='+encodeURIComponent(document.getElementById('d1Et').value)+'&d1W='+document.getElementById('d1W').value+'&d2En='+(document.getElementById('d2En').checked?1:0)+'&d2St='+encodeURIComponent(document.getElementById('d2St').value)+'&d2Et='+encodeURIComponent(document.getElementById('d2Et').value)+'&d2W='+document.getElementById('d2W').value;";
   h += "var x=new XMLHttpRequest();x.onload=function(){alert('Da luu!');cfgLoaded=false;fetchData();};x.open('GET',u,true);x.send();}";
+
+  // Hoat canh hat keo dai theo chieu dong (thua, muot tren moi trinh duyet)
+  h += "var grwPvDir=0,grwAcDir=0,grwPhase=0;";
+  h += "function animGrwFlow(){";
+  h += "grwPhase=(grwPhase+0.018)%1;";
+  h += "var pvG=document.getElementById('g-pv-dots'),acG=document.getElementById('g-ac-dots');";
+  h += "if(pvG){var pr=pvG.querySelectorAll('rect');for(var i=0;i<pr.length;i++){";
+  h += "if(grwPvDir===0){pr[i].setAttribute('class','grw-pill off');}";
+  h += "else{var t=(grwPhase+i*0.5)%1;var x=(grwPvDir>0)?(t*102):(102-t*102);pr[i].setAttribute('class','grw-pill');pr[i].setAttribute('x',x.toFixed(1));}}}";
+  h += "if(acG){var ar=acG.querySelectorAll('rect');for(var i=0;i<ar.length;i++){";
+  h += "if(grwAcDir===0){ar[i].setAttribute('class','grw-pill ac off');}";
+  h += "else{var t=(grwPhase+i*0.5)%1;var x=(grwAcDir>0)?(t*102):(102-t*102);ar[i].setAttribute('class','grw-pill ac');ar[i].setAttribute('x',x.toFixed(1));}}}";
+  h += "requestAnimationFrame(animGrwFlow);}";
+  h += "requestAnimationFrame(animGrwFlow);";
+
   h += "var GRW_HOST='http://'+'192.168.1.15',grwInit=false;";
   h += "function updGrwW(){var p=Math.max(0,Math.min(100,parseInt(document.getElementById('g-pct').value||0)));document.getElementById('g-w').innerText='('+(p*50)+'W)';}";
   h += "function pollGrw(){fetch(GRW_HOST+'/api/status').then(r=>r.json()).then(d=>{";
   h += "var st=document.getElementById('g-st');st.innerText=d.ok?'Online 1.15':'Mat RS485';st.style.color=d.ok?'#4ade80':'#facc15';";
   h += "var pvW=Math.round(d.pvW||0),acW=Math.round(d.acW||0);";
   h += "document.getElementById('g-pv').innerText=pvW+' W';document.getElementById('g-ac').innerText=acW+' W';";
-  h += "document.getElementById('g-line-pv').setAttribute('class','grw-dash'+(pvW>2?'':' off'));";
-  h += "document.getElementById('g-line-ac').setAttribute('class','grw-dash'+(acW>2?'':' off'));";
+  h += "grwPvDir=(pvW>2)?1:0;";
+  h += "grwAcDir=(acW>2)?1:((acW<-2)?-1:0);";
   h += "document.getElementById('g-day').innerText=Number(d.eToday||0).toFixed(1)+' kWh';document.getElementById('g-tot').innerText=Number(d.eTotal||0).toFixed(1)+' kWh';";
   h += "document.getElementById('g-pv1').innerText=Number(d.vpv1||0).toFixed(1)+' V | '+Number(d.ipv1||0).toFixed(1)+' A | '+Math.round(d.pv1W||0)+' W';";
   h += "document.getElementById('g-pv2').innerText=Number(d.vpv2||0).toFixed(1)+' V | '+Number(d.ipv2||0).toFixed(1)+' A | '+Math.round(d.pv2W||0)+' W';";
   h += "document.getElementById('g-acinfo').innerText=Number(d.vac||0).toFixed(1)+' V | '+Number(d.iac||0).toFixed(1)+' A | '+Number(d.fac||50).toFixed(2)+' Hz';";
   h += "document.getElementById('g-tempcode').innerText=Number(d.tempC||0).toFixed(1)+' C | Code: '+(d.code!==undefined?d.code:1);";
   h += "if(!grwInit&&document.activeElement.id!=='g-pct'){document.getElementById('g-full').checked=!!d.full;document.getElementById('g-meter').checked=(d.meter!==undefined?!!d.meter:true);document.getElementById('g-pct').value=(d.pct!==undefined?d.pct:10);updGrwW();grwInit=true;}";
-  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline 1.15';st.style.color='#f87171';document.getElementById('g-line-pv').setAttribute('class','grw-dash off');document.getElementById('g-line-ac').setAttribute('class','grw-dash off');});}";
+  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline 1.15';st.style.color='#f87171';grwPvDir=0;grwAcDir=0;});}";
   h += "function saveGrw(){var f=document.getElementById('g-full').checked?1:0,m=document.getElementById('g-meter').checked?1:0,p=document.getElementById('g-pct').value;updGrwW();";
   h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi 1.15'));}";
   h += "setInterval(pollGrw,2500);pollGrw();";
