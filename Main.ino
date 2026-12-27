@@ -136,7 +136,6 @@ void initDefaultConfig() {
   cfg.grid_export_w = 0;
   cfg.dis1_en = 0; cfg.dis1_sh = 17; cfg.dis1_sm = 0; cfg.dis1_eh = 22; cfg.dis1_em = 0; cfg.dis1_w = 1500;
   cfg.dis2_en = 0; cfg.dis2_sh = 22; cfg.dis2_sm = 0; cfg.dis2_eh = 6;  cfg.dis2_em = 0; cfg.dis2_w = 500;
-
 }
 
 void loadConfig() {
@@ -958,10 +957,12 @@ String buildHtmlPage() {
   h += ".flow-stream.rev{animation-direction:reverse}";
   h += ".flow-stream.active{opacity:0.96}";
   h += "@keyframes flowMove{to{stroke-dashoffset:-48}}";
-  h += ".bat-val{font-size:38px;font-weight:800;margin-top:6px}";
-  h += ".bat-lbl{font-size:13px;font-weight:700;color:var(--green);margin-top:3px;letter-spacing:0.5px}";
-  h += ".badges{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:16px}";
+  h += ".ring-wrap{display:flex;flex-direction:column;align-items:center;margin-top:8px}";
+  h += ".ring-svg{width:228px;max-width:100%;height:auto;display:block}";
+  h += ".bat-lbl{font-size:13px;font-weight:700;color:var(--green);margin-top:4px;letter-spacing:0.5px}";
+  h += ".badges{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:14px}";
   h += ".badge{background:#18243b;border:1px solid var(--border);padding:6px 13px;border-radius:999px;font-size:12px;font-weight:600}";
+  h += ".grid1{display:grid;grid-template-columns:1fr;gap:12px}";
   h += ".grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}";
   h += ".grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}";
   h += ".grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}";
@@ -1002,7 +1003,7 @@ String buildHtmlPage() {
 
   h += "<div class='card hero' id='sec-overview'>";
   h += "<div class='pv-val' id='pvW'>0 W</div>";
-  h += "<div class='pv-lbl'>MẶT TRỜI (PV)</div>";
+  h += "<div class='pv-lbl' id='pvLbl'>MẶT TRỜI (PV) · TỔNG 0.0 kWh</div>";
   h += "<div class='mid-row'>";
   h += "<div class='side-box'><div class='side-val' id='gridW'>0 W</div><div class='side-lbl' id='gridLbl'>LƯỚI · 0 W</div></div>";
   h += "<div class='house-wrap'>";
@@ -1038,8 +1039,22 @@ String buildHtmlPage() {
   h += "</svg></div>";
   h += "<div class='side-box'><div class='side-val' id='loadW'>0 W</div><div class='side-lbl'>TẢI</div></div>";
   h += "</div>";
-  h += "<div class='bat-val' id='batSoc'>--%</div>";
+
+  h += "<div class='ring-wrap'>";
+  h += "<svg class='ring-svg' viewBox='0 0 230 162' xmlns='http://www.w3.org/2000/svg'>";
+  h += "<path d='M 28 134 A 87 87 0 1 1 202 134' fill='none' stroke='#1f2d47' stroke-width='13' stroke-linecap='round'/>";
+  h += "<path id='bmsRingArc' d='M 28 134 A 87 87 0 1 1 202 134' fill='none' stroke='#22c55e' stroke-width='13' stroke-linecap='round' stroke-dasharray='412' stroke-dashoffset='412'/>";
+  h += "<text x='40' y='152' fill='#8a9bb8' font-size='11' font-weight='700'>0</text>";
+  h += "<text x='184' y='152' fill='#8a9bb8' font-size='11' font-weight='700'>100</text>";
+  h += "<text id='batSoc' x='115' y='83' text-anchor='middle' fill='#22c55e' font-size='38' font-weight='800'>--%</text>";
+  h += "<rect x='71' y='92' width='88' height='22' rx='11' fill='#052e16' stroke='#22c55e' stroke-width='1.2'/>";
+  h += "<text id='bmsRingV' x='115' y='107' text-anchor='middle' fill='#dcfce7' font-size='12' font-weight='700'>--.-V</text>";
+  h += "<rect x='71' y='118' width='88' height='22' rx='11' fill='#052e16' stroke='#22c55e' stroke-width='1.2'/>";
+  h += "<text id='bmsRingA' x='115' y='133' text-anchor='middle' fill='#dcfce7' font-size='12' font-weight='700'>--.--A</text>";
+  h += "</svg>";
   h += "<div class='bat-lbl' id='batState'>PIN · CHỜ DỮ LIỆU BMS</div>";
+  h += "</div>";
+
   h += "<div class='badges'>";
   h += "<span class='badge' id='bRs485'>RS485 --</span>";
   h += "<span class='badge' id='bCan'>CAN 500K: --</span>";
@@ -1049,8 +1064,7 @@ String buildHtmlPage() {
   h += "<span class='badge' id='bExport'>Hoa luoi PV: 0 W</span>";
   h += "</div></div>";
 
-  h += "<div class='grid2'>";
-  h += "<div class='card'><div class='mini-title'>Mặt trời hôm nay</div><div class='big-num'><span id='kwhPv'>0.0</span> <span class='unit'>kWh</span></div><div class='sub-txt'>Công suất: <b id='pvSub'>0 W</b></div></div>";
+  h += "<div class='grid1'>";
   h += "<div class='card'><div class='mini-title'>Pin (8S 280Ah)</div><div class='big-num' id='batWCard'>-- W</div><div class='bars' id='socBars'></div><div class='sub-txt' id='batSub'>Chưa nhận được JK-BMS</div></div>";
   h += "</div>";
   h += "<div class='card' style='border:1px solid #1e293b;background:#111827'>";
@@ -1138,6 +1152,13 @@ String buildHtmlPage() {
   h += "function onExpCb(el){document.getElementById('gridExpW').value=el.checked?el.value:0;renderExpUI();}";
 
   h += "function renderBars(soc,ok){var n=ok?Math.round(soc/10):0,s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
+  h += "function renderBmsRing(d){var arc=document.getElementById('bmsRingArc'),socEl=document.getElementById('batSoc'),vEl=document.getElementById('bmsRingV'),aEl=document.getElementById('bmsRingA'),tot=412;";
+  h += "if(d.bmsOk){var soc=Math.max(0,Math.min(100,Math.round(d.soc)));var col=(soc>=30)?'#22c55e':((soc>=15)?'#f59e0b':'#ef4444');";
+  h += "arc.setAttribute('stroke',col);arc.setAttribute('stroke-dashoffset',String(tot-(tot*soc/100)));";
+  h += "socEl.textContent=soc+'%';socEl.setAttribute('fill',col);";
+  h += "vEl.textContent=Number(d.batV||0).toFixed(2)+'V';";
+  h += "aEl.textContent=Number(d.batA||0).toFixed(2)+'A';}";
+  h += "else{arc.setAttribute('stroke','#475569');arc.setAttribute('stroke-dashoffset',String(tot));socEl.textContent='--%';socEl.setAttribute('fill','#94a3b8');vEl.textContent='--.-V';aEl.textContent='--.--A';}}";
   h += "function updateFlows(d){";
   h += "var pvEl=document.getElementById('pathPvFlow');";
   h += "var gEl=document.getElementById('pathGridFlow');";
@@ -1165,18 +1186,17 @@ String buildHtmlPage() {
   h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' ('+d.wifiRssi+'dBm)';";
   h += "document.getElementById('curWifiIp').innerHTML='STA IP: <b>'+d.wifiIp+'</b>';";
   h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
-  h += "document.getElementById('pvSub').innerText=Math.round(d.pvW)+' W';";
+  h += "document.getElementById('pvLbl').innerText='MẶT TRỜI (PV) · TỔNG '+d.kwhPv.toFixed(1)+' kWh';";
   h += "document.getElementById('gridW').innerText=(d.gridW<-5?'-':'')+Math.round(Math.abs(d.gridW))+' W';";
   h += "document.getElementById('gridLbl').innerText=d.gridW>5?'LƯỚI · MUA':(d.gridW<-5?'LƯỚI · ĐẨY LƯỚI':'LƯỚI · 0 W');";
   h += "document.getElementById('loadW').innerText=Math.round(d.loadW)+' W';";
+  h += "renderBmsRing(d);";
   h += "if(d.bmsOk){";
-  h += "document.getElementById('batSoc').innerText=Math.round(d.soc)+'%';";
   h += "var bw=(Math.abs(d.batA)<0.25)?0:Math.round(Math.abs(d.batW));document.getElementById('batWCard').innerText=bw+' W';";
   h += "if(d.batA<=-0.25){document.getElementById('batState').innerText='PIN · XẢ '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+Math.abs(d.batA).toFixed(2)+' A xa · '+d.batTemp.toFixed(1)+'°C';}";
   h += "else if(d.batA>=0.25){document.getElementById('batState').innerText='PIN · SẠC '+bw+' W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · '+d.batA.toFixed(2)+' A sac · '+d.batTemp.toFixed(1)+'°C';}";
   h += "else{document.getElementById('batState').innerText='PIN · CHỜ 0 W';document.getElementById('batSub').innerText=Math.round(d.soc)+'% · '+d.batV.toFixed(2)+' V · 0.00 A · '+d.batTemp.toFixed(1)+'°C';}";
   h += "}else{";
-  h += "document.getElementById('batSoc').innerText='--%';";
   h += "document.getElementById('batWCard').innerText='-- W';";
   h += "document.getElementById('batState').innerText='PIN · MẤT KẾT NỐI JK-BMS';";
   h += "document.getElementById('batSub').innerText='Kiểm tra dây RX=16, TX=17 tới JK-BMS';";
@@ -1189,7 +1209,6 @@ String buildHtmlPage() {
   h += "document.getElementById('bDisCap').innerText='Xa CAN: '+d.effDisA.toFixed(1)+'A';";
   h += "document.getElementById('bExport').innerText='Hoa luoi PV: '+d.activeExportW+' W';";
   h += "document.getElementById('curDisA').value=d.effDisA.toFixed(1)+' A ('+d.allowedW+'W)';";
-  h += "document.getElementById('kwhPv').innerText=d.kwhPv.toFixed(1);";
   h += "document.getElementById('stPv').innerHTML=d.kwhPv.toFixed(1)+' <span class=\"unit\">kWh</span>';";
   h += "document.getElementById('stChg').innerHTML=d.kwhChg.toFixed(1)+' <span class=\"unit\">kWh</span>';";
   h += "document.getElementById('stDis').innerHTML=d.kwhDis.toFixed(1)+' <span class=\"unit\">kWh</span>';";
