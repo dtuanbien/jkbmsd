@@ -1208,7 +1208,11 @@ String buildHtmlPage() {
   h += "</div></div>";
 
   h += "<button class='btn' onclick='saveSettings()'>Lưu &amp; Gửi xuống thiết bị</button></div>";
-  h += "window.addEventListener('DOMContentLoaded',function(){var b=document.createElement('div');b.style.cssText='margin:8px 12px;padding:8px 10px;background:#1e293b;border-radius:8px;border:1px solid #334155;color:#e2e8f0;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:6px;';b.innerHTML='<div>Luoi Sen: <b id=\"ct_st\" style=\"color:#10b981\">--</b></div><div style=\"display:flex;gap:5px;align-items:center;\"><select id=\"ct_sel\" style=\"padding:4px 6px;border-radius:5px;background:#0f172a;color:#fff;border:1px solid #475569;font-size:12px;\"><option value=\"0\">Tu dong (15-20%)</option><option value=\"1\">Dong cung (Bat)</option><option value=\"2\">Ngat cung (Tat)</option></select><button type=\"button\" onclick=\"saveCt()\" style=\"padding:4px 10px;background:#2563eb;color:#fff;border:none;border-radius:5px;font-size:12px;font-weight:bold;\">Luu</button></div>';document.body.appendChild(b);function sCt(d){var e=document.getElementById('ct_st');if(e){e.textContent=d.on?'DONG':'NGAT';e.style.color=d.on?'#10b981':'#ef4444';}}fetch('/api/ct').then(r=>r.json()).then(d=>{sCt(d);document.getElementById('ct_sel').value=d.mode;});setInterval(()=>fetch('/api/ct').then(r=>r.json()).then(sCt),4000);window.saveCt=function(){var m=document.getElementById('ct_sel').value;fetch('/api/ct?mode='+m).then(r=>r.json()).then(d=>{sCt(d);alert('Da luu che do Contactor!');});};});";
+  h += "<div class='card' style='margin-top:10px;padding:10px;display:flex;align-items:center;justify-content:space-between;gap:6px;'>";
+  h += "<span style='font-size:13px;'>Luoi Sen: <b id='ct_st' style='color:#10b981'>--</b></span>";
+  h += "<div style='display:flex;gap:5px;'><select id='ct_sel' style='padding:5px;border-radius:6px;background:#0f172a;color:#fff;border:1px solid #334155;font-size:12px;'><option value='0'>Tu dong (15-20%)</option><option value='1'>Dong cung (Bat)</option><option value='2'>Ngat cung (Tat)</option></select>";
+  h += "<button type='button' onclick='saveCt()' style='padding:5px 12px;background:#2563eb;color:#fff;border:none;border-radius:6px;font-size:12px;font-weight:bold;'>Luu</button></div></div>";
+
   h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-diag'>Thông tin</a><a href='#sec-cfg'>Thiết lập</a><a href='/update' class='ota-link'>OTA (.bin)</a></div>";
 
   h += "<script>";
@@ -1218,6 +1222,9 @@ String buildHtmlPage() {
   h += "function normNum(v){return String(v||'').replace(',','.').trim();}";
   h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('.expcb');for(var i=0;i<cs.length;i++){var on=(parseInt(cs[i].value)===cur);cs[i].checked=on;cs[i].parentElement.style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].parentElement.style.background=on?'rgba(37,99,235,0.22)':'transparent';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
   h += "function onExpCb(el){document.getElementById('gridExpW').value=el.checked?el.value:0;renderExpUI();}";
+  h += "function sCt(d){var e=document.getElementById('ct_st');if(e){e.textContent=d.on?'DONG':'NGAT';e.style.color=d.on?'#10b981':'#ef4444';}}";
+  h += "fetch('/api/ct').then(r=>r.json()).then(d=>{sCt(d);var s=document.getElementById('ct_sel');if(s)s.value=d.mode;});";
+  h += "setInterval(()=>fetch('/api/ct').then(r=>r.json()).then(sCt),4000);function saveCt(){var m=document.getElementById('ct_sel').value;fetch('/api/ct?mode='+m).then(r=>r.json()).then(d=>{sCt(d);alert('Da luu!');});}";
 
   h += "function renderBars(soc,ok){var n=ok?Math.round(soc/10):0,s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
   h += "function renderBmsRing(d){var arc=document.getElementById('bmsRingArc'),socEl=document.getElementById('batSoc'),vEl=document.getElementById('bmsRingV'),aEl=document.getElementById('bmsRingA'),tot=442;";
