@@ -1675,6 +1675,40 @@ void handleSave() {
     connectWiFiModes();
   }
 }
+// === TU DONG NGAT LUOI SENERGY QUA RELAY OPTO (GPIO 25) ===
+#define SEN_GRID_RELAY_PIN 25
+bool senGridContactorOn = true;
+bool senAutoOffEn = true;
+float senOffSoc = 15.0f;
+float senOnSoc  = 22.0f;
+unsigned long lowSocTimerMs = 0;
+
+void updateSenergyGridContactor() {
+  if (!senAutoOffEn || !bmsOk || batVoltage < 15.0f) return;
+
+  unsigned long now = millis();
+  if (senGridContactorOn) {
+    // Tat Contactor khi SOC < 15% lien tuc trong 15 giay
+    if (batSoc < senOffSoc) {
+      if (lowSocTimerMs == 0) lowSocTimerMs = now;
+      if (now - lowSocTimerMs >= 15000) {
+        digitalWrite(SEN_GRID_RELAY_PIN, LOW);
+        senGridContactorOn = false;
+        lowSocTimerMs = 0;
+      }
+    } else {
+      lowSocTimerMs = 0;
+    }
+  } else {
+    // Bat lai Contactor khi PV sac pin len >= 20% SOC
+    struct tm ti;
+    bool isMorning = (getLocalTime(&ti, 5) && ti.tm_hour == 6 && ti.tm_min >= 30);
+    if (batSoc >= senOnSoc || isMorning) {
+      digitalWrite(SEN_GRID_RELAY_PIN, HIGH);
+      senGridContactorOn = true;
+    }
+  }
+}
 
 void setup() {
   Serial.begin(115200);
@@ -1689,6 +1723,19 @@ void setup() {
   connectWiFiModes();
   ArduinoOTA.setHostname("Senergy-4K-ESP32");
   ArduinoOTA.begin();
+  pinMode(SEN_GRID_RELAY_PIN, OUTPUT);
+  digitalWrite(SEN_GRID_RELAY_PIN, HIGH);
+
+  server.on("/api/ct", HTTP_GET, []() {
+    if (server.hasArg("on")) {
+      bool turnOn = (server.arg("on").toInt() == 1);
+      digitalWrite(SEN_GRID_RELAY_PIN, turnOn ? HIGH : LOW);
+      senGridContactorOn = turnOn;
+      server.send(200, "text/plain", turnOn ? "DA DONG LUOI SENERGY" : "DA NGAT LUOI SENERGY (0W)");
+    } else {
+      server.send(200, "text/plain", senGridContactorOn ? "TRANG THAI: DANG DONG (BAT)" : "TRANG THAI: DANG NGAT (TAT)");
+    }
+  });
 
   server.on("/", handleRoot);
   server.on("/api/status", handleStatus);
@@ -1723,6 +1770,8 @@ void loop() {
 
     requestJkBms();
     sendPylonCanFrames();
+    updateSenergyGridContactor();
+    
   }
 
   if (!otaUploading && WiFi.status() == WL_CONNECTED && (now - lastWeatherMs >= 600000 || lastWeatherMs == 0)) {
