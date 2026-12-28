@@ -1208,7 +1208,7 @@ String buildHtmlPage() {
   h += "</div></div>";
 
   h += "<button class='btn' onclick='saveSettings()'>Lưu &amp; Gửi xuống thiết bị</button></div>";
-
+  h += "window.addEventListener('DOMContentLoaded',function(){var b=document.createElement('div');b.style.cssText='margin:8px 12px;padding:8px 10px;background:#1e293b;border-radius:8px;border:1px solid #334155;color:#e2e8f0;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:6px;';b.innerHTML='<div>Luoi Sen: <b id=\"ct_st\" style=\"color:#10b981\">--</b></div><div style=\"display:flex;gap:5px;align-items:center;\"><select id=\"ct_sel\" style=\"padding:4px 6px;border-radius:5px;background:#0f172a;color:#fff;border:1px solid #475569;font-size:12px;\"><option value=\"0\">Tu dong (15-20%)</option><option value=\"1\">Dong cung (Bat)</option><option value=\"2\">Ngat cung (Tat)</option></select><button type=\"button\" onclick=\"saveCt()\" style=\"padding:4px 10px;background:#2563eb;color:#fff;border:none;border-radius:5px;font-size:12px;font-weight:bold;\">Luu</button></div>';document.body.appendChild(b);function sCt(d){var e=document.getElementById('ct_st');if(e){e.textContent=d.on?'DONG':'NGAT';e.style.color=d.on?'#10b981':'#ef4444';}}fetch('/api/ct').then(r=>r.json()).then(d=>{sCt(d);document.getElementById('ct_sel').value=d.mode;});setInterval(()=>fetch('/api/ct').then(r=>r.json()).then(sCt),4000);window.saveCt=function(){var m=document.getElementById('ct_sel').value;fetch('/api/ct?mode='+m).then(r=>r.json()).then(d=>{sCt(d);alert('Da luu che do Contactor!');});};});";
   h += "<div class='nav'><a href='#sec-overview'>Tổng quan</a><a href='#sec-stats'>Thống kê</a><a href='#sec-diag'>Thông tin</a><a href='#sec-cfg'>Thiết lập</a><a href='/update' class='ota-link'>OTA (.bin)</a></div>";
 
   h += "<script>";
@@ -1678,34 +1678,35 @@ void handleSave() {
 // === TU DONG NGAT LUOI SENERGY QUA RELAY OPTO (GPIO 25) ===
 #define SEN_GRID_RELAY_PIN 25
 bool senGridContactorOn = true;
-bool senAutoOffEn = true;
+uint8_t senCtMode = 0; // 0: Tu dong (15-20%), 1: Dong cung, 2: Ngat cung
 float senOffSoc = 15.0f;
-float senOnSoc  = 22.0f;
+float senOnSoc  = 20.0f;
 unsigned long lowSocTimerMs = 0;
 
+void applyContactorState(bool turnOn) {
+  digitalWrite(SEN_GRID_RELAY_PIN, turnOn ? HIGH : LOW);
+  senGridContactorOn = turnOn;
+}
+
 void updateSenergyGridContactor() {
-  if (!senAutoOffEn || !bmsOk || batVoltage < 15.0f) return;
+  if (senCtMode == 1) { if (!senGridContactorOn) applyContactorState(true); return; }
+  if (senCtMode == 2) { if (senGridContactorOn) applyContactorState(false); return; }
+  if (!bmsOk || batVoltage < 15.0f) return;
 
   unsigned long now = millis();
   if (senGridContactorOn) {
-    // Tat Contactor khi SOC < 15% lien tuc trong 15 giay
     if (batSoc < senOffSoc) {
       if (lowSocTimerMs == 0) lowSocTimerMs = now;
       if (now - lowSocTimerMs >= 15000) {
-        digitalWrite(SEN_GRID_RELAY_PIN, LOW);
-        senGridContactorOn = false;
+        applyContactorState(false);
         lowSocTimerMs = 0;
       }
     } else {
       lowSocTimerMs = 0;
     }
   } else {
-    // Bat lai Contactor khi PV sac pin len >= 20% SOC
-    struct tm ti;
-    bool isMorning = (getLocalTime(&ti, 5) && ti.tm_hour == 6 && ti.tm_min >= 30);
-    if (batSoc >= senOnSoc || isMorning) {
-      digitalWrite(SEN_GRID_RELAY_PIN, HIGH);
-      senGridContactorOn = true;
+    if (batSoc >= senOnSoc) {
+      applyContactorState(true);
     }
   }
 }
@@ -1724,17 +1725,22 @@ void setup() {
   ArduinoOTA.setHostname("Senergy-4K-ESP32");
   ArduinoOTA.begin();
   pinMode(SEN_GRID_RELAY_PIN, OUTPUT);
-  digitalWrite(SEN_GRID_RELAY_PIN, HIGH);
+  prefs.begin("senergy_cfg", true);
+  senCtMode = prefs.getUChar("ct_mode", 0);
+  prefs.end();
+  applyContactorState(senCtMode != 2);
 
   server.on("/api/ct", HTTP_GET, []() {
-    if (server.hasArg("on")) {
-      bool turnOn = (server.arg("on").toInt() == 1);
-      digitalWrite(SEN_GRID_RELAY_PIN, turnOn ? HIGH : LOW);
-      senGridContactorOn = turnOn;
-      server.send(200, "text/plain", turnOn ? "DA DONG LUOI SENERGY" : "DA NGAT LUOI SENERGY (0W)");
-    } else {
-      server.send(200, "text/plain", senGridContactorOn ? "TRANG THAI: DANG DONG (BAT)" : "TRANG THAI: DANG NGAT (TAT)");
+    if (server.hasArg("mode")) {
+      senCtMode = (uint8_t)server.arg("mode").toInt();
+      prefs.begin("senergy_cfg", false);
+      prefs.putUChar("ct_mode", senCtMode);
+      prefs.end();
+      if (senCtMode == 1) applyContactorState(true);
+      else if (senCtMode == 2) applyContactorState(false);
     }
+    String json = "{\"on\":" + String(senGridContactorOn ? 1 : 0) + ",\"mode\":" + String(senCtMode) + "}";
+    server.send(200, "application/json", json);
   });
 
   server.on("/", handleRoot);
