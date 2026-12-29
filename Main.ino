@@ -806,6 +806,23 @@ void sendPylonCanFrames() {
   twai_message_t rxMsg;
   while (twai_receive(&rxMsg, 0) == ESP_OK) {
   }
+  // Tu dong ngat CAN 4 giay de danh thuc Senergy neu dang gio xa ma khong chiu xa
+  static unsigned long stuckDisStartMs = 0;
+  static unsigned long canPauseUntilMs = 0;
+  unsigned long nowMs = millis();
+  if (nowMs < canPauseUntilMs) return; // Tam ngung gui CAN 4 giay mo phong Reboot
+
+  float curDisCheck = getActiveDischargeAmps();
+  if (bmsOk && curDisCheck > 1.0f && batSoc > 20.0f && invGridW > 150.0f && batCurrent > -1.0f && invPvRawW < 50.0f) {
+    if (stuckDisStartMs == 0) stuckDisStartMs = nowMs;
+    if (nowMs - stuckDisStartMs >= 45000) {
+      canPauseUntilMs = nowMs + 4000; // Ngat phat CAN 4 giay cho Senergy reset phien BMS
+      stuckDisStartMs = 0;
+      return;
+    }
+  } else {
+    stuckDisStartMs = 0;
+  }
 
   float disLimitA = getActiveDischargeAmps(nullptr);
   float chgLimitA = (cfg.max_charge_a > 0.0f) ? cfg.max_charge_a : 0.0f;
