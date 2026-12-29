@@ -783,7 +783,8 @@ int getPvGridExportWatts() {
   int cleanSurplusW = (int)invPvEffW - (int)invLoadW - reserveBatW;
 
   if (cleanSurplusW < 30) return 0;
-  int targetW = (cleanSurplusW < cfg.grid_export_w) ? cleanSurplusW : cfg.grid_export_w;
+ int maxExp = (cfg.grid_export_w == 100) ? 4000 : cfg.grid_export_w;
+ int targetW = (cleanSurplusW < maxExp) ? cleanSurplusW : maxExp;
   return (targetW / 10) * 10;
 }
 
@@ -1217,7 +1218,7 @@ String buildHtmlPage() {
   h += "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'><label style='color:#60a5fa;font-weight:700;margin:0'>Đẩy lưới PV dư (Chừa Tải + 250W sạc)</label><span id='expBadgeTxt' style='font-size:12px;font-weight:700;color:#94a3b8'>Tắt (0W)</span></div>";
   h += "<input type='hidden' id='gridExpW' value='0'>";
   h += "<div style='display:grid;grid-template-columns:repeat(5,1fr);gap:5px'>";
-  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='100' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>100W</b></label>";
+  h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='100' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>100%</b></label>";
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='200' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>200W</b></label>";
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='300' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>300W</b></label>";
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='400' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>400W</b></label>";
