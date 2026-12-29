@@ -807,17 +807,29 @@ void sendPylonCanFrames() {
   twai_message_t rxMsg;
   while (twai_receive(&rxMsg, 0) == ESP_OK) {
   }
-  // Tu dong ngat CAN 4 giay de danh thuc Senergy neu dang gio xa ma khong chiu xa
+  
+  // Tu dong reset driver CAN 5 giay neu dang gio xa ma Senergy bo xa (mua luoi > 90W)
   static unsigned long stuckDisStartMs = 0;
   static unsigned long canPauseUntilMs = 0;
+  static bool canWasStopped = false;
   unsigned long nowMs = millis();
-  if (nowMs < canPauseUntilMs) return; // Tam ngung gui CAN 4 giay mo phong Reboot
+
+  if (nowMs < canPauseUntilMs) {
+    if (!canWasStopped) {
+      twai_stop(); // Ngat han xung CAN vat ly mo phong Reboot ESP32
+      canWasStopped = true;
+    }
+    return;
+  } else if (canWasStopped) {
+    twai_start(); // Khoi dong lai driver CAN sau 5 giay
+    canWasStopped = false;
+  }
 
   float curDisCheck = getActiveDischargeAmps();
-  if (bmsOk && curDisCheck > 1.0f && batSoc > 20.0f && invGridW > 150.0f && batCurrent > -1.0f && invPvRawW < 50.0f) {
+  if (bmsOk && curDisCheck > 1.0f && batSoc > 20.0f && invGridW > 90.0f && batCurrent > -2.0f && invPvRawW < 50.0f) {
     if (stuckDisStartMs == 0) stuckDisStartMs = nowMs;
-    if (nowMs - stuckDisStartMs >= 45000) {
-      canPauseUntilMs = nowMs + 4000; // Ngat phat CAN 4 giay cho Senergy reset phien BMS
+    if (nowMs - stuckDisStartMs >= 30000) {
+      canPauseUntilMs = nowMs + 5000;
       stuckDisStartMs = 0;
       return;
     }
