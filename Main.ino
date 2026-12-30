@@ -783,8 +783,8 @@ int getPvGridExportWatts() {
   int cleanSurplusW = (int)invPvEffW - (int)invLoadW - reserveBatW;
 
   if (cleanSurplusW < 30) return 0;
- int maxExp = (cfg.grid_export_w == 100) ? 4000 : cfg.grid_export_w;
- int targetW = (cleanSurplusW < maxExp) ? cleanSurplusW : maxExp;
+  int maxExp = (cfg.grid_export_w == 100) ? 4000 : cfg.grid_export_w;
+  int targetW = (cleanSurplusW < maxExp) ? cleanSurplusW : maxExp;
   return (targetW / 10) * 10;
 }
 
@@ -807,7 +807,7 @@ void sendPylonCanFrames() {
   twai_message_t rxMsg;
   while (twai_receive(&rxMsg, 0) == ESP_OK) {
   }
-  
+
   // Tu dong reset driver CAN 5 giay neu dang gio xa ma Senergy bo xa (mua luoi > 90W)
   static unsigned long stuckDisStartMs = 0;
   static unsigned long canPauseUntilMs = 0;
@@ -816,12 +816,12 @@ void sendPylonCanFrames() {
 
   if (nowMs < canPauseUntilMs) {
     if (!canWasStopped) {
-      twai_stop(); // Ngat han xung CAN vat ly mo phong Reboot ESP32
+      twai_stop();
       canWasStopped = true;
     }
     return;
   } else if (canWasStopped) {
-    twai_start(); // Khoi dong lai driver CAN sau 5 giay
+    twai_start();
     canWasStopped = false;
   }
 
@@ -922,39 +922,70 @@ void sendPylonCanFrames() {
   }
 }
 
-void loadSenHist() {
-  prefs.begin("senergy_cfg", true);
-  if (prefs.getBytesLength("sen_h30") == sizeof(senHist)) {
-    prefs.getBytes("sen_h30", senHist, sizeof(senHist));
-  }
-  prefs.end();
-}
-
 void saveSenHist() {
   prefs.begin("senergy_cfg", false);
   prefs.putBytes("sen_h30", senHist, sizeof(senHist));
   prefs.end();
 }
 
+void dedupSenHist() {
+  SenDayRec clean[30] = {0};
+  int cnt = 0;
+  for (int i = 0; i < 30; i++) {
+    if (senHist[i].d == 0 || senHist[i].m == 0) continue;
+    int found = -1;
+    for (int j = 0; j < cnt; j++) {
+      if (clean[j].d == senHist[i].d && clean[j].m == senHist[i].m) {
+        found = j;
+        break;
+      }
+    }
+    if (found >= 0) {
+      if (senHist[i].pv10 > clean[found].pv10) clean[found].pv10 = senHist[i].pv10;
+    } else if (cnt < 30) {
+      clean[cnt++] = senHist[i];
+    }
+  }
+  memset(senHist, 0, sizeof(senHist));
+  int start = 30 - cnt;
+  for (int i = 0; i < cnt; i++) senHist[start + i] = clean[i];
+}
+
+void loadSenHist() {
+  prefs.begin("senergy_cfg", true);
+  if (prefs.getBytesLength("sen_h30") == sizeof(senHist)) {
+    prefs.getBytes("sen_h30", senHist, sizeof(senHist));
+  }
+  prefs.end();
+  dedupSenHist();
+  saveSenHist();
+}
+
 void updateTodaySenHist(bool persistFlash) {
   struct tm tiH;
-  bool hasTime = getLocalTime(&tiH, 10);
-  uint8_t cd = hasTime ? (uint8_t)tiH.tm_mday : 0;
-  uint8_t cm = hasTime ? (uint8_t)(tiH.tm_mon + 1) : 0;
+  if (WiFi.status() != WL_CONNECTED || !getLocalTime(&tiH, 10) || tiH.tm_year < 124) {
+    return;
+  }
+
+  uint8_t cd = (uint8_t)tiH.tm_mday;
+  uint8_t cm = (uint8_t)(tiH.tm_mon + 1);
   uint16_t v10 = (uint16_t)round(max(0.0f, kwhPv) * 10.0f);
 
-  if (hasTime) {
-    if (senHist[29].d == 0) {
-      senHist[29] = {cd, cm, v10};
-    } else if (senHist[29].d != cd || senHist[29].m != cm) {
-      for (int i = 0; i < 29; i++) senHist[i] = senHist[i + 1];
-      senHist[29] = {cd, cm, v10};
-    } else if (v10 > senHist[29].pv10) {
-      senHist[29].pv10 = v10;
+  int foundIdx = -1;
+  for (int i = 0; i < 30; i++) {
+    if (senHist[i].d == cd && senHist[i].m == cm) {
+      foundIdx = i;
+      break;
     }
-  } else if (v10 > senHist[29].pv10) {
-    senHist[29].pv10 = v10;
   }
+
+  if (foundIdx >= 0) {
+    if (v10 > senHist[foundIdx].pv10) senHist[foundIdx].pv10 = v10;
+  } else {
+    for (int i = 0; i < 29; i++) senHist[i] = senHist[i + 1];
+    senHist[29] = {cd, cm, v10};
+  }
+
   if (persistFlash) saveSenHist();
 }
 
@@ -963,7 +994,7 @@ String buildHtmlPage() {
   h += "<!DOCTYPE html><html lang='vi'><head><meta charset='UTF-8'>";
   h += "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>";
   h += "<title>Senergy 4k</title><style>";
-  h += ":root{--bg:#0b111e;--card:#131c2e;--border:#1f2d47;--text:#eef3fb;--muted:#8a9bb8;--green:#22c55e;--amber:#f59e0b;--blue:#38bdf8;--red:#f87171}";
+  h += ":root{--bg:#060c18;--card:#0f192d;--border:#1f2d47;--text:#eef3fb;--muted:#8a9bb8;--green:#22c55e;--amber:#f59e0b;--blue:#38bdf8;--red:#f87171}";
   h += "*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}";
   h += "body{background:var(--bg);color:var(--text);padding:12px 12px 82px;max-width:540px;margin:0 auto}";
   h += ".topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}";
@@ -972,21 +1003,15 @@ String buildHtmlPage() {
   h += ".dot{width:8px;height:8px;border-radius:50%;background:var(--green)}";
   h += ".sub-top{display:flex;justify-content:flex-end;margin-bottom:10px}";
   h += ".temp-pill{background:#131c2e;border:1px solid var(--border);color:#fbbf24;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700}";
-  h += ".card{background:var(--card);border:1px solid var(--border);border-radius:22px;padding:18px 14px;margin-bottom:14px}";
+  h += ".card{background:var(--card);border:1px solid var(--border);border-radius:22px;padding:16px 14px;margin-bottom:14px}";
   h += ".hero{text-align:center}";
-  h += ".pv-val{font-size:40px;font-weight:800;letter-spacing:-0.5px}";
-  h += ".pv-lbl{color:var(--amber);font-size:13px;font-weight:700;margin-top:4px;letter-spacing:0.6px}";
-  h += ".mid-row{display:flex;align-items:center;justify-content:space-between;margin:8px 0 6px}";
-  h += ".side-box{width:21%;text-align:center}";
-  h += ".side-val{font-size:23px;font-weight:800}";
-  h += ".side-lbl{font-size:11px;font-weight:700;margin-top:4px;color:var(--muted);letter-spacing:0.4px}";
-  h += ".house-wrap{width:58%;display:flex;justify-content:center;align-items:center}";
-  h += ".house-svg{width:100%;max-width:340px;height:auto;display:block;overflow:visible}";
-  h += ".flow-base{fill:none;stroke-linecap:round;stroke-linejoin:round;opacity:0.28}";
-  h += ".flow-stream{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:14 10;animation:flowMove 1.15s linear infinite;opacity:0}";
+  h += ".optic-box{background:radial-gradient(circle at 50% 45%,#132646,#070e1c 74%);border:1px solid #243e6b;border-radius:20px;padding:10px 6px;margin-bottom:12px}";
+  h += ".optic-svg{width:100%;height:auto;display:block;overflow:visible}";
+  h += ".flow-base{fill:none;stroke:#1e3357;stroke-width:6;stroke-linecap:round;stroke-linejoin:round}";
+  h += ".flow-stream{fill:none;stroke-width:5.5;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:12 14;animation:flowMove 0.9s linear infinite;opacity:0}";
   h += ".flow-stream.rev{animation-direction:reverse}";
-  h += ".flow-stream.active{opacity:0.96}";
-  h += "@keyframes flowMove{to{stroke-dashoffset:-48}}";
+  h += ".flow-stream.active{opacity:1;filter:drop-shadow(0 0 6px currentColor)}";
+  h += "@keyframes flowMove{to{stroke-dashoffset:-52}}";
   h += ".ring-wrap{display:flex;flex-direction:column;align-items:center;margin:8px auto 4px;padding:12px 10px 10px;background:#09101c;border:1px solid #1a2942;border-radius:20px;max-width:310px}";
   h += ".ring-svg{width:248px;max-width:100%;height:auto;display:block}";
   h += ".bat-lbl{font-size:13px;font-weight:800;color:var(--green);margin-top:2px;letter-spacing:0.5px}";
@@ -1054,44 +1079,45 @@ String buildHtmlPage() {
   h += "</div>";
   h += "<div class='sub-top'><div class='temp-pill' id='weatherTemp'>Thời tiết: --°C</div></div>";
 
+  // === TRUC QUANG SENERGY: TRU LUOI TREN - INVERTER GIUA - PV TRAI - PIN & TAI DUOI ===
   h += "<div class='card hero' id='sec-overview'>";
-  h += "<div class='pv-val' id='pvW'>0 W</div>";
-  h += "<div class='pv-lbl' id='pvLbl'>MẶT TRỜI (PV) · TỔNG 0.0 kWh</div>";
-  h += "<div class='mid-row'>";
-  h += "<div class='side-box'><div class='side-val' id='gridW'>0 W</div><div class='side-lbl' id='gridLbl'>LƯỚI · 0 W</div></div>";
-  h += "<div class='house-wrap'>";
-  h += "<svg class='house-svg' viewBox='0 0 360 280' xmlns='http://www.w3.org/2000/svg'>";
-  h += "<polygon points='180,256 22,182 180,108 338,182' fill='#0d182b' stroke='#243a63' stroke-width='2'/>";
-  h += "<polygon points='180,236 52,176 180,116 308,176' fill='none' stroke='#1b2d4d' stroke-width='1.2' stroke-dasharray='6 6'/>";
-  h += "<line x1='34' y1='174' x2='34' y2='42' stroke='#64748b' stroke-width='3.6' stroke-linecap='round'/>";
-  h += "<line x1='16' y1='60' x2='52' y2='60' stroke='#64748b' stroke-width='2.8' stroke-linecap='round'/>";
-  h += "<line x1='20' y1='78' x2='48' y2='78' stroke='#64748b' stroke-width='2.8' stroke-linecap='round'/>";
-  h += "<path id='pathGridBase' class='flow-base' d='M34,126 L124,168' stroke='#38bdf8' stroke-width='5'/>";
-  h += "<path id='pathGridFlow' class='flow-stream' d='M34,126 L124,168' stroke='#38bdf8' stroke-width='5'/>";
-  h += "<polygon points='92,174 180,216 180,128 92,86' fill='#162642' stroke='#335082' stroke-width='2'/>";
-  h += "<polygon points='180,216 268,174 268,86 180,128' fill='#1b2f52' stroke='#3b5c94' stroke-width='2'/>";
-  h += "<polygon points='110,132 136,145 136,170 110,157' fill='#f59e0b' opacity='0.9'/>";
-  h += "<polygon points='222,145 248,132 248,157 222,170' fill='#f59e0b' opacity='0.9'/>";
-  h += "<polygon points='68,88 180,26 292,86 180,144' fill='#0f294a' stroke='#38bdf8' stroke-width='2.6'/>";
-  h += "<polygon points='90,84 180,34 270,84 180,132' fill='#1d4ed8' stroke='#7dd3fc' stroke-width='2.2'/>";
-  h += "<line x1='120' y1='67' x2='210' y2='115' stroke='#93c5fd' stroke-width='1.5'/>";
-  h += "<line x1='150' y1='50' x2='240' y2='99' stroke='#93c5fd' stroke-width='1.5'/>";
-  h += "<line x1='180' y1='34' x2='135' y2='108' stroke='#93c5fd' stroke-width='1.5'/>";
-  h += "<line x1='225' y1='59' x2='180' y2='132' stroke='#93c5fd' stroke-width='1.5'/>";
-  h += "<path id='pathPvBase' class='flow-base' d='M180,104 L156,154' stroke='#f59e0b' stroke-width='5'/>";
-  h += "<path id='pathPvFlow' class='flow-stream' d='M180,104 L156,154' stroke='#fbbf24' stroke-width='5'/>";
-  h += "<rect x='142' y='152' width='28' height='34' rx='5' fill='#10b981' stroke='#ecfdf5' stroke-width='1.8'/>";
-  h += "<polygon points='248,208 296,184 296,138 248,162' fill='#0f2922' stroke='#10b981' stroke-width='2.4'/>";
-  h += "<polygon points='230,199 248,208 248,162 230,153' fill='#0b1f1a' stroke='#10b981' stroke-width='2'/>";
-  h += "<polygon points='230,153 278,129 296,138 248,162' fill='#143b30' stroke='#34d399' stroke-width='1.6'/>";
-  h += "<path id='pathBatBase' class='flow-base' d='M170,174 L230,178' stroke='#10b981' stroke-width='5'/>";
-  h += "<path id='pathBatFlow' class='flow-stream' d='M170,174 L230,178' stroke='#34d399' stroke-width='5'/>";
-  h += "<path id='pathLoadBase' class='flow-base' d='M268,142 L326,170' stroke='#f59e0b' stroke-width='4.5'/>";
-  h += "<path id='pathLoadFlow' class='flow-stream' d='M268,142 L326,170' stroke='#fbbf24' stroke-width='4.5'/>";
-  h += "<circle cx='326' cy='170' r='5' fill='#f59e0b' opacity='0.85'/>";
+  h += "<div class='optic-box'><svg class='optic-svg' viewBox='0 0 420 330' xmlns='http://www.w3.org/2000/svg'>";
+  // Truc quang (Base + Stream)
+  h += "<path class='flow-base' d='M210,64 L210,126'/>";
+  h += "<path id='pathGridFlow' class='flow-stream' style='color:#f87171' stroke='#f87171' d='M210,64 L210,126'/>";
+  h += "<path class='flow-base' d='M118,166 L154,166'/>";
+  h += "<path id='pathPvFlow' class='flow-stream' style='color:#fbbf24' stroke='#fbbf24' d='M118,166 L154,166'/>";
+  h += "<path class='flow-base' d='M174,206 L112,262'/>";
+  h += "<path id='pathBatFlow' class='flow-stream' style='color:#22c55e' stroke='#22c55e' d='M174,206 L112,262'/>";
+  h += "<path class='flow-base' d='M246,206 L308,262'/>";
+  h += "<path id='pathLoadFlow' class='flow-stream' style='color:#38bdf8' stroke='#38bdf8' d='M246,206 L308,262'/>";
+  // Node Tru luoi (TREN)
+  h += "<g transform='translate(210,36)'>";
+  h += "<rect x='-84' y='-28' width='168' height='56' rx='16' fill='#1a1322' stroke='#f87171' stroke-width='2'/>";
+  h += "<text y='-8' id='gridLbl' text-anchor='middle' fill='#fca5a5' font-size='11' font-weight='800'>LƯỚI · 0 W</text>";
+  h += "<text y='16' id='gridW' text-anchor='middle' fill='#f87171' font-size='20' font-weight='900'>0 W</text></g>";
+  // Node PV (TRAI)
+  h += "<g transform='translate(62,166)'>";
+  h += "<rect x='-56' y='-36' width='112' height='72' rx='16' fill='#1e190b' stroke='#fbbf24' stroke-width='2'/>";
+  h += "<text y='-14' text-anchor='middle' fill='#fcd34d' font-size='11' font-weight='800'>MẶT TRỜI (PV)</text>";
+  h += "<text y='9' id='pvW' text-anchor='middle' fill='#fbbf24' font-size='19' font-weight='900'>0 W</text>";
+  h += "<text y='26' id='pvLbl' text-anchor='middle' fill='#94a3b8' font-size='9.5' font-weight='700'>0.0 kWh</text></g>";
+  // Inverter trung tam (GIUA)
+  h += "<rect x='154' y='126' width='112' height='80' rx='18' fill='#101e36' stroke='#f97316' stroke-width='2.6'/>";
+  h += "<text x='210' y='154' text-anchor='middle' fill='#38bdf8' font-size='13' font-weight='900'>SENERGY 4K</text>";
+  h += "<rect x='174' y='164' width='72' height='26' rx='7' fill='#061020' stroke='#25406b' stroke-width='1.5'/>";
+  h += "<text x='210' y='182' text-anchor='middle' fill='#4ade80' font-size='11' font-weight='800'>HYBRID</text>";
+  // Node Pin (DUOI TRAI)
+  h += "<g transform='translate(106,290)'>";
+  h += "<rect x='-92' y='-30' width='184' height='60' rx='16' fill='#092116' stroke='#22c55e' stroke-width='2'/>";
+  h += "<text y='-8' text-anchor='middle' fill='#86efac' font-size='11' font-weight='800'>PIN JK-BMS 8S 280Ah</text>";
+  h += "<text y='15' id='batQuick' text-anchor='middle' fill='#22c55e' font-size='17' font-weight='900'>--% · 0 W</text></g>";
+  // Node Tai nha (DUOI PHAI)
+  h += "<g transform='translate(314,290)'>";
+  h += "<rect x='-92' y='-30' width='184' height='60' rx='16' fill='#0a1d35' stroke='#38bdf8' stroke-width='2'/>";
+  h += "<text y='-8' text-anchor='middle' fill='#7dd3fc' font-size='11' font-weight='800'>TẢI TRONG NHÀ</text>";
+  h += "<text y='15' id='loadW' text-anchor='middle' fill='#38bdf8' font-size='20' font-weight='900'>0 W</text></g>";
   h += "</svg></div>";
-  h += "<div class='side-box'><div class='side-val' id='loadW'>0 W</div><div class='side-lbl'>TẢI</div></div>";
-  h += "</div>";
 
   h += "<div class='ring-wrap'>";
   h += "<svg class='ring-svg' viewBox='0 0 260 220' xmlns='http://www.w3.org/2000/svg'>";
@@ -1271,7 +1297,7 @@ String buildHtmlPage() {
   h += "var lEl=document.getElementById('pathLoadFlow');";
   h += "pvEl.className.baseVal='flow-stream'+(d.pvW>5?' active':'');";
   h += "if(Math.abs(d.gridW)>5){gEl.className.baseVal='flow-stream active'+(d.gridW<-5?' rev':'');}else{gEl.className.baseVal='flow-stream';}";
-  h += "if(d.bmsOk&&Math.abs(d.batA)>=0.25){bEl.className.baseVal='flow-stream active'+(d.batA<=-0.25?' rev':'');}else{bEl.className.baseVal='flow-stream';}";
+  h += "if(d.bmsOk&&Math.abs(d.batA)>=0.25){bEl.className.baseVal='flow-stream active'+(d.batA>=0.25?'':' rev');}else{bEl.className.baseVal='flow-stream';}";
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
   h += "function renderSen30(d){var c=document.getElementById('senChart30');if(!c)return;var hist=(d&&Array.isArray(d.senHist)&&d.senHist.length)?d.senHist:[];";
@@ -1290,11 +1316,13 @@ String buildHtmlPage() {
   h += "document.getElementById('curApIp').innerText=d.apIp;";
   h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' ('+d.wifiRssi+'dBm)';";
   h += "document.getElementById('curWifiIp').innerHTML='STA IP: <b>'+d.wifiIp+'</b>';";
-  h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
-  h += "document.getElementById('pvLbl').innerText='MẶT TRỜI (PV) · TỔNG '+d.kwhPv.toFixed(1)+' kWh';";
-  h += "document.getElementById('gridW').innerText=(d.gridW<-5?'-':'')+Math.round(Math.abs(d.gridW))+' W';";
-  h += "document.getElementById('gridLbl').innerText=d.gridW>5?'LƯỚI · MUA':(d.gridW<-5?'LƯỚI · ĐẨY LƯỚI':'LƯỚI · 0 W');";
-  h += "document.getElementById('loadW').innerText=Math.round(d.loadW)+' W';";
+  h += "document.getElementById('pvW').textContent=Math.round(d.pvW)+' W';";
+  h += "document.getElementById('pvLbl').textContent='TỔNG '+d.kwhPv.toFixed(1)+' kWh';";
+  h += "document.getElementById('gridW').textContent=(d.gridW<-5?'-':'')+Math.round(Math.abs(d.gridW))+' W';";
+  h += "document.getElementById('gridLbl').textContent=d.gridW>5?'LƯỚI · MUA':(d.gridW<-5?'LƯỚI · ĐẨY LƯỚI':'LƯỚI · 0 W');";
+  h += "document.getElementById('loadW').textContent=Math.round(d.loadW)+' W';";
+  h += "var bwQ=d.bmsOk?Math.round(Math.abs(d.batW)):0;";
+  h += "document.getElementById('batQuick').textContent=(d.bmsOk?Math.round(d.soc)+'%':'--%')+' · '+bwQ+' W';";
   h += "renderBmsRing(d);";
   h += "var ahLeft=(280*(Math.max(0,Math.min(100,d.soc))/100)).toFixed(1);";
   h += "if(d.bmsOk){";
@@ -1349,7 +1377,7 @@ String buildHtmlPage() {
   h += "else{var t=(grwPhase+i*0.5)%1;var x=(grwPvDir>0)?(t*102):(102-t*102);pr[i].setAttribute('class','grw-pill');pr[i].setAttribute('x',x.toFixed(1));}}}";
   h += "if(acG){var ar=acG.querySelectorAll('rect');for(var i=0;i<ar.length;i++){";
   h += "if(grwAcDir===0){ar[i].setAttribute('class','grw-pill ac off');}";
-  h += "else{var t=(grwPhase+i*0.5)%1;var x=(grwAcDir>0)?(t*102):(102-t*102);ar[i].setAttribute('class','grw-pill ac');pr[i];ar[i].setAttribute('x',x.toFixed(1));}}}";
+  h += "else{var t=(grwPhase+i*0.5)%1;var x=(grwAcDir>0)?(t*102):(102-t*102);ar[i].setAttribute('class','grw-pill ac');ar[i].setAttribute('x',x.toFixed(1));}}}";
   h += "requestAnimationFrame(animGrwFlow);}";
   h += "requestAnimationFrame(animGrwFlow);";
 
@@ -1467,7 +1495,7 @@ void handleUpdateUpload() {
 void handleStatus() {
   struct tm timeinfo;
   char timeStr[16] = "--:--:--";
-  bool ntpOk = (WiFi.status() == WL_CONNECTED) && getLocalTime(&timeinfo, 5);
+  bool ntpOk = (WiFi.status() == WL_CONNECTED) && getLocalTime(&timeinfo, 5) && timeinfo.tm_year >= 124;
   if (ntpOk) {
     strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &timeinfo);
   }
@@ -1532,16 +1560,12 @@ void handleStatus() {
   for (int i = 0; i < 30; i++) {
     if (i > 0) json += ",";
     char dt[16];
-    if (i == 29) {
-      if (ntpOk) snprintf(dt, sizeof(dt), "%02d/%02d", timeinfo.tm_mday, timeinfo.tm_mon + 1);
-      else if (senHist[29].d > 0) snprintf(dt, sizeof(dt), "%02d/%02d", senHist[29].d, senHist[29].m);
-      else strcpy(dt, "Nay");
-    } else if (senHist[i].d > 0) {
+    if (senHist[i].d > 0) {
       snprintf(dt, sizeof(dt), "%02d/%02d", senHist[i].d, senHist[i].m);
     } else {
       strcpy(dt, "--/--");
     }
-    float valShow = (i == 29) ? max(kwhPv, senHist[29].pv10 * 0.1f) : (senHist[i].pv10 * 0.1f);
+    float valShow = (i == 29 && ntpOk) ? max(kwhPv, senHist[29].pv10 * 0.1f) : (senHist[i].pv10 * 0.1f);
     json += "{\"d\":\"" + String(dt) + "\",\"v\":" + String(valShow, 1) + "}";
   }
   json += "],";
@@ -1712,6 +1736,7 @@ void handleSave() {
     connectWiFiModes();
   }
 }
+
 // === TU DONG NGAT LUOI SENERGY QUA RELAY OPTO (GPIO 25) ===
 #define SEN_GRID_RELAY_PIN 25
 bool senGridContactorOn = true;
@@ -1814,7 +1839,6 @@ void loop() {
     requestJkBms();
     sendPylonCanFrames();
     updateSenergyGridContactor();
-    
   }
 
   if (!otaUploading && WiFi.status() == WL_CONNECTED && (now - lastWeatherMs >= 600000 || lastWeatherMs == 0)) {
@@ -1827,7 +1851,7 @@ void loop() {
     lastEnergyMs = now;
 
     struct tm timeinfo;
-    if (WiFi.status() == WL_CONNECTED && getLocalTime(&timeinfo, 5)) {
+    if (WiFi.status() == WL_CONNECTED && getLocalTime(&timeinfo, 5) && timeinfo.tm_year >= 124) {
       if (lastDay != -1 && lastDay != timeinfo.tm_mday) {
         saveSenHist();
         kwhPv = kwhChg = kwhDis = kwhBuy = kwhSell = kwhLoad = 0.0f;
