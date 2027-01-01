@@ -234,6 +234,7 @@ void saveConfig() {
   prefs.putFloat("s_pv", cfg.scale_pv);
   prefs.putFloat("chg_a", cfg.max_charge_a);
   prefs.putFloat("dis_a", cfg.max_discharge_a);
+  cfg.grid_export_w = cfg.grid_export_w;
   prefs.putInt("g_exp_w", cfg.grid_export_w);
   prefs.putUChar("d1_en", cfg.dis1_en);
   prefs.putUChar("d1_sh", cfg.dis1_sh); prefs.putUChar("d1_sm", cfg.dis1_sm);
@@ -1266,11 +1267,11 @@ String buildHtmlPage() {
   h += "<div style='margin-top:14px'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'>";
   h += "<span class='mini-title' id='senMoTtl' style='margin:0'>NGÀY (SENERGY)</span>";
   h += "<span id='senSelDay' style='font-size:11px;color:#38bdf8;font-weight:700'>Chạm cột xem chi tiết</span></div>";
-  h += "<div id='senChartD' style='display:flex;align-items:flex-end;gap:4px;height:105px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 8px 6px;overflow-x:auto'></div></div>";
+  h += "<div id='senChartD' style='display:flex;align-items:flex-end;justify-content:center;height:112px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 8px 6px;overflow:hidden'></div></div>";
   h += "<div style='margin-top:14px'><div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px'>";
   h += "<span class='mini-title' id='senYrTtl' style='margin:0'>THÁNG (SENERGY)</span>";
   h += "<span id='senSelMon' style='font-size:11px;color:#f59e0b;font-weight:700'>Chạm cột xem chi tiết</span></div>";
-  h += "<div id='senChartM' style='display:flex;align-items:flex-end;gap:4px;height:105px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 8px 6px;overflow-x:auto'></div></div>";
+  h += "<div id='senChartM' style='display:flex;align-items:flex-end;justify-content:center;height:112px;background:#0b1222;border:1px solid #1e293b;border-radius:10px;padding:10px 8px 6px;overflow:hidden'></div></div>";
   h += "</div>";
 
   h += "<div class='card'><div style='display:flex;justify-content:space-between;margin-bottom:10px'><b>Chi tiết 8 Cell JK-BMS</b><span style='font-size:12px;color:var(--red)' id='bmsStatus'>MẤT UART</span></div><div class='grid4' id='cellsGrid'></div></div>";
@@ -1356,13 +1357,20 @@ String buildHtmlPage() {
   h += "var box=document.getElementById(boxId);if(!box)return;";
   h += "var list=Array.isArray(arr)?arr:[];var n=Math.max(1,Math.min(cols,list.length||cols));var mx=0.5;";
   h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;if(v>mx)mx=v;}";
-  h += "box.innerHTML='';";
+  h += "var targetW=(n===1)?'38%':((n<=3)?(n*26+'%'):'100%');";
+  h += "var gapPx=(n<=12)?(n===1?0:6):(n<=20?3:2);";
+  h += "box.style.overflowX='hidden';box.style.justifyContent='center';box.style.gap='0';";
+  h += "box.innerHTML='<div style=\"display:flex;align-items:flex-end;justify-content:space-between;width:'+targetW+';height:100%;gap:'+gapPx+'px\"></div>';";
+  h += "var inner=box.firstChild;";
   h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;var pct=Math.max(4,Math.round((v/mx)*100));";
-  h += "var col=document.createElement('div');col.style.cssText='flex:1;min-width:12px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';";
+  h += "var col=document.createElement('div');col.style.cssText='flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';";
   h += "col.onclick=(function(idx,val){return function(){var el=document.getElementById(lblId);if(el)el.innerText=fmtFn(idx,val);};})(i,v);";
-  h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+pct+'%;background:'+(i===activeIdx?'linear-gradient(180deg,#4ade80,#16a34a)':color)+';border-radius:3px 3px 0 0;min-height:2px';";
-  h += "var lbl=document.createElement('div');lbl.style.cssText='font-size:9px;color:#64748b;margin-top:3px';lbl.innerText=labelPrefix+(i+1);";
-  h += "col.appendChild(bar);col.appendChild(lbl);box.appendChild(col);}";
+  h += "var topLbl=document.createElement('div');topLbl.style.cssText='font-size:'+(n<=6?'11px':'0px')+';color:#fbbf24;font-weight:700;margin-bottom:2px;white-space:nowrap';topLbl.innerText=(n<=6?v.toFixed(1):'');";
+  h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+pct+'%;background:'+(i===activeIdx?'linear-gradient(180deg,#4ade80,#16a34a)':color)+';border-radius:'+(n<=12?'4px 4px 0 0':'2px 2px 0 0')+';min-height:3px';";
+  h += "var lbl=document.createElement('div');lbl.style.cssText='font-size:'+(n<=15?'10px':'8px')+';color:#94a3b8;font-weight:700;margin-top:4px;white-space:nowrap';";
+  h += "var showTick=(n<=12)||(i===0)||((i+1)%5===0);";
+  h += "lbl.innerText=showTick?(labelPrefix+(i+1)):'';";
+  h += "col.appendChild(topLbl);col.appendChild(bar);col.appendChild(lbl);inner.appendChild(col);}";
   h += "if(activeIdx>=0&&activeIdx<n){var el=document.getElementById(lblId);if(el)el.innerText=fmtFn(activeIdx,Number(list[activeIdx])||0);}}";
 
   h += "function renderSenCalUI(d){";
