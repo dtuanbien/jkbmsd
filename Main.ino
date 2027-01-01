@@ -126,6 +126,16 @@ struct SenCalStore {
 };
 SenCalStore senCal = {0};
 
+int daysInMonthIno(int y, int m) {
+  if (m < 1 || m > 12) return 31;
+  if (m == 2) {
+    bool leap = (y % 400 == 0) || ((y % 4 == 0) && (y % 100 != 0));
+    return leap ? 29 : 28;
+  }
+  if (m == 4 || m == 6 || m == 9 || m == 11) return 30;
+  return 31;
+}
+
 float sanitizeBmsCurrent(float rawA) {
   if (fabs(rawA) < 0.25f) return 0.0f;
   return rawA;
@@ -975,13 +985,12 @@ void loadSenHist() {
   if (!ok || senCal.magic != 0xB2) {
     memset(&senCal, 0, sizeof(senCal));
     senCal.magic = 0xB2;
-    senCal.savedMonth = 1;
-    senCal.savedYear = 2027;
+    senCal.savedMonth = 0;
+    senCal.savedYear = 0;
     uint16_t initDay = (uint16_t)round(max(0.0f, kwhPv) * 10.0f);
     senCal.dayPv10[0] = initDay;
     senCal.monthPv10[0] = initDay;
     senCal.totalPv10 = initDay;
-    saveSenHist();
   }
 }
 
@@ -991,7 +1000,8 @@ void updateTodaySenHist(bool persistFlash) {
   uint8_t d = (uint8_t)tiH.tm_mday;
   uint8_t m = (uint8_t)(tiH.tm_mon + 1);
   uint16_t y = (uint16_t)(tiH.tm_year + 1900);
-  if (d < 1 || d > 31 || m < 1 || m > 12 || y < 2024) return;
+  int dim = daysInMonthIno((int)y, (int)m);
+  if (d < 1 || d > dim || m < 1 || m > 12 || y < 2024) return;
 
   uint16_t v10 = (uint16_t)round(max(0.0f, kwhPv) * 10.0f);
   bool changed = false;
@@ -1183,8 +1193,8 @@ String buildHtmlPage() {
 
   h += "<div class='grw-wrap'>";
   h += "<div class='grw-head'>";
-  h += "<span id='g-st' style='font-size:11px;padding:3px 9px;border-radius:999px;background:#162238;color:#f87171;font-weight:700'>Offline growatt.local</span>";
-  h += "<a href='http://growatt.local' target='_blank' style='font-size:11px;padding:3px 10px;border-radius:999px;background:#0ea5e9;color:#061322;text-decoration:none;font-weight:800'>growatt.local &#8599;</a></div>";
+  h += "<span id='g-st' style='font-size:11px;padding:3px 9px;border-radius:999px;background:#162238;color:#f87171;font-weight:700'>Offline 192.168.5.15</span>";
+  h += "<a href='http://192.168.5.15' target='_self' style='font-size:11px;padding:3px 12px;border-radius:999px;background:#0ea5e9;color:#061322;text-decoration:none;font-weight:800'>Growatt 5K &#8599;</a></div>";
   h += "<div class='grw-title'>GROWATT MIN 5000TL-X LOCAL</div>";
   h += "<div class='grw-flow'>";
   h += "<div class='grw-sun'><svg width='24' height='24' viewBox='0 0 28 28' fill='none'><circle cx='14' cy='14' r='5.5' fill='#facc15'/><g stroke='#facc15' stroke-width='2' stroke-linecap='round'><line x1='14' y1='2' x2='14' y2='5.5'/><line x1='14' y1='22.5' x2='14' y2='26'/><line x1='2' y1='14' x2='5.5' y2='14'/><line x1='22.5' y1='14' x2='26' y2='14'/><line x1='5.5' y1='5.5' x2='8' y2='8'/><line x1='20' y1='20' x2='22.5' y2='22.5'/><line x1='22.5' y1='5.5' x2='20' y2='8'/><line x1='8' y1='20' x2='5.5' y2='22.5'/></g></svg></div>";
@@ -1317,6 +1327,7 @@ String buildHtmlPage() {
   h += "var GRW_IMG_URL='';";
   h += "(function(){var im=document.getElementById('grw-img');if(im&&GRW_IMG_URL){im.src=GRW_IMG_URL;}})();";
   h += "function normNum(v){return String(v||'').replace(',','.').trim();}";
+  h += "function daysInMonth(y,m){if(!y||!m)return 31;return new Date(y,m,0).getDate();}";
   h += "function renderExpUI(){var cur=parseInt(document.getElementById('gridExpW').value)||0;var cs=document.querySelectorAll('.expcb');for(var i=0;i<cs.length;i++){var on=(parseInt(cs[i].value)===cur);cs[i].checked=on;cs[i].parentElement.style.borderColor=on?'#3b82f6':'#1f2d47';cs[i].parentElement.style.background=on?'rgba(37,99,235,0.22)':'transparent';}var b=document.getElementById('expBadgeTxt');b.innerText=cur>0?('Tối đa '+cur+' W'):'Tắt (0W)';b.style.color=cur>0?'#4ade80':'#94a3b8';}";
   h += "function onExpCb(el){document.getElementById('gridExpW').value=el.checked?el.value:0;renderExpUI();}";
   h += "function sCt(d){var e=document.getElementById('ct_st');if(e){e.textContent=d.on?'DONG':'NGAT';e.style.color=d.on?'#10b981':'#ef4444';}}";
@@ -1342,27 +1353,30 @@ String buildHtmlPage() {
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
 
-  h += "function drawBarChart(boxId,arr,color,curIdx,lblId,fmtFn){";
+  h += "function drawBarChart(boxId,arr,color,cols,activeIdx,lblId,fmtFn){";
   h += "var box=document.getElementById(boxId);if(!box)return;";
-  h += "var list=Array.isArray(arr)?arr:[];var mx=0.5;";
-  h += "for(var i=0;i<list.length;i++){var v=Number(list[i])||0;if(v>mx)mx=v;}";
+  h += "var list=Array.isArray(arr)?arr:[];var n=Math.max(1,Math.min(cols,list.length||cols));var mx=0.5;";
+  h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;if(v>mx)mx=v;}";
   h += "box.innerHTML='';";
-  h += "for(var i=0;i<list.length;i++){var v=Number(list[i])||0;var pct=Math.max(4,Math.round((v/mx)*100));";
+  h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;var show=(activeIdx<0)||(i<=activeIdx);var pct=show?Math.max(4,Math.round((v/mx)*100)):0;";
   h += "var col=document.createElement('div');col.style.cssText='flex:1;min-width:12px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';";
   h += "col.onclick=(function(idx,val){return function(){var el=document.getElementById(lblId);if(el)el.innerText=fmtFn(idx,val);};})(i,v);";
-  h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+pct+'%;background:'+(i===curIdx?'linear-gradient(180deg,#4ade80,#16a34a)':color)+';border-radius:3px 3px 0 0;min-height:2px';";
+  h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+pct+'%;background:'+(i===activeIdx?'linear-gradient(180deg,#4ade80,#16a34a)':color)+';border-radius:3px 3px 0 0;min-height:'+(show?'2px':'0px');";
   h += "var lbl=document.createElement('div');lbl.style.cssText='font-size:9px;color:#64748b;margin-top:3px';lbl.innerText=String(i+1);";
   h += "col.appendChild(bar);col.appendChild(lbl);box.appendChild(col);}";
-  h += "if(list.length&&curIdx>=0&&curIdx<list.length){var el=document.getElementById(lblId);if(el)el.innerText=fmtFn(curIdx,Number(list[curIdx])||0);}}";
+  h += "if(activeIdx>=0&&activeIdx<n){var el=document.getElementById(lblId);if(el)el.innerText=fmtFn(activeIdx,Number(list[activeIdx])||0);}}";
 
   h += "function renderSenCalUI(d){";
   h += "var m=Number(d.curM||1),y=Number(d.curY||2027),cd=Number(d.curD||1);";
+  h += "var dim=daysInMonth(y,m);";
   h += "var mt=document.getElementById('senMoTtl');if(mt)mt.textContent='NGÀY T'+m+'/'+y+' (SENERGY)';";
   h += "var yt=document.getElementById('senYrTtl');if(yt)yt.textContent='THÁNG NĂM '+y+' (SENERGY)';";
   h += "document.getElementById('stPvMon').innerHTML=Number(d.pvMon||0).toFixed(1)+' <span class=\"unit\">kWh</span>';";
   h += "document.getElementById('stPvTot').innerHTML=Number(d.pvTot||0).toFixed(1)+' <span class=\"unit\">kWh</span>';";
-  h += "drawBarChart('senChartD',d.dHist,'linear-gradient(180deg,#38bdf8,#0284c7)',cd-1,'senSelDay',function(i,v){return 'Ngày '+(i+1)+'/'+m+'/'+y+': '+v.toFixed(1)+' kWh';});";
-  h += "drawBarChart('senChartM',d.mHist,'linear-gradient(180deg,#fbbf24,#d97706)',m-1,'senSelMon',function(i,v){return 'Tháng '+(i+1)+'/'+y+': '+v.toFixed(1)+' kWh';});";
+  h += "var activeDay=d.ntp?Math.min(dim-1,Math.max(0,cd-1)):-1;";
+  h += "var activeMon=d.ntp?Math.min(11,Math.max(0,m-1)):-1;";
+  h += "drawBarChart('senChartD',d.dHist,'linear-gradient(180deg,#38bdf8,#0284c7)',dim,activeDay,'senSelDay',function(i,v){return 'Ngày '+(i+1)+'/'+m+'/'+y+': '+v.toFixed(1)+' kWh';});";
+  h += "drawBarChart('senChartM',d.mHist,'linear-gradient(180deg,#fbbf24,#d97706)',12,activeMon,'senSelMon',function(i,v){return 'Tháng '+(i+1)+'/'+y+': '+v.toFixed(1)+' kWh';});";
   h += "}";
 
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
@@ -1436,10 +1450,10 @@ String buildHtmlPage() {
   h += "requestAnimationFrame(animGrwFlow);}";
   h += "requestAnimationFrame(animGrwFlow);";
 
-  h += "var GRW_HOST='http://growatt.local',grwInit=false;";
+  h += "var GRW_HOST='http://192.168.5.15',grwInit=false;";
   h += "function updGrwW(){var p=Math.max(0,Math.min(100,parseInt(document.getElementById('g-pct').value||0)));document.getElementById('g-w').innerText='('+(p*50)+'W)';}";
   h += "function pollGrw(){fetch(GRW_HOST+'/api/status').then(r=>r.json()).then(d=>{";
-  h += "var st=document.getElementById('g-st');st.innerText=d.ok?'Online .local':'Mat RS485';st.style.color=d.ok?'#4ade80':'#facc15';";
+  h += "var st=document.getElementById('g-st');st.innerText=d.ok?'Online 5.15':'Mat RS485';st.style.color=d.ok?'#4ade80':'#facc15';";
   h += "var pvW=Math.round(d.pvW||0),acW=Math.round(d.acW||0);";
   h += "document.getElementById('g-pv').innerText=pvW+' W';document.getElementById('g-ac').innerText=acW+' W';";
   h += "grwPvDir=(pvW>2)?1:0;";
@@ -1450,9 +1464,9 @@ String buildHtmlPage() {
   h += "document.getElementById('g-acinfo').innerText=Number(d.vac||0).toFixed(1)+' V | '+Number(d.iac||0).toFixed(1)+' A | '+Number(d.fac||50).toFixed(2)+' Hz';";
   h += "document.getElementById('g-tempcode').innerText=Number(d.tempC||0).toFixed(1)+' C | Code: '+(d.code!==undefined?d.code:1);";
   h += "if(!grwInit&&document.activeElement.id!=='g-pct'){document.getElementById('g-full').checked=!!d.full;document.getElementById('g-meter').checked=(d.meter!==undefined?!!d.meter:true);document.getElementById('g-pct').value=(d.pct!==undefined?d.pct:10);updGrwW();grwInit=true;}";
-  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline .local';st.style.color='#f87171';grwPvDir=0;grwAcDir=0;});}";
+  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline 5.15';st.style.color='#f87171';grwPvDir=0;grwAcDir=0;});}";
   h += "function saveGrw(){var f=document.getElementById('g-full').checked?1:0,m=document.getElementById('g-meter').checked?1:0,p=document.getElementById('g-pct').value;updGrwW();";
-  h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi growatt.local'));}";
+  h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi 192.168.5.15'));}";
   h += "setInterval(pollGrw,2500);pollGrw();";
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
@@ -1566,8 +1580,10 @@ void handleStatus() {
   uint8_t curD = ntpOk ? (uint8_t)timeinfo.tm_mday : 1;
   uint8_t curM = ntpOk ? (uint8_t)(timeinfo.tm_mon + 1) : (senCal.savedMonth > 0 ? senCal.savedMonth : 1);
   uint16_t curY = ntpOk ? (uint16_t)(timeinfo.tm_year + 1900) : (senCal.savedYear > 0 ? senCal.savedYear : 2027);
+  int dimNow = daysInMonthIno((int)curY, (int)curM);
+  if ((int)curD > dimNow) curD = (uint8_t)dimNow;
 
-  float dayStore = (curD >= 1 && curD <= 31 && senCal.savedMonth == curM && senCal.savedYear == curY)
+  float dayStore = (curD >= 1 && curD <= dimNow && senCal.savedMonth == curM && senCal.savedYear == curY)
                      ? (senCal.dayPv10[curD - 1] * 0.1f)
                      : 0.0f;
   float showPvDay = max(kwhPv, dayStore);
@@ -1633,7 +1649,7 @@ void handleStatus() {
   json += "\"kwhSell\":" + String(kwhSell, 2) + ",";
   json += "\"kwhLoad\":" + String(kwhLoad, 2) + ",";
   json += "\"dHist\":[";
-  for (int i = 0; i < 31; i++) {
+  for (int i = 0; i < dimNow; i++) {
     if (i > 0) json += ",";
     float vDay = (senCal.savedMonth == curM && senCal.savedYear == curY) ? (senCal.dayPv10[i] * 0.1f) : 0.0f;
     if (curD == (i + 1) && showPvDay > vDay) vDay = showPvDay;
