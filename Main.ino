@@ -16,7 +16,7 @@ const char* DEFAULT_PASS = "YOUR_PASS_TUAN_BIEN";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
-// IP tinh 192.168.5.2
+// IP tinh 192.168.5.2 chi ap dung khi ket noi mang nha TUAN BIEN; mang khac tu dong DHCP
 IPAddress STATIC_LOCAL_IP(192, 168, 5, 2);
 IPAddress STATIC_GATEWAY(192, 168, 5, 1);
 IPAddress STATIC_SUBNET(255, 255, 255, 0);
@@ -303,7 +303,14 @@ void startStaConnect() {
 
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
-  WiFi.config(STATIC_LOCAL_IP, STATIC_GATEWAY, STATIC_SUBNET, STATIC_DNS1, STATIC_DNS2);
+
+  // Mang nha TUAN BIEN -> IP tinh 192.168.5.2 | Mang khac -> IP dong (DHCP)
+  if (ssid.equalsIgnoreCase(DEFAULT_SSID)) {
+    WiFi.config(STATIC_LOCAL_IP, STATIC_GATEWAY, STATIC_SUBNET, STATIC_DNS1, STATIC_DNS2);
+  } else {
+    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+  }
+
   if (cfg.wifi_pass.length() > 0 && cfg.wifi_pass != "YOUR_PASS_TUAN_BIEN") {
     WiFi.begin(ssid.c_str(), cfg.wifi_pass.c_str());
   } else {
@@ -1278,8 +1285,8 @@ String buildHtmlPage() {
   h += "<div class='card' id='sec-cfg'><b style='display:block;margin-bottom:10px'>Thiết lập Wi-Fi &amp; Thông số</b>";
   h += "<div class='wifi-strip'><span>AP ESP32: <b id='curApName'>Senergy-4K-ESP32</b></span><span>AP IP: <b id='curApIp'>192.168.4.1</b></span></div>";
   h += "<div class='wifi-strip'><span>Wi-Fi nhà: <b id='curWifiName'>TUAN BIEN</b></span><span id='curWifiIp'>STA IP: --</span></div>";
+  h += "<div class='form-row'><div><label>Wi-Fi kết nối (STA SSID)</label><input id='wfSsid' type='text' value='TUAN BIEN'></div><div><label>Mật khẩu Wi-Fi</label><input id='wfPass' type='text' value=''></div></div>";
   h += "<div class='form-row' style='display:none'><div><label>Tên Wi-Fi phát (AP SSID)</label><input id='apSsid' type='text' value='Senergy-4K-ESP32'></div><div><label>Mật khẩu phát (8+ ký tự)</label><input id='apPass' type='text' value='12345678'></div></div>";
-  h += "<div class='form-row' style='display:none'><div><label>Wi-Fi nhà (STA SSID)</label><input id='wfSsid' type='text' value='TUAN BIEN'></div><div><label>Mật khẩu Wi-Fi nhà</label><input id='wfPass' type='text' value=''></div></div>";
   h += "<div class='form-row'><div><label>Sạc lưu trữ tối đa (A)</label><input id='maxChg' type='number' step='0.5' value='80'></div><div><label>Mức xả CAN đang áp dụng</label><input id='curDisA' type='text' value='0.0 A (0W)' readonly></div></div>";
   h += "<div style='background:#0b1220;border:1px solid var(--border);border-radius:14px;padding:10px;margin-bottom:10px'>";
   h += "<label style='color:#34d399;font-weight:700;margin-bottom:8px'>Lịch xả pin lưu trữ (CAN Pylon)</label>";
@@ -1365,7 +1372,7 @@ String buildHtmlPage() {
   h += "document.getElementById('curApName').innerText=d.apSsid;";
   h += "document.getElementById('curApIp').innerText=d.apIp;";
   h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' ('+d.wifiRssi+'dBm)';";
-  h += "document.getElementById('curWifiIp').innerHTML='STA IP: <b>'+d.wifiIp+'</b>';";
+  h += "document.getElementById('curWifiIp').innerHTML='STA IP: <b>'+d.wifiIp+'</b> ('+(d.isStatic?'Tĩnh':'Động')+')';";
   h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
   h += "document.getElementById('pvLbl').innerText='MẶT TRỜI (PV) · TỔNG '+d.kwhPv.toFixed(1)+' kWh';";
   h += "document.getElementById('gridW').innerText=(d.gridW<-5?'-':'')+Math.round(Math.abs(d.gridW))+' W';";
@@ -1579,10 +1586,12 @@ void handleStatus() {
   String safeRawTxRx = lastRawRxHex; safeRawTxRx.replace("\"", "'");
   String staIpStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "0.0.0.0";
   int rssiVal = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
+  bool isStaticIp = cfg.wifi_ssid.equalsIgnoreCase(DEFAULT_SSID);
 
   String json = "{";
   json += "\"time\":\"" + String(timeStr) + "\",";
   json += "\"ntp\":" + String(ntpOk ? "true" : "false") + ",";
+  json += "\"isStatic\":" + String(isStaticIp ? "true" : "false") + ",";
   json += "\"allowedW\":" + String(allowedW) + ",";
   json += "\"weatherOk\":" + String(weatherOk ? "true" : "false") + ",";
   json += "\"weatherTemp\":" + String(weatherOk ? weatherTempC : 0.0f, 1) + ",";
