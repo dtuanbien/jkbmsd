@@ -1,5 +1,4 @@
 #include <WiFi.h>
-#include <HTTPClient.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
@@ -16,9 +15,9 @@ const char* DEFAULT_PASS = "YOUR_PASS_TUAN_BIEN";
 const char* DEFAULT_AP_SSID = "Senergy-4K-ESP32";
 const char* DEFAULT_AP_PASS = "12345678";
 
-// IP tinh 192.168.5.2 chi ap dung khi ket noi mang nha TUAN BIEN; mang khac tu dong DHCP
-IPAddress STATIC_LOCAL_IP(192, 168, 5, 2);
-IPAddress STATIC_GATEWAY(192, 168, 5, 1);
+// IP tinh 192.168.1.2
+IPAddress STATIC_LOCAL_IP(192, 168, 1, 2);
+IPAddress STATIC_GATEWAY(192, 168, 1, 1);
 IPAddress STATIC_SUBNET(255, 255, 255, 0);
 IPAddress STATIC_DNS1(8, 8, 8, 8);
 IPAddress STATIC_DNS2(1, 1, 1, 1);
@@ -101,9 +100,6 @@ bool bmsCurrentFromUart = false;
 unsigned long lastBmsMs = 0;
 uint32_t bmsFrameCount = 0;
 
-float weatherTempC = NAN;
-bool weatherOk = false;
-unsigned long lastWeatherMs = 0;
 bool ntpConfigured = false;
 unsigned long lastWifiRetryMs = 0;
 
@@ -269,43 +265,6 @@ void startMdnsIfNeeded() {
   }
 }
 
-void fetchWeatherTemp() {
-  if (WiFi.status() != WL_CONNECTED) {
-    weatherOk = false;
-    return;
-  }
-  HTTPClient http;
-  http.setTimeout(3500);
-  const char* url = "http://api.open-meteo.com/v1/forecast?latitude=15.05&longitude=108.85&current=temperature_2m&timezone=Asia%2FBangkok";
-  if (http.begin(url)) {
-    int code = http.GET();
-    if (code > 0) {
-      String body = http.getString();
-      int curIdx = body.indexOf("\"current\":");
-      if (curIdx >= 0) {
-        int tIdx = body.indexOf("\"temperature_2m\":", curIdx);
-        if (tIdx >= 0) {
-          int colonIdx = body.indexOf(":", tIdx);
-          if (colonIdx >= 0) {
-            float val = body.substring(colonIdx + 1).toFloat();
-            if (val > -20.0f && val < 60.0f) {
-              weatherTempC = val;
-              weatherOk = true;
-              lastWeatherMs = millis();
-              http.end();
-              return;
-            }
-          }
-        }
-      }
-    }
-    http.end();
-  }
-  if (millis() - lastWeatherMs > 3600000) {
-    weatherOk = false;
-  }
-}
-
 void startStaConnect() {
   String ssid = cfg.wifi_ssid;
   ssid.trim();
@@ -314,11 +273,8 @@ void startStaConnect() {
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
 
-  if (ssid.equalsIgnoreCase(DEFAULT_SSID)) {
-    WiFi.config(STATIC_LOCAL_IP, STATIC_GATEWAY, STATIC_SUBNET, STATIC_DNS1, STATIC_DNS2);
-  } else {
-    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
-  }
+  // Luon ap dung IP tinh 192.168.1.2, khong goi IP dong
+  WiFi.config(STATIC_LOCAL_IP, STATIC_GATEWAY, STATIC_SUBNET, STATIC_DNS1, STATIC_DNS2);
 
   if (cfg.wifi_pass.length() > 0 && cfg.wifi_pass != "YOUR_PASS_TUAN_BIEN") {
     WiFi.begin(ssid.c_str(), cfg.wifi_pass.c_str());
@@ -346,7 +302,6 @@ void connectWiFiModes() {
     if (!ntpConfigured) {
       configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
       ntpConfigured = true;
-      fetchWeatherTemp();
     }
   }
 }
@@ -1038,8 +993,6 @@ String buildHtmlPage() {
   h += ".pill{background:#162238;border:1px solid var(--border);padding:8px 14px;border-radius:999px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}";
   h += ".pill.brand{color:#38bdf8;border-color:#26466d;background:#15253d}";
   h += ".dot{width:8px;height:8px;border-radius:50%;background:var(--green)}";
-  h += ".sub-top{display:flex;justify-content:flex-end;margin-bottom:10px}";
-  h += ".temp-pill{background:#131c2e;border:1px solid var(--border);color:#fbbf24;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700}";
   h += ".card{background:var(--card);border:1px solid var(--border);border-radius:22px;padding:18px 14px;margin-bottom:14px}";
   h += ".hero{text-align:center}";
   h += ".pv-val{font-size:40px;font-weight:800;letter-spacing:-0.5px}";
@@ -1120,7 +1073,6 @@ String buildHtmlPage() {
   h += "<div class='pill' id='ntpBadge'>IP: --</div>";
   h += "<div class='pill'><span class='dot'></span><span id='clock'>--:--:--</span></div>";
   h += "</div>";
-  h += "<div class='sub-top'><div class='temp-pill' id='weatherTemp'>Thời tiết: --°C</div></div>";
 
   h += "<div class='card hero' id='sec-overview'>";
   h += "<div class='pv-val' id='pvW'>0 W</div>";
@@ -1192,8 +1144,8 @@ String buildHtmlPage() {
 
   h += "<div class='grw-wrap'>";
   h += "<div class='grw-head'>";
-  h += "<span id='g-st' style='font-size:11px;padding:3px 9px;border-radius:999px;background:#162238;color:#f87171;font-weight:700'>Offline 192.168.5.15</span>";
-  h += "<a href='http://192.168.5.15' target='_self' style='font-size:11px;padding:3px 12px;border-radius:999px;background:#0ea5e9;color:#061322;text-decoration:none;font-weight:800'>Growatt 5K &#8599;</a></div>";
+  h += "<span id='g-st' style='font-size:11px;padding:3px 9px;border-radius:999px;background:#162238;color:#f87171;font-weight:700'>Offline 192.168.1.15</span>";
+  h += "<a href='http://192.168.1.15' target='_self' style='font-size:11px;padding:3px 12px;border-radius:999px;background:#0ea5e9;color:#061322;text-decoration:none;font-weight:800'>Growatt 5K &#8599;</a></div>";
   h += "<div class='grw-title'>GROWATT MIN 5000TL-X LOCAL</div>";
   h += "<div class='grw-flow'>";
   h += "<div class='grw-sun'><svg width='24' height='24' viewBox='0 0 28 28' fill='none'><circle cx='14' cy='14' r='5.5' fill='#facc15'/><g stroke='#facc15' stroke-width='2' stroke-linecap='round'><line x1='14' y1='2' x2='14' y2='5.5'/><line x1='14' y1='22.5' x2='14' y2='26'/><line x1='2' y1='14' x2='5.5' y2='14'/><line x1='22.5' y1='14' x2='26' y2='14'/><line x1='5.5' y1='5.5' x2='8' y2='8'/><line x1='20' y1='20' x2='22.5' y2='22.5'/><line x1='22.5' y1='5.5' x2='20' y2='8'/><line x1='8' y1='20' x2='5.5' y2='22.5'/></g></svg></div>";
@@ -1352,7 +1304,6 @@ String buildHtmlPage() {
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
 
-  // Cot kieu app Growatt: 1 cot gon o giua (khoang 58px), 2-6 cot can deu, 12-31 cot tu thu nho kin khung
   h += "function drawBarChart(boxId,arr,color,cols,activeIdx,lblId,fmtFn,labelPrefix){";
   h += "var box=document.getElementById(boxId);if(!box)return;";
   h += "var list=Array.isArray(arr)?arr:[];var n=Math.max(1,Math.min(cols,list.length||cols));var mx=0.5;";
@@ -1396,12 +1347,11 @@ String buildHtmlPage() {
 
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
   h += "document.getElementById('clock').innerText=d.time;";
-  h += "document.getElementById('weatherTemp').innerText=d.weatherOk?('Thời tiết: '+d.weatherTemp.toFixed(1)+'°C'):'Thời tiết: --°C';";
   h += "document.getElementById('ntpBadge').innerText='IP: '+d.wifiIp;";
   h += "document.getElementById('curApName').innerText=d.apSsid;";
   h += "document.getElementById('curApIp').innerText=d.apIp;";
   h += "document.getElementById('curWifiName').innerText=d.wifiSsid+' ('+d.wifiRssi+'dBm)';";
-  h += "document.getElementById('curWifiIp').innerHTML='STA IP: <b>'+d.wifiIp+'</b> ('+(d.isStatic?'Tĩnh':'Động')+')';";
+  h += "document.getElementById('curWifiIp').innerHTML='STA IP: <b>'+d.wifiIp+'</b> (Tĩnh)';";
   h += "document.getElementById('pvW').innerText=Math.round(d.pvW)+' W';";
   h += "document.getElementById('pvLbl').innerText='MẶT TRỜI (PV) · TỔNG '+d.kwhPv.toFixed(1)+' kWh';";
   h += "document.getElementById('gridW').innerText=(d.gridW<-5?'-':'')+Math.round(Math.abs(d.gridW))+' W';";
@@ -1465,10 +1415,10 @@ String buildHtmlPage() {
   h += "requestAnimationFrame(animGrwFlow);}";
   h += "requestAnimationFrame(animGrwFlow);";
 
-  h += "var GRW_HOST='http://192.168.5.15',grwInit=false;";
+  h += "var GRW_HOST='http://192.168.1.15',grwInit=false;";
   h += "function updGrwW(){var p=Math.max(0,Math.min(100,parseInt(document.getElementById('g-pct').value||0)));document.getElementById('g-w').innerText='('+(p*50)+'W)';}";
   h += "function pollGrw(){fetch(GRW_HOST+'/api/status').then(r=>r.json()).then(d=>{";
-  h += "var st=document.getElementById('g-st');st.innerText=d.ok?'Online 5.15':'Mat RS485';st.style.color=d.ok?'#4ade80':'#facc15';";
+  h += "var st=document.getElementById('g-st');st.innerText=d.ok?'Online 1.15':'Mat RS485';st.style.color=d.ok?'#4ade80':'#facc15';";
   h += "var pvW=Math.round(d.pvW||0),acW=Math.round(d.acW||0);";
   h += "document.getElementById('g-pv').innerText=pvW+' W';document.getElementById('g-ac').innerText=acW+' W';";
   h += "grwPvDir=(pvW>2)?1:0;";
@@ -1479,9 +1429,9 @@ String buildHtmlPage() {
   h += "document.getElementById('g-acinfo').innerText=Number(d.vac||0).toFixed(1)+' V | '+Number(d.iac||0).toFixed(1)+' A | '+Number(d.fac||50).toFixed(2)+' Hz';";
   h += "document.getElementById('g-tempcode').innerText=Number(d.tempC||0).toFixed(1)+' C | Code: '+(d.code!==undefined?d.code:1);";
   h += "if(!grwInit&&document.activeElement.id!=='g-pct'){document.getElementById('g-full').checked=!!d.full;document.getElementById('g-meter').checked=(d.meter!==undefined?!!d.meter:true);document.getElementById('g-pct').value=(d.pct!==undefined?d.pct:10);updGrwW();grwInit=true;}";
-  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline 5.15';st.style.color='#f87171';grwPvDir=0;grwAcDir=0;});}";
+  h += "}).catch(()=>{var st=document.getElementById('g-st');st.innerText='Offline 192.168.1.15';st.style.color='#f87171';grwPvDir=0;grwAcDir=0;});}";
   h += "function saveGrw(){var f=document.getElementById('g-full').checked?1:0,m=document.getElementById('g-meter').checked?1:0,p=document.getElementById('g-pct').value;updGrwW();";
-  h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi 192.168.5.15'));}";
+  h += "fetch(GRW_HOST+'/api/ctrl?full='+f+'&meter='+m+'&pct='+p).then(r=>r.text()).then(t=>alert(t)).catch(()=>alert('Loi ket noi 192.168.1.15'));}";
   h += "setInterval(pollGrw,2500);pollGrw();";
   h += "setInterval(fetchData,2000);fetchData();";
   h += "</script></body></html>";
@@ -1620,15 +1570,12 @@ void handleStatus() {
   String safeRawTxRx = lastRawRxHex; safeRawTxRx.replace("\"", "'");
   String staIpStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "0.0.0.0";
   int rssiVal = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0;
-  bool isStaticIp = cfg.wifi_ssid.equalsIgnoreCase(DEFAULT_SSID);
 
   String json = "{";
   json += "\"time\":\"" + String(timeStr) + "\",";
   json += "\"ntp\":" + String(ntpOk ? "true" : "false") + ",";
-  json += "\"isStatic\":" + String(isStaticIp ? "true" : "false") + ",";
+  json += "\"isStatic\":true,";
   json += "\"allowedW\":" + String(allowedW) + ",";
-  json += "\"weatherOk\":" + String(weatherOk ? "true" : "false") + ",";
-  json += "\"weatherTemp\":" + String(weatherOk ? weatherTempC : 0.0f, 1) + ",";
   json += "\"apSsid\":\"" + safeApSsid + "\",";
   json += "\"apIp\":\"" + WiFi.softAPIP().toString() + "\",";
   json += "\"wifiSsid\":\"" + safeSsid + "\",";
@@ -1954,11 +1901,6 @@ void loop() {
     requestJkBms();
     sendPylonCanFrames();
     updateSenergyGridContactor();
-  }
-
-  if (!otaUploading && WiFi.status() == WL_CONNECTED && (now - lastWeatherMs >= 600000 || lastWeatherMs == 0)) {
-    lastWeatherMs = now;
-    fetchWeatherTemp();
   }
 
   if (!otaUploading && (now - lastEnergyMs >= 2000)) {
