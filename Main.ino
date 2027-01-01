@@ -234,7 +234,6 @@ void saveConfig() {
   prefs.putFloat("s_pv", cfg.scale_pv);
   prefs.putFloat("chg_a", cfg.max_charge_a);
   prefs.putFloat("dis_a", cfg.max_discharge_a);
-  cfg.grid_export_w = cfg.grid_export_w;
   prefs.putInt("g_exp_w", cfg.grid_export_w);
   prefs.putUChar("d1_en", cfg.dis1_en);
   prefs.putUChar("d1_sh", cfg.dis1_sh); prefs.putUChar("d1_sm", cfg.dis1_sm);
@@ -1353,17 +1352,21 @@ String buildHtmlPage() {
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
 
+  // Cot kieu app Growatt: 1 cot gon o giua (khoang 58px), 2-6 cot can deu, 12-31 cot tu thu nho kin khung
   h += "function drawBarChart(boxId,arr,color,cols,activeIdx,lblId,fmtFn,labelPrefix){";
   h += "var box=document.getElementById(boxId);if(!box)return;";
   h += "var list=Array.isArray(arr)?arr:[];var n=Math.max(1,Math.min(cols,list.length||cols));var mx=0.5;";
   h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;if(v>mx)mx=v;}";
-  h += "var targetW=(n===1)?'38%':((n<=3)?(n*26+'%'):'100%');";
-  h += "var gapPx=(n<=12)?(n===1?0:6):(n<=20?3:2);";
+  h += "var boxW=box.clientWidth||320;";
+  h += "var gapPx=(n===1)?0:(n<=6?8:(n<=12?5:(n<=20?3:2)));";
+  h += "var colW=(n===1)?58:Math.floor((boxW-gapPx*(n-1))/n);";
+  h += "if(n>1&&colW<4)colW=4;";
+  h += "var innerW=(n===1)?58:(colW*n+gapPx*(n-1));";
   h += "box.style.overflowX='hidden';box.style.justifyContent='center';box.style.gap='0';";
-  h += "box.innerHTML='<div style=\"display:flex;align-items:flex-end;justify-content:space-between;width:'+targetW+';height:100%;gap:'+gapPx+'px\"></div>';";
+  h += "box.innerHTML='<div style=\"display:flex;align-items:flex-end;justify-content:center;width:'+innerW+'px;height:100%;gap:'+gapPx+'px\"></div>';";
   h += "var inner=box.firstChild;";
   h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;var pct=Math.max(4,Math.round((v/mx)*100));";
-  h += "var col=document.createElement('div');col.style.cssText='flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';";
+  h += "var col=document.createElement('div');col.style.cssText='flex:0 0 '+colW+'px;width:'+colW+'px;min-width:0;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';";
   h += "col.onclick=(function(idx,val){return function(){var el=document.getElementById(lblId);if(el)el.innerText=fmtFn(idx,val);};})(i,v);";
   h += "var topLbl=document.createElement('div');topLbl.style.cssText='font-size:'+(n<=6?'11px':'0px')+';color:#fbbf24;font-weight:700;margin-bottom:2px;white-space:nowrap';topLbl.innerText=(n<=6?v.toFixed(1):'');";
   h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+pct+'%;background:'+(i===activeIdx?'linear-gradient(180deg,#4ade80,#16a34a)':color)+';border-radius:'+(n<=12?'4px 4px 0 0':'2px 2px 0 0')+';min-height:3px';";
