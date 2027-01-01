@@ -314,7 +314,6 @@ void startStaConnect() {
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
 
-  // Mang nha TUAN BIEN -> IP tinh 192.168.5.2 | Mang khac -> IP dong (DHCP)
   if (ssid.equalsIgnoreCase(DEFAULT_SSID)) {
     WiFi.config(STATIC_LOCAL_IP, STATIC_GATEWAY, STATIC_SUBNET, STATIC_DNS1, STATIC_DNS2);
   } else {
@@ -1353,30 +1352,35 @@ String buildHtmlPage() {
   h += "lEl.className.baseVal='flow-stream'+(d.loadW>5?' active':'');";
   h += "}";
 
-  h += "function drawBarChart(boxId,arr,color,cols,activeIdx,lblId,fmtFn){";
+  h += "function drawBarChart(boxId,arr,color,cols,activeIdx,lblId,fmtFn,labelPrefix){";
   h += "var box=document.getElementById(boxId);if(!box)return;";
   h += "var list=Array.isArray(arr)?arr:[];var n=Math.max(1,Math.min(cols,list.length||cols));var mx=0.5;";
   h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;if(v>mx)mx=v;}";
   h += "box.innerHTML='';";
-  h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;var show=(activeIdx<0)||(i<=activeIdx);var pct=show?Math.max(4,Math.round((v/mx)*100)):0;";
+  h += "for(var i=0;i<n;i++){var v=Number(list[i])||0;var pct=Math.max(4,Math.round((v/mx)*100));";
   h += "var col=document.createElement('div');col.style.cssText='flex:1;min-width:12px;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;cursor:pointer';";
   h += "col.onclick=(function(idx,val){return function(){var el=document.getElementById(lblId);if(el)el.innerText=fmtFn(idx,val);};})(i,v);";
-  h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+pct+'%;background:'+(i===activeIdx?'linear-gradient(180deg,#4ade80,#16a34a)':color)+';border-radius:3px 3px 0 0;min-height:'+(show?'2px':'0px');";
-  h += "var lbl=document.createElement('div');lbl.style.cssText='font-size:9px;color:#64748b;margin-top:3px';lbl.innerText=String(i+1);";
+  h += "var bar=document.createElement('div');bar.style.cssText='width:100%;height:'+pct+'%;background:'+(i===activeIdx?'linear-gradient(180deg,#4ade80,#16a34a)':color)+';border-radius:3px 3px 0 0;min-height:2px';";
+  h += "var lbl=document.createElement('div');lbl.style.cssText='font-size:9px;color:#64748b;margin-top:3px';lbl.innerText=labelPrefix+(i+1);";
   h += "col.appendChild(bar);col.appendChild(lbl);box.appendChild(col);}";
   h += "if(activeIdx>=0&&activeIdx<n){var el=document.getElementById(lblId);if(el)el.innerText=fmtFn(activeIdx,Number(list[activeIdx])||0);}}";
 
   h += "function renderSenCalUI(d){";
-  h += "var m=Number(d.curM||1),y=Number(d.curY||2027),cd=Number(d.curD||1);";
+  h += "var now=new Date();";
+  h += "var y=d.ntp?Number(d.curY||now.getFullYear()):now.getFullYear();";
+  h += "var m=d.ntp?Number(d.curM||(now.getMonth()+1)):(now.getMonth()+1);";
+  h += "var cd=d.ntp?Number(d.curD||now.getDate()):now.getDate();";
   h += "var dim=daysInMonth(y,m);";
+  h += "var showDays=Math.max(1,Math.min(dim,Number(d.showDays||cd)||1));";
+  h += "var showMons=Math.max(1,Math.min(12,Number(d.showMons||m)||1));";
   h += "var mt=document.getElementById('senMoTtl');if(mt)mt.textContent='NGÀY T'+m+'/'+y+' (SENERGY)';";
   h += "var yt=document.getElementById('senYrTtl');if(yt)yt.textContent='THÁNG NĂM '+y+' (SENERGY)';";
   h += "document.getElementById('stPvMon').innerHTML=Number(d.pvMon||0).toFixed(1)+' <span class=\"unit\">kWh</span>';";
   h += "document.getElementById('stPvTot').innerHTML=Number(d.pvTot||0).toFixed(1)+' <span class=\"unit\">kWh</span>';";
-  h += "var activeDay=d.ntp?Math.min(dim-1,Math.max(0,cd-1)):-1;";
-  h += "var activeMon=d.ntp?Math.min(11,Math.max(0,m-1)):-1;";
-  h += "drawBarChart('senChartD',d.dHist,'linear-gradient(180deg,#38bdf8,#0284c7)',dim,activeDay,'senSelDay',function(i,v){return 'Ngày '+(i+1)+'/'+m+'/'+y+': '+v.toFixed(1)+' kWh';});";
-  h += "drawBarChart('senChartM',d.mHist,'linear-gradient(180deg,#fbbf24,#d97706)',12,activeMon,'senSelMon',function(i,v){return 'Tháng '+(i+1)+'/'+y+': '+v.toFixed(1)+' kWh';});";
+  h += "var dArr=Array.isArray(d.dHist)?d.dHist.slice(0,showDays):[];while(dArr.length<showDays)dArr.push(0);";
+  h += "var mArr=Array.isArray(d.mHist)?d.mHist.slice(0,showMons):[];while(mArr.length<showMons)mArr.push(0);";
+  h += "drawBarChart('senChartD',dArr,'linear-gradient(180deg,#38bdf8,#0284c7)',showDays,showDays-1,'senSelDay',function(i,v){return 'Ngày '+(i+1)+'/'+m+'/'+y+': '+v.toFixed(1)+' kWh';},'');";
+  h += "drawBarChart('senChartM',mArr,'linear-gradient(180deg,#fbbf24,#d97706)',showMons,showMons-1,'senSelMon',function(i,v){return 'Tháng '+(i+1)+'/'+y+': '+v.toFixed(1)+' kWh';},'T');";
   h += "}";
 
   h += "function fetchData(){var x=new XMLHttpRequest();x.onreadystatechange=function(){if(x.readyState===4&&x.status===200){var d=JSON.parse(x.responseText);";
@@ -1583,6 +1587,9 @@ void handleStatus() {
   int dimNow = daysInMonthIno((int)curY, (int)curM);
   if ((int)curD > dimNow) curD = (uint8_t)dimNow;
 
+  int showDays = constrain((int)curD, 1, dimNow);
+  int showMons = constrain((int)curM, 1, 12);
+
   float dayStore = (curD >= 1 && curD <= dimNow && senCal.savedMonth == curM && senCal.savedYear == curY)
                      ? (senCal.dayPv10[curD - 1] * 0.1f)
                      : 0.0f;
@@ -1642,6 +1649,9 @@ void handleStatus() {
   json += "\"kwhPv\":" + String(showPvDay, 2) + ",";
   json += "\"pvMon\":" + String(showPvMon, 1) + ",";
   json += "\"pvTot\":" + String(showPvTot, 1) + ",";
+  json += "\"dim\":" + String(dimNow) + ",";
+  json += "\"showDays\":" + String(showDays) + ",";
+  json += "\"showMons\":" + String(showMons) + ",";
   json += "\"curD\":" + String(curD) + ",\"curM\":" + String(curM) + ",\"curY\":" + String(curY) + ",";
   json += "\"kwhChg\":" + String(kwhChg, 2) + ",";
   json += "\"kwhDis\":" + String(kwhDis, 2) + ",";
@@ -1649,14 +1659,14 @@ void handleStatus() {
   json += "\"kwhSell\":" + String(kwhSell, 2) + ",";
   json += "\"kwhLoad\":" + String(kwhLoad, 2) + ",";
   json += "\"dHist\":[";
-  for (int i = 0; i < dimNow; i++) {
+  for (int i = 0; i < showDays; i++) {
     if (i > 0) json += ",";
     float vDay = (senCal.savedMonth == curM && senCal.savedYear == curY) ? (senCal.dayPv10[i] * 0.1f) : 0.0f;
     if (curD == (i + 1) && showPvDay > vDay) vDay = showPvDay;
     json += String(vDay, 1);
   }
   json += "],\"mHist\":[";
-  for (int m = 0; m < 12; m++) {
+  for (int m = 0; m < showMons; m++) {
     if (m > 0) json += ",";
     float vMon = (senCal.savedYear == curY) ? (senCal.monthPv10[m] * 0.1f) : 0.0f;
     if (curM == (m + 1) && deltaDay > 0.0f) vMon += deltaDay;
