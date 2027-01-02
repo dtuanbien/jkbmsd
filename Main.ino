@@ -273,7 +273,6 @@ void startStaConnect() {
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
 
-  // Luon ap dung IP tinh 192.168.1.2, khong goi IP dong
   WiFi.config(STATIC_LOCAL_IP, STATIC_GATEWAY, STATIC_SUBNET, STATIC_DNS1, STATIC_DNS2);
 
   if (cfg.wifi_pass.length() > 0 && cfg.wifi_pass != "YOUR_PASS_TUAN_BIEN") {
@@ -811,34 +810,6 @@ void sendPylonCanFrames() {
   while (twai_receive(&rxMsg, 0) == ESP_OK) {
   }
 
-  static unsigned long stuckDisStartMs = 0;
-  static unsigned long canPauseUntilMs = 0;
-  static bool canWasStopped = false;
-  unsigned long nowMs = millis();
-
-  if (nowMs < canPauseUntilMs) {
-    if (!canWasStopped) {
-      twai_stop();
-      canWasStopped = true;
-    }
-    return;
-  } else if (canWasStopped) {
-    twai_start();
-    canWasStopped = false;
-  }
-
-  float curDisCheck = getActiveDischargeAmps();
-  if (bmsOk && curDisCheck > 1.0f && batSoc > 20.0f && invGridW > 90.0f && batCurrent > -2.0f && invPvRawW < 50.0f) {
-    if (stuckDisStartMs == 0) stuckDisStartMs = nowMs;
-    if (nowMs - stuckDisStartMs >= 30000) {
-      canPauseUntilMs = nowMs + 5000;
-      stuckDisStartMs = 0;
-      return;
-    }
-  } else {
-    stuckDisStartMs = 0;
-  }
-
   float disLimitA = getActiveDischargeAmps(nullptr);
   float chgLimitA = (cfg.max_charge_a > 0.0f) ? cfg.max_charge_a : 0.0f;
   if (chgLimitA > 150.0f) chgLimitA = 150.0f;
@@ -1038,6 +1009,7 @@ String buildHtmlPage() {
   h += ".btn{width:100%;background:var(--green);color:#04130d;border:none;padding:12px;border-radius:12px;font-size:14px;font-weight:800;margin-top:4px}";
   h += ".btn.sec{background:#1e293b;color:var(--text);border:1px solid var(--border)}";
   h += ".btn.wrn{background:#2563eb;color:#ffffff}";
+  h += ".btn.rst{background:#7f1d1d;color:#fecaca;border:1px solid #ef4444}";
   h += ".grw-wrap{background:#0a1220;border:1px solid #1b2a44;border-radius:22px;padding:14px 12px;margin-bottom:14px}";
   h += ".grw-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}";
   h += ".grw-title{text-align:center;color:#38bdf8;font-size:14px;font-weight:800;letter-spacing:0.8px;margin-bottom:12px;text-transform:uppercase}";
@@ -1265,7 +1237,8 @@ String buildHtmlPage() {
   h += "<label style='display:flex;flex-direction:column;align-items:center;gap:4px;border:1.5px solid #1f2d47;border-radius:10px;padding:7px 2px;cursor:pointer;margin:0'><input type='checkbox' class='expcb' value='500' onchange='onExpCb(this)' style='width:18px;height:18px;accent-color:#2563eb'><b style='font-size:12px;color:#eef3fb'>500W</b></label>";
   h += "</div></div>";
 
-  h += "<button class='btn' onclick='saveSettings()'>Lưu &amp; Gửi xuống thiết bị</button></div>";
+  h += "<button class='btn' onclick='saveSettings()'>Lưu &amp; Gửi xuống thiết bị</button>";
+  h += "<button type='button' class='btn rst' style='margin-top:8px' onclick='rebootEsp()'>Reboot ESP (Khởi động lại)</button></div>";
   h += "<div class='card' style='margin-top:10px;padding:10px;display:flex;align-items:center;justify-content:space-between;gap:6px;'>";
   h += "<span style='font-size:13px;'>Luoi Sen: <b id='ct_st' style='color:#10b981'>--</b></span>";
   h += "<div style='display:flex;gap:5px;'><select id='ct_sel' style='padding:5px;border-radius:6px;background:#0f172a;color:#fff;border:1px solid #334155;font-size:12px;'><option value='0'>Tu dong (15-20%)</option><option value='1'>Dong cung (Bat)</option><option value='2'>Ngat cung (Tat)</option></select>";
@@ -1284,6 +1257,7 @@ String buildHtmlPage() {
   h += "function sCt(d){var e=document.getElementById('ct_st');if(e){e.textContent=d.on?'DONG':'NGAT';e.style.color=d.on?'#10b981':'#ef4444';}}";
   h += "fetch('/api/ct').then(r=>r.json()).then(d=>{sCt(d);var s=document.getElementById('ct_sel');if(s)s.value=d.mode;});";
   h += "setInterval(()=>fetch('/api/ct').then(r=>r.json()).then(sCt),4000);function saveCt(){var m=document.getElementById('ct_sel').value;fetch('/api/ct?mode='+m).then(r=>r.json()).then(d=>{sCt(d);alert('Da luu!');});}";
+  h += "function rebootEsp(){if(!confirm('Khởi động lại ESP32 ngay?'))return;fetch('/api/reboot').then(()=>alert('Đang reboot ESP32...')).catch(()=>alert('Đang reboot ESP32...'));}";
 
   h += "function renderBars(soc,ok){var n=ok?Math.round(soc/10):0,s='';for(var i=0;i<10;i++)s+='<div class=\"bar'+(i<n?' on':'')+'\"></div>';document.getElementById('socBars').innerHTML=s;}";
   h += "function renderBmsRing(d){var arc=document.getElementById('bmsRingArc'),socEl=document.getElementById('batSoc'),vEl=document.getElementById('bmsRingV'),aEl=document.getElementById('bmsRingA'),tot=442;";
@@ -1865,6 +1839,12 @@ void setup() {
     }
     String json = "{\"on\":" + String(senGridContactorOn ? 1 : 0) + ",\"mode\":" + String(senCtMode) + "}";
     server.send(200, "application/json", json);
+  });
+
+  server.on("/api/reboot", HTTP_GET, []() {
+    server.send(200, "text/plain", "REBOOTING");
+    delay(300);
+    ESP.restart();
   });
 
   server.on("/", handleRoot);
